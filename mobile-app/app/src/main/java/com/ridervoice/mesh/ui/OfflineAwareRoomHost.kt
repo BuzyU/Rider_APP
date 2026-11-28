@@ -132,31 +132,15 @@ fun OfflineAwareRoomHost(
     onLeave: () -> Unit,
     onSosClick: () -> Unit,
     viewModel: OfflineAwareRoomViewModel = hiltViewModel(),
-    onPairBackupClick: (() -> Unit)? = null
+    @Suppress("UNUSED_PARAMETER") onPairBackupClick: (() -> Unit)? = null
 ) {
-    val autoSwitchState by viewModel.autoSwitchState.collectAsStateWithLifecycle()
-    val groupStatus by viewModel.groupStatus.collectAsStateWithLifecycle()
     val convoyModeState by viewModel.convoyModeState.collectAsStateWithLifecycle()
     val localTransportState by viewModel.localTransportState.collectAsStateWithLifecycle()
     val stuckExclusionMemberIds by viewModel.stuckExclusionMemberIds.collectAsStateWithLifecycle()
     val protocolMPromptActive by viewModel.protocolMPromptActive.collectAsStateWithLifecycle()
     val moreThanSixDisabled by viewModel.moreThanSixParticipantsDisabled.collectAsStateWithLifecycle()
     val manualReadyAsserted by viewModel.manualReadyAsserted.collectAsStateWithLifecycle()
-    val meshParticipants by viewModel.meshParticipants.collectAsStateWithLifecycle()
     val diagSnapshot by viewModel.meshDiagSnapshot.collectAsStateWithLifecycle()
-    val lastTransitionReason by viewModel.lastTransitionReason.collectAsStateWithLifecycle()
-    val offlineAvailability by viewModel.offlineAvailability.collectAsStateWithLifecycle()
-
-    val transportState by viewModel.transportState.collectAsStateWithLifecycle()
-    val activeSpeakers by viewModel.activeSpeakers.collectAsStateWithLifecycle()
-    val micState by viewModel.micState.collectAsStateWithLifecycle()
-    val activeRoute by viewModel.audioRoute.collectAsStateWithLifecycle()
-    val isDeafened by viewModel.deafened.collectAsStateWithLifecycle()
-    val backupSession by viewModel.backupSession.collectAsStateWithLifecycle()
-    val micController = viewModel.micController
-    val micToggleOn by micController.micToggleOn.collectAsStateWithLifecycle()
-    val isVoxEnabled by micController.voxEnabled.collectAsStateWithLifecycle()
-    val isPttActive by micController.pttHeld.collectAsStateWithLifecycle()
 
     var showDiagDialog by remember { mutableStateOf(false) }
     var pendingExclusionSnapshot by remember { mutableStateOf<Pair<List<String>, Set<String>>?>(null) }
@@ -164,55 +148,9 @@ fun OfflineAwareRoomHost(
     val settingsSnapshot by OfflineMeshGate.settingsFlow.collectAsStateWithLifecycle()
     val isMeshGateOpen = OfflineMeshGate.isOfflineAllowed(offlineMeshEnabled = settingsSnapshot.offlineMeshEnabled)
 
-    val isMeshOverlayActive = isMeshGateOpen && (
-        autoSwitchState in setOf(
-            AutoSwitchState.STARTING_OFFLINE_MESH,
-            AutoSwitchState.OFFLINE_ACTIVE,
-            AutoSwitchState.ONLINE_RECOVERING,
-            AutoSwitchState.HANDING_BACK_TO_LIVEKIT
-        ) || localTransportState in setOf(
-            LocalTransportState.STARTING_OFFLINE,
-            LocalTransportState.OFFLINE_ACTIVE,
-            LocalTransportState.STARTING_ONLINE
-        )
-    )
-
-    val effectiveBannerState = when {
-        autoSwitchState != AutoSwitchState.ONLINE -> autoSwitchState
-        else -> when (localTransportState) {
-            LocalTransportState.ONLINE_SUSPECT -> AutoSwitchState.ONLINE_SUSPECT
-            LocalTransportState.STARTING_OFFLINE -> AutoSwitchState.STARTING_OFFLINE_MESH
-            LocalTransportState.OFFLINE_ACTIVE -> AutoSwitchState.OFFLINE_ACTIVE
-            LocalTransportState.STARTING_ONLINE,
-            LocalTransportState.RECOVERY_FAILED -> AutoSwitchState.ONLINE_RECOVERING
-            LocalTransportState.FALLBACK_UNAVAILABLE,
-            LocalTransportState.VOICE_UNAVAILABLE,
-            LocalTransportState.GENERATION_UNKNOWN,
-            LocalTransportState.GENERATION_EXHAUSTED,
-            LocalTransportState.MEMBERSHIP_MISMATCH -> AutoSwitchState.FALLBACK_UNAVAILABLE
-            LocalTransportState.LIVEKIT_PROBE_UNAVAILABLE -> AutoSwitchState.ONLINE_RECOVERING
-            LocalTransportState.ONLINE_ACTIVE -> AutoSwitchState.ONLINE
-        }
-    }
-
-    val showTacticalBanner = isMeshGateOpen && !isMeshOverlayActive && (
-        effectiveBannerState != AutoSwitchState.ONLINE ||
-        groupStatus == GroupConnectivityStatus.MIXED ||
-        moreThanSixDisabled ||
-        convoyModeState == ConvoyModeState.DECISION_CONFLICT ||
-        convoyModeState == ConvoyModeState.MEMBERSHIP_MISMATCH
-    )
-
-    val showBackupNotReadyChip = isMeshGateOpen &&
-        !isMeshOverlayActive &&
-        settingsSnapshot.automaticFallbackEnabled &&
-        offlineAvailability == OfflineAvailability.NO_SHARED_SECRET &&
-        effectiveBannerState == AutoSwitchState.ONLINE
-
-    val fallbackReason = remember(lastTransitionReason, offlineAvailability) {
-        mapTransitionReasonToFallbackReason(lastTransitionReason, offlineAvailability)
-    }
-
+    // Single-screen UX ("One Screen, Two Engines"): always keep RoomScreen visible so UI/UX and
+    // rider muscle memory stay identical across Online (LiveKit) and Offline (Mesh) engines.
+    // RoomViewModel multiplexes both engines seamlessly underneath RoomScreen.
     Box(modifier = Modifier.fillMaxSize()) {
         RoomScreen(
             roomName = roomName,
@@ -221,74 +159,6 @@ fun OfflineAwareRoomHost(
             onSosClick = onSosClick
         )
 
-        if (isMeshOverlayActive) {
-            MeshActiveOverlay(
-                autoSwitchState = autoSwitchState,
-                transportState = transportState,
-                peers = meshParticipants,
-                activeSpeakers = activeSpeakers,
-                micState = micState,
-                micToggleOn = micToggleOn,
-                isPttActive = isPttActive,
-                isVoxEnabled = isVoxEnabled,
-                isDeafened = isDeafened,
-                activeRoute = activeRoute,
-                onToggleMic = {
-                    micController.setMicToggled(!micToggleOn)
-                },
-                onToggleDeafen = {
-                    val next = !isDeafened
-                    viewModel.setDeafened(next)
-                },
-                onCycleAudioRoute = {
-                    val nextRoute = when (activeRoute) {
-                        AudioRoute.SPEAKER -> AudioRoute.BLUETOOTH
-                        AudioRoute.BLUETOOTH -> AudioRoute.WIRED
-                        AudioRoute.WIRED -> AudioRoute.EARPIECE
-                        AudioRoute.EARPIECE -> AudioRoute.SPEAKER
-                    }
-                    viewModel.setAudioRoute(nextRoute)
-                },
-                onToggleVox = {
-                    micController.setVoxEnabled(!isVoxEnabled)
-                },
-                onPttPressChange = { held ->
-                    micController.setPttPressed(held)
-                },
-                onViewDiagnostics = { showDiagDialog = true },
-                onLeave = onLeave,
-                onSosClick = onSosClick,
-                backupPairingCode = backupSession?.pairingCode?.let { com.ridervoice.mesh.session.OfflineSession.format(it) }
-            )
-        } else {
-            if (showBackupNotReadyChip && !showTacticalBanner) {
-                OfflineBackupChip(
-                    text = stringResource(R.string.mesh_backup_not_ready),
-                    onClick = onPairBackupClick,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .rvHorizontalSafeArea()
-                        .padding(top = rememberRvSafeTopPadding() + RvDimens.rideTopBarHeight)
-                )
-            }
-
-            if (showTacticalBanner) {
-                TacticalBanner(
-                    state = effectiveBannerState,
-                    groupStatus = groupStatus,
-                    peerCount = meshParticipants.count { it.isOnline },
-                    maxHops = meshParticipants.maxOfOrNull { it.hopCount } ?: 0,
-                    fallbackReason = fallbackReason,
-                    onViewDiagnostics = { showDiagDialog = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .rvHorizontalSafeArea()
-                        .padding(top = rememberRvSafeTopPadding() + RvDimens.rideTopBarHeight, start = 12.dp, end = 12.dp, bottom = 6.dp)
-                )
-            }
-        }
-
         if (showDiagDialog) {
             MeshDiagnosticsDialog(
                 snapshot = diagSnapshot,
@@ -296,15 +166,10 @@ fun OfflineAwareRoomHost(
             )
         }
 
-        // Convoy-wide mode vs local execution status bar, Protocol M manual return, & stuck-offline escape hatch
+        // Only surface an explicit recovery card if a >6 rider cap block or stuck-exclusion action requires user input.
         val showConvoyActionCard = isMeshGateOpen && (
             moreThanSixDisabled ||
-            (convoyModeState == ConvoyModeState.ONLINE_COMMITTED && localTransportState == LocalTransportState.OFFLINE_ACTIVE) ||
-            convoyModeState == ConvoyModeState.ONLINE_PROPOSED ||
-            convoyModeState == ConvoyModeState.MEMBERSHIP_MISMATCH ||
-            convoyModeState == ConvoyModeState.DECISION_CONFLICT ||
             protocolMPromptActive ||
-            manualReadyAsserted ||
             stuckExclusionMemberIds.isNotEmpty()
         )
         if (showConvoyActionCard) {

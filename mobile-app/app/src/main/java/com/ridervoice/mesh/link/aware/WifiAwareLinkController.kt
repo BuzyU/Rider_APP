@@ -44,6 +44,7 @@ interface WifiAwareLinkController {
     val maxNdpSessions: StateFlow<Int>
     val activePeerEndpoints: StateFlow<List<MeshEndpoint>>
     val incomingFrames: Flow<MeshFrame>
+    val lastErrorDetail: StateFlow<String?> get() = DEFAULT_EMPTY_ERROR
     var onEndpointReady: (() -> Unit)?
         get() = null
         set(_) {}
@@ -56,6 +57,10 @@ interface WifiAwareLinkController {
     fun ensureActive(session: OfflineSession, runtimeContext: AwareRuntimeContext)
     fun pauseForFallback() { stop() }
     fun stop()
+
+    companion object {
+        private val DEFAULT_EMPTY_ERROR: StateFlow<String?> = MutableStateFlow(null)
+    }
 }
 
 object NoOpWifiAwareLinkController : WifiAwareLinkController {

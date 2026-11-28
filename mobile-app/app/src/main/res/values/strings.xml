@@ -817,7 +817,7 @@
     <string name="room_riders_in_voice_short">%1$d in voice</string>
     <string name="cd_leave_voice_call">Leave Voice Call</string>
     <string name="cd_leave_ride">Leave Ride</string>
-    <string name="room_conn_connected">CONNECTED</string>
+    <string name="room_conn_connected">ONLINE</string>
     <string name="room_conn_connecting">CONNECTING</string>
     <string name="room_conn_reconnecting">RECONNECTING</string>
     <string name="room_conn_no_signal">NO SIGNAL</string>

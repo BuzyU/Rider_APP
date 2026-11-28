@@ -124,7 +124,14 @@ class OfflineMeshVoiceTransport(
     val currentIdentity: MeshIdentity
         get() = activeIdentity ?: identityProvider().also { activeIdentity = it }
 
-    private val peerProjector by lazy { MeshPeerProjector(currentIdentity, diagnosticsRepo, clock) }
+    fun updateLocalDisplayName(displayName: String) {
+        val trimmed = displayName.trim()
+        if (trimmed.isNotEmpty() && activeIdentity?.displayName != trimmed) {
+            activeIdentity = currentIdentity.copy(displayName = trimmed)
+        }
+    }
+
+    private val peerProjector by lazy { MeshPeerProjector(currentIdentity, diagnosticsRepo, monotonicClock) }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
     internal var lastForwardingEngineForTest: ForwardingEngine? = null
@@ -184,11 +191,32 @@ class OfflineMeshVoiceTransport(
             _micState.value = res.toMicState()
         } else {
             cap.stop()
+            _currentAmplitude.value = 0f
             _micState.value = MicState.OFF
         }
     }
 
     val voxBridge: MeshVoxBridge = MeshVoxBridge(this, hardwarePttPort = hardwarePttPort, dispatcher = dispatcher)
+
+    private val _currentAmplitude = MutableStateFlow(0f)
+    val currentAmplitude: StateFlow<Float> = _currentAmplitude.asStateFlow()
+
+    private fun updateAmplitudeFromPcm(pcm: ByteArray) {
+        if (pcm.size < 2) {
+            _currentAmplitude.value = 0f
+            return
+        }
+        var sumSq = 0.0
+        var count = 0
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val sample = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toDouble()
+            sumSq += sample * sample
+            count++
+            i += 2
+        }
+        _currentAmplitude.value = if (count > 0) kotlin.math.sqrt(sumSq / count).toFloat() else 0f
+    }
 
     private val _micState = MutableStateFlow(MicState.OFF)
     override val micState: StateFlow<MicState> = _micState.asStateFlow()
@@ -458,7 +486,7 @@ class OfflineMeshVoiceTransport(
                     delay(500L)
                     val expired = gRepo.expire()
                     if (expired) {
-                        rTable.recompute(gRepo.currentSnapshot(), clock())
+                        rTable.recompute(gRepo.currentSnapshot(), monotonicClock())
                     }
                     updateProjectedPeers(gRepo.currentSnapshot())
                 }
@@ -490,8 +518,9 @@ class OfflineMeshVoiceTransport(
 
     private fun updateProjectedPeers(snapshot: com.ridervoice.mesh.graph.MeshGraphSnapshot) {
         val now = clock()
+        val monoNow = monotonicClock()
         val speakers = audioPlayback?.activeSpeakers?.value ?: emptySet()
-        val directAlive = graphRepository?.directNeighbors()?.count { (now - it.lastSeen) <= 10_000L } ?: 0
+        val directAlive = graphRepository?.directNeighbors()?.count { (monoNow - it.lastSeen) <= 10_000L } ?: 0
         val endpointAlive = link?.endpoints()?.size ?: 0
         val authNeighbors10s = maxOf(directAlive, endpointAlive)
         if (authNeighbors10s > 0) {
@@ -544,6 +573,7 @@ class OfflineMeshVoiceTransport(
         voiceTxChannel = null
         audioCapture?.stop()
         audioCapture = null
+        _currentAmplitude.value = 0f
         audioPlayback?.stop()
         audioPlayback = null
         routeController?.releaseCommunicationMode()
@@ -667,7 +697,10 @@ class OfflineMeshVoiceTransport(
                 fEngine.originateVoice(pcm, nanos, isGated = true)
             }
         }
-        aCapture.frameGate = { pcm: ByteArray -> micController.shouldTransmitPcmFrame(pcm) }
+        aCapture.frameGate = { pcm: ByteArray ->
+            updateAmplitudeFromPcm(pcm)
+            micController.shouldTransmitPcmFrame(pcm)
+        }
         micController.onPreRollFrames = { preRoll ->
             val ch = voiceTxChannel
             for (f in preRoll) {
@@ -707,6 +740,7 @@ class OfflineMeshVoiceTransport(
         voiceTxChannel = null
         audioCapture?.stop()
         audioCapture = null
+        _currentAmplitude.value = 0f
         _micState.value = MicState.OFF
 
         audioPlayback?.stop()

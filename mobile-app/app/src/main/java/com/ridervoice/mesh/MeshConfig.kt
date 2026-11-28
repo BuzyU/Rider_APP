@@ -38,9 +38,9 @@ object MeshConfig {
     const val POSITION_BROADCAST_INTERVAL_MS = 2_000L
     const val TOPOLOGY_SETTLE_MS = 10_000L
     const val STAR_RANGE_THRESHOLD_M = 50.0
-    const val AWARE_EMPTY_FALLBACK_MS = 15_000L
+    const val AWARE_EMPTY_FALLBACK_MS = 30_000L
     const val AWARE_ZOMBIE_GRACE_MS = 6_000L
-    const val AWARE_CONNECT_TIMEOUT_MS = 8_000L
+    const val AWARE_CONNECT_TIMEOUT_MS = 12_000L
     const val AWARE_REJECT_COOLDOWN_MS = 10_000L
     const val AWARE_BEACON_TTL_MS = 12_000L
 

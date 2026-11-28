@@ -12,6 +12,7 @@ import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.firebase.auth.FirebaseAuth
 import com.google.maps.android.compose.MapType
+import com.ridervoice.engine.OfflineRoomEnginePort
 import com.ridervoice.models.ConvoyRoute
 import com.ridervoice.models.Participant
 import com.ridervoice.models.RiderLocation
@@ -24,6 +25,7 @@ import com.ridervoice.state.ActiveRideRepository
 import com.ridervoice.ui.components.ParticipantNameResolver
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -166,6 +168,7 @@ class ConvoyMapViewModel private constructor(
     private val activeRideRepository: ActiveRideRepository,
     private val apiService: ApiService?,
     private val routePlacesService: GooglePlacesRouteService?,
+    private val lazyOfflineEnginePort: dagger.Lazy<OfflineRoomEnginePort>? = null,
     @Suppress("UNUSED_PARAMETER") privateCtorMarker: Boolean
 ) : ViewModel() {
 
@@ -176,7 +179,8 @@ class ConvoyMapViewModel private constructor(
         locationService: LocationService,
         activeRideRepository: ActiveRideRepository,
         apiService: ApiService,
-        routePlacesService: GooglePlacesRouteService
+        routePlacesService: GooglePlacesRouteService,
+        offlineEnginePort: dagger.Lazy<OfflineRoomEnginePort>
     ) : this(
         appContext = appContext,
         liveKitManager = liveKitManager,
@@ -184,6 +188,7 @@ class ConvoyMapViewModel private constructor(
         activeRideRepository = activeRideRepository,
         apiService = apiService,
         routePlacesService = routePlacesService,
+        lazyOfflineEnginePort = offlineEnginePort,
         privateCtorMarker = false
     )
 
@@ -191,7 +196,8 @@ class ConvoyMapViewModel private constructor(
         appContext: Context,
         liveKitManager: LiveKitManager,
         locationService: LocationService,
-        activeRideRepository: ActiveRideRepository
+        activeRideRepository: ActiveRideRepository,
+        offlineEnginePort: OfflineRoomEnginePort? = null
     ) : this(
         appContext = appContext,
         liveKitManager = liveKitManager,
@@ -199,8 +205,12 @@ class ConvoyMapViewModel private constructor(
         activeRideRepository = activeRideRepository,
         apiService = null,
         routePlacesService = null,
+        lazyOfflineEnginePort = offlineEnginePort?.let { p -> dagger.Lazy { p } },
         privateCtorMarker = false
     )
+
+    private val offlinePort: OfflineRoomEnginePort? by lazy { lazyOfflineEnginePort?.get() }
+    private val knownDisplayNames = ConcurrentHashMap<String, String>()
 
     @VisibleForTesting
     internal var currentUserIdProvider: () -> String? = {
@@ -236,19 +246,99 @@ class ConvoyMapViewModel private constructor(
         Triple(ride, lkRoute, enriched)
     }
 
+    private val unifiedRemoteLocations: StateFlow<Map<String, RiderLocation>> = run {
+        val port = offlinePort
+        if (port == null) {
+            liveKitManager.remoteLocations
+        } else {
+            combine(liveKitManager.remoteLocations, port.remoteLocations) { lkLocs, meshLocs ->
+                if (meshLocs.isEmpty()) lkLocs
+                else if (lkLocs.isEmpty()) meshLocs
+                else LinkedHashMap<String, RiderLocation>(lkLocs.size + meshLocs.size).apply {
+                    putAll(lkLocs)
+                    for ((id, meshLoc) in meshLocs) {
+                        val existing = this[id]
+                        if (existing == null || meshLoc.timestamp >= existing.timestamp) {
+                            this[id] = meshLoc
+                        }
+                    }
+                }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), liveKitManager.remoteLocations.value)
+        }
+    }
+
+    private val offlineEngineActive: StateFlow<Boolean> =
+        offlinePort?.isOfflineEngineActive ?: MutableStateFlow(false)
+
+    private val unifiedParticipants: StateFlow<List<Participant>> = run {
+        val port = offlinePort
+        if (port == null) {
+            liveKitManager.participants
+        } else {
+            combine(liveKitManager.participants, port.offlinePeers, offlineEngineActive) { lkList, meshPeers, offline ->
+                lkList.forEach { p ->
+                    val name = p.displayName?.takeIf { it.isNotBlank() }
+                    if (name != null) knownDisplayNames[p.identity] = name
+                }
+                if (!offline) {
+                    lkList
+                } else {
+                    val out = ArrayList<Participant>(meshPeers.size + 1)
+                    val seen = HashSet<String>(meshPeers.size + 1)
+                    val selfId = currentUserIdProvider()?.takeIf { it.isNotBlank() }
+                    if (selfId != null) {
+                        val selfName = knownDisplayNames[selfId]
+                            ?: lkList.firstOrNull { it.identity == selfId }?.displayName
+                        out.add(Participant(identity = selfId, isGhost = false, displayName = selfName))
+                        seen.add(selfId)
+                    }
+                    for (peer in meshPeers) {
+                        val resolvedId = port.resolveOnlineMemberId(peer.id) ?: peer.id
+                        if (!seen.add(resolvedId)) continue
+                        val name = knownDisplayNames[resolvedId]?.takeIf { it.isNotBlank() }
+                            ?: peer.name.takeIf { it.isNotBlank() && it != "Rider" }
+                        out.add(Participant(identity = resolvedId, isGhost = !peer.isOnline, displayName = name))
+                    }
+                    out
+                }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), liveKitManager.participants.value)
+        }
+    }
+
+    private val unifiedSpeakerAndConn: StateFlow<Pair<String?, ConnectionState>> = run {
+        val port = offlinePort
+        if (port == null) {
+            combine(liveKitManager.activeSpeaker, liveKitManager.connectionState) { spk, conn -> spk to conn }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null to liveKitManager.connectionState.value)
+        } else {
+            combine(
+                liveKitManager.activeSpeaker,
+                liveKitManager.connectionState,
+                port.activeSpeakerIds,
+                offlineEngineActive
+            ) { lkSpk, lkConn, meshSpks, offline ->
+                if (offline) {
+                    val spk = meshSpks.firstOrNull()?.let { port.resolveOnlineMemberId(it) ?: it }
+                    spk to ConnectionState.DISCONNECTED
+                } else {
+                    lkSpk to lkConn
+                }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null to liveKitManager.connectionState.value)
+        }
+    }
+
     private val liveFeed = combine(
         combine(
-            liveKitManager.participants,
-            liveKitManager.remoteLocations,
+            unifiedParticipants,
+            unifiedRemoteLocations,
             locationService.currentLocation
         ) { participants, remoteLocations, selfLocation ->
             Triple(participants, remoteLocations, selfLocation)
         },
         combine(
-            liveKitManager.activeSpeaker,
-            liveKitManager.connectionState,
+            unifiedSpeakerAndConn,
             routeFeed
-        ) { activeSpeaker, connectionState, (ride, lkRoute, enriched) ->
+        ) { (activeSpeaker, connectionState), (ride, lkRoute, enriched) ->
             LiveFeedSnapshot(
                 participants = emptyList(),
                 remoteLocations = emptyMap(),

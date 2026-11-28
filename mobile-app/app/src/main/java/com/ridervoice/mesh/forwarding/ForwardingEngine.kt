@@ -384,9 +384,10 @@ class ForwardingEngine(
     fun originateHello(broadcastEndpoints: Collection<MeshEndpoint> = emptyList()): MeshPacket? {
         val now = clock()
         if (sessionManager.session.isExpired(now)) return null
+        val monoNow = monotonicClock()
         graphRepository.expire()
         val snapshot = graphRepository.currentSnapshot()
-        routingTable.recompute(snapshot, now)
+        routingTable.recompute(snapshot, monoNow)
 
         val seq = controlSeqGen.incrementAndGet() and 0xFFFFFF
         val onlineId = onlineIdentitySupplier()
@@ -735,8 +736,9 @@ class ForwardingEngine(
             link.noteAuthenticatedEndpoint(frame.from)
         }
 
+        val monoNow = monotonicClock()
         if (graphRepository.expire()) {
-            routingTable.recompute(graphRepository.currentSnapshot(), now)
+            routingTable.recompute(graphRepository.currentSnapshot(), monoNow)
         }
 
         val forwardedTo = ArrayList<String>()
@@ -755,7 +757,7 @@ class ForwardingEngine(
                 val candidateNeighbors = selectForwardNeighbors(
                     sourceId = sourceFullId,
                     previousHopId = prevHopFullId,
-                    now = now
+                    now = monoNow
                 )
                 for (neighbor in candidateNeighbors) {
                     if (sendToNeighbor(neighbor, forwardedWire, excludeEndpoint = frame.from)) {
@@ -798,18 +800,18 @@ class ForwardingEngine(
                     supportedFormats = hello.supportedFormats
                 )
                 if (changed) {
-                    routingTable.recompute(graphRepository.currentSnapshot(), now)
+                    routingTable.recompute(graphRepository.currentSnapshot(), monoNow)
                 }
             }
             MeshPacketType.BYE -> {
                 val directNeighbor = graphRepository.neighbor(sourceFullId)
-                val heardDirectlyRecently = directNeighbor != null && (now - directNeighbor.lastSeen) <= neighborTimeoutMsProvider()
+                val heardDirectlyRecently = directNeighbor != null && (monoNow - directNeighbor.lastSeen) <= neighborTimeoutMsProvider()
                 if (heardDirectlyRecently && hop > 0) {
                     // Ignored: cannot tear down an active direct neighbor with a relayed BYE
                 } else {
                     sessionManager.remove(sourceFullId)
                     if (graphRepository.onBye(sourceFullId)) {
-                        routingTable.recompute(graphRepository.currentSnapshot(), now)
+                        routingTable.recompute(graphRepository.currentSnapshot(), monoNow)
                     }
                 }
             }
@@ -838,7 +840,7 @@ class ForwardingEngine(
             val candidateNeighbors = selectForwardNeighbors(
                 sourceId = sourceFullId,
                 previousHopId = prevHopFullId,
-                now = now
+                now = monoNow
             )
             for (neighbor in candidateNeighbors) {
                 if (sendToNeighbor(neighbor, forwardedWire, excludeEndpoint = frame.from)) {

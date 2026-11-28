@@ -8,6 +8,9 @@ import com.ridervoice.audio.HardwarePTTManager
 import com.ridervoice.audio.RoutedDeviceInfo
 import com.ridervoice.audio.RouterState
 import com.ridervoice.audio.VoxEngine
+import com.ridervoice.engine.OfflineAudioRouteChoice
+import com.ridervoice.engine.OfflinePeerState
+import com.ridervoice.engine.OfflineRoomEnginePort
 import com.ridervoice.models.Participant
 import com.ridervoice.models.RiderLocation
 import com.ridervoice.network.ApiService
@@ -24,9 +27,11 @@ import com.ridervoice.ui.components.UiMessageMapper
 import com.ridervoice.utils.Constants
 import com.ridervoice.security.SecurePreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.launchIn
@@ -37,7 +42,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
-class RoomViewModel @Inject constructor(
+class RoomViewModel private constructor(
     private val apiService: ApiService,
     private val liveKitManager: LiveKitManager,
     private val locationService: LocationService,
@@ -51,46 +56,305 @@ class RoomViewModel @Inject constructor(
     private val hardwarePTTManager: HardwarePTTManager,
     private val networkDiagnosticsCollector: com.ridervoice.diagnostics.collector.NetworkDiagnosticsCollector,
     private val activeRideRepository: com.ridervoice.state.ActiveRideRepository,
-    private val audioSettingsApplier: com.ridervoice.audio.AudioSettingsApplier? = null
+    private val audioSettingsApplier: com.ridervoice.audio.AudioSettingsApplier? = null,
+    private val lazyOfflineEnginePort: dagger.Lazy<OfflineRoomEnginePort>? = null,
+    @Suppress("UNUSED_PARAMETER") privateCtorMarker: Boolean
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        apiService: ApiService,
+        liveKitManager: LiveKitManager,
+        locationService: LocationService,
+        audioDeviceRouter: AudioDeviceRouter,
+        voxEngine: VoxEngine,
+        networkResilienceManager: NetworkResilienceManager,
+        rideRecorder: RideRecorder,
+        thermalManager: ThermalManager,
+        serviceWatchdog: ServiceWatchdog,
+        securePrefs: SecurePreferences,
+        hardwarePTTManager: HardwarePTTManager,
+        networkDiagnosticsCollector: com.ridervoice.diagnostics.collector.NetworkDiagnosticsCollector,
+        activeRideRepository: com.ridervoice.state.ActiveRideRepository,
+        audioSettingsApplier: com.ridervoice.audio.AudioSettingsApplier? = null,
+        offlineEnginePort: dagger.Lazy<OfflineRoomEnginePort>
+    ) : this(
+        apiService = apiService,
+        liveKitManager = liveKitManager,
+        locationService = locationService,
+        audioDeviceRouter = audioDeviceRouter,
+        voxEngine = voxEngine,
+        networkResilienceManager = networkResilienceManager,
+        rideRecorder = rideRecorder,
+        thermalManager = thermalManager,
+        serviceWatchdog = serviceWatchdog,
+        securePrefs = securePrefs,
+        hardwarePTTManager = hardwarePTTManager,
+        networkDiagnosticsCollector = networkDiagnosticsCollector,
+        activeRideRepository = activeRideRepository,
+        audioSettingsApplier = audioSettingsApplier,
+        lazyOfflineEnginePort = offlineEnginePort,
+        privateCtorMarker = false
+    )
+
+    constructor(
+        apiService: ApiService,
+        liveKitManager: LiveKitManager,
+        locationService: LocationService,
+        audioDeviceRouter: AudioDeviceRouter,
+        voxEngine: VoxEngine,
+        networkResilienceManager: NetworkResilienceManager,
+        rideRecorder: RideRecorder,
+        thermalManager: ThermalManager,
+        serviceWatchdog: ServiceWatchdog,
+        securePrefs: SecurePreferences,
+        hardwarePTTManager: HardwarePTTManager,
+        networkDiagnosticsCollector: com.ridervoice.diagnostics.collector.NetworkDiagnosticsCollector,
+        activeRideRepository: com.ridervoice.state.ActiveRideRepository,
+        audioSettingsApplier: com.ridervoice.audio.AudioSettingsApplier? = null,
+        offlineEnginePort: OfflineRoomEnginePort? = null
+    ) : this(
+        apiService = apiService,
+        liveKitManager = liveKitManager,
+        locationService = locationService,
+        audioDeviceRouter = audioDeviceRouter,
+        voxEngine = voxEngine,
+        networkResilienceManager = networkResilienceManager,
+        rideRecorder = rideRecorder,
+        thermalManager = thermalManager,
+        serviceWatchdog = serviceWatchdog,
+        securePrefs = securePrefs,
+        hardwarePTTManager = hardwarePTTManager,
+        networkDiagnosticsCollector = networkDiagnosticsCollector,
+        activeRideRepository = activeRideRepository,
+        audioSettingsApplier = audioSettingsApplier,
+        lazyOfflineEnginePort = offlineEnginePort?.let { p -> dagger.Lazy { p } },
+        privateCtorMarker = false
+    )
+
+    private val offlinePort: OfflineRoomEnginePort? by lazy { lazyOfflineEnginePort?.get() }
+
+    internal var currentUserIdProvider: () -> String? = {
+        runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+    }
+    private val knownDisplayNames = ConcurrentHashMap<String, String>()
+    @Volatile private var selfDisplayName: String? = null
+
+    val isOfflineEngineActive: StateFlow<Boolean> =
+        offlinePort?.isOfflineEngineActive ?: MutableStateFlow(false).asStateFlow()
 
     val activeRide: StateFlow<com.ridervoice.state.ActiveRideRepository.ActiveRide?> = activeRideRepository.state
     val isCollectingDiagnostics: StateFlow<Boolean> = networkDiagnosticsCollector.isCollecting
     val latestSelfMetric: StateFlow<com.ridervoice.diagnostics.models.SelfMetricSample?> = networkDiagnosticsCollector.latestSelfMetric
     val diagSampleCount: StateFlow<Int> = networkDiagnosticsCollector.sampleCount
-    val connectionState: StateFlow<ConnectionState> = liveKitManager.connectionState
-    val remoteLocations: StateFlow<Map<String, RiderLocation>> = liveKitManager.remoteLocations
-    val activeSpeaker: StateFlow<String?> = liveKitManager.activeSpeaker
+
+    val connectionState: StateFlow<ConnectionState> = if (offlinePort == null) {
+        liveKitManager.connectionState
+    } else {
+        combine(liveKitManager.connectionState, isOfflineEngineActive) { lkConn, offline ->
+            if (offline) ConnectionState.DISCONNECTED else lkConn
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.connectionState.value)
+    }
+
+    val remoteLocations: StateFlow<Map<String, RiderLocation>> = run {
+        val port = offlinePort
+        if (port == null) {
+            liveKitManager.remoteLocations
+        } else {
+            combine(liveKitManager.remoteLocations, port.remoteLocations) { lkLocs, meshLocs ->
+                mergeLocationsNewestWins(lkLocs, meshLocs)
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.remoteLocations.value)
+        }
+    }
+
+    val activeSpeaker: StateFlow<String?> = run {
+        val port = offlinePort
+        if (port == null) {
+            liveKitManager.activeSpeaker
+        } else {
+            combine(liveKitManager.activeSpeaker, port.activeSpeakerIds, isOfflineEngineActive) { lkSpk, meshSpks, offline ->
+                if (offline) {
+                    meshSpks.firstOrNull()?.let { meshId -> port.resolveOnlineMemberId(meshId) ?: meshId }
+                } else {
+                    lkSpk
+                }
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.activeSpeaker.value)
+        }
+    }
+
     val currentLocation: StateFlow<android.location.Location?> = locationService.currentLocation
     val networkHealth: StateFlow<NetworkHealth> = networkResilienceManager.networkHealth
-    val isMicEnabled: StateFlow<Boolean> = liveKitManager.isMicEnabled
-    val deafened: StateFlow<Boolean> = liveKitManager.deafened
 
-    val activeAudioDevice: StateFlow<AudioDevice> = audioDeviceRouter.activeDevice
+    val isMicEnabled: StateFlow<Boolean> = run {
+        val port = offlinePort
+        if (port == null) {
+            liveKitManager.isMicEnabled
+        } else {
+            combine(
+                liveKitManager.isMicEnabled,
+                combine(
+                    port.micToggleOn,
+                    port.pttHeld,
+                    port.voxEnabled,
+                    port.voxArmed
+                ) { toggleOn, ptt, voxEn, voxArm ->
+                    toggleOn || ptt || (voxEn && voxArm)
+                },
+                isOfflineEngineActive
+            ) { lkMic, meshMic, offline ->
+                if (offline) meshMic else lkMic
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.isMicEnabled.value)
+        }
+    }
+
+    val deafened: StateFlow<Boolean> = run {
+        val port = offlinePort
+        if (port == null) {
+            liveKitManager.deafened
+        } else {
+            combine(liveKitManager.deafened, port.deafened, isOfflineEngineActive) { lkDeaf, meshDeaf, offline ->
+                if (offline) meshDeaf else lkDeaf
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.deafened.value)
+        }
+    }
+
+    val activeAudioDevice: StateFlow<AudioDevice> = run {
+        val port = offlinePort
+        if (port == null) {
+            audioDeviceRouter.activeDevice
+        } else {
+            combine(audioDeviceRouter.activeDevice, port.audioRoute, isOfflineEngineActive) { lkDev, meshRoute, offline ->
+                if (offline) mapMeshRouteToAudioDevice(meshRoute, lkDev) else lkDev
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, audioDeviceRouter.activeDevice.value)
+        }
+    }
+
     val audioRouterState: StateFlow<RouterState> = audioDeviceRouter.routerState
     val requestedAudioDevice: StateFlow<AudioDevice?> = audioDeviceRouter.requestedDevice
     val routedInput: StateFlow<RoutedDeviceInfo> = audioDeviceRouter.routedInput
     val routedOutput: StateFlow<RoutedDeviceInfo> = audioDeviceRouter.routedOutput
 
-    val isVoxOpen: StateFlow<Boolean> = voxEngine.isMicOpen
-    val noiseFloor: StateFlow<Float> = voxEngine.noiseFloor
-    val currentAmplitude: StateFlow<Float> = voxEngine.currentAmplitude
+    val isVoxOpen: StateFlow<Boolean> = run {
+        val port = offlinePort
+        if (port == null) {
+            voxEngine.isMicOpen
+        } else {
+            combine(
+                voxEngine.isMicOpen,
+                port.voxEnabled,
+                port.voxArmed,
+                isOfflineEngineActive
+            ) { lkVox, voxEn, voxArm, offline ->
+                if (offline) (voxEn && voxArm) else lkVox
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, voxEngine.isMicOpen.value)
+        }
+    }
+
+    val noiseFloor: StateFlow<Float> = if (offlinePort == null) {
+        voxEngine.noiseFloor
+    } else {
+        combine(voxEngine.noiseFloor, isOfflineEngineActive) { lkFloor, offline ->
+            if (offline) 300f else lkFloor
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, voxEngine.noiseFloor.value)
+    }
+
+    val currentAmplitude: StateFlow<Float> = run {
+        val port = offlinePort
+        if (port == null) {
+            voxEngine.currentAmplitude
+        } else {
+            combine(voxEngine.currentAmplitude, port.currentAmplitude, isOfflineEngineActive) { lkAmp, meshAmp, offline ->
+                if (offline) meshAmp else lkAmp
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, voxEngine.currentAmplitude.value)
+        }
+    }
 
     val audioStatusLine: StateFlow<String> = combine(
         activeAudioDevice,
         connectionState,
         isMicEnabled,
-        isVoxOpen
-    ) { device, conn, micOn, voxOpen ->
+        isVoxOpen,
+        isOfflineEngineActive
+    ) { device, conn, micOn, voxOpen, offline ->
         when {
-            conn != ConnectionState.CONNECTED -> "Not connected"
+            !offline && conn != ConnectionState.CONNECTED -> "Not connected"
             voxOpen || micOn -> "Speaking via ${device.displayName()}"
             else -> "Listening · ${device.displayName()}"
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), "Initialising audio…")
 
-    private val _participants = MutableStateFlow<List<Participant>>(emptyList())
-    val participants: StateFlow<List<Participant>> = _participants
+    private val _onlineParticipants = MutableStateFlow<List<Participant>>(emptyList())
+    val participants: StateFlow<List<Participant>> = run {
+        val port = offlinePort
+        if (port == null) {
+            _onlineParticipants
+        } else {
+            combine(_onlineParticipants, port.offlinePeers, isOfflineEngineActive) { onlineList, meshPeers, offline ->
+                if (!offline) {
+                    onlineList
+                } else {
+                    buildOfflineParticipants(onlineList, meshPeers, port)
+                }
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }
+    }
+
+    private fun mergeLocationsNewestWins(
+        lkLocs: Map<String, RiderLocation>,
+        meshLocs: Map<String, RiderLocation>
+    ): Map<String, RiderLocation> {
+        if (meshLocs.isEmpty()) return lkLocs
+        if (lkLocs.isEmpty()) return meshLocs
+        val merged = LinkedHashMap<String, RiderLocation>(lkLocs.size + meshLocs.size)
+        merged.putAll(lkLocs)
+        for ((id, meshLoc) in meshLocs) {
+            val existing = merged[id]
+            if (existing == null || meshLoc.timestamp >= existing.timestamp) {
+                merged[id] = meshLoc
+            }
+        }
+        return merged
+    }
+
+    private fun mapMeshRouteToAudioDevice(route: OfflineAudioRouteChoice, currentOnlineDevice: AudioDevice): AudioDevice = when (route) {
+        OfflineAudioRouteChoice.BLUETOOTH -> (currentOnlineDevice as? AudioDevice.BluetoothSco)
+            ?: AudioDevice.BluetoothSco("Bluetooth headset")
+        OfflineAudioRouteChoice.WIRED -> AudioDevice.WiredHeadset
+        OfflineAudioRouteChoice.EARPIECE -> AudioDevice.Earpiece
+        OfflineAudioRouteChoice.SPEAKER -> AudioDevice.Speakerphone
+    }
+
+    private fun buildOfflineParticipants(
+        onlineSnapshot: List<Participant>,
+        meshPeers: List<OfflinePeerState>,
+        port: OfflineRoomEnginePort
+    ): List<Participant> {
+        val result = ArrayList<Participant>(meshPeers.size + 1)
+        val seenIds = HashSet<String>(meshPeers.size + 1)
+        val selfId = currentUserIdProvider()?.takeIf { it.isNotBlank() }
+        if (selfId != null) {
+            val resolvedSelfName = selfDisplayName?.takeIf { it.isNotBlank() }
+                ?: knownDisplayNames[selfId]
+                ?: onlineSnapshot.firstOrNull { it.identity == selfId }?.displayName
+            result.add(Participant(identity = selfId, isGhost = false, displayName = resolvedSelfName))
+            seenIds.add(selfId)
+        }
+        for (peer in meshPeers) {
+            val resolvedId = port.resolveOnlineMemberId(peer.id) ?: peer.id
+            if (!seenIds.add(resolvedId)) continue
+            val name = knownDisplayNames[resolvedId]?.takeIf { it.isNotBlank() }
+                ?: peer.name.takeIf { it.isNotBlank() && it != "Rider" }
+            result.add(
+                Participant(
+                    identity = resolvedId,
+                    isGhost = !peer.isOnline,
+                    disconnectedAt = null,
+                    displayName = name
+                )
+            )
+        }
+        return result
+    }
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
@@ -114,7 +378,7 @@ class RoomViewModel @Inject constructor(
         ghostExpiryJobs[identity] = viewModelScope.launch {
             kotlinx.coroutines.delay(remainingMs)
             ghostExpiryJobs.remove(identity)
-            _participants.value = _participants.value.filterNot { it.identity == identity && it.isGhost }
+            _onlineParticipants.value = _onlineParticipants.value.filterNot { it.identity == identity && it.isGhost }
         }
     }
 
@@ -130,8 +394,12 @@ class RoomViewModel @Inject constructor(
     init {
         liveKitManager.participants
             .onEach { incoming ->
+                incoming.forEach { p ->
+                    val name = p.displayName?.takeIf { it.isNotBlank() }
+                    if (name != null) knownDisplayNames[p.identity] = name
+                }
                 val now = clock()
-                val current = _participants.value.toMutableList()
+                val current = _onlineParticipants.value.toMutableList()
                 val incomingById = incoming.associateBy { it.identity }
                 val connState = liveKitManager.connectionState.value
 
@@ -190,7 +458,7 @@ class RoomViewModel @Inject constructor(
                         }
                     }
                 }
-                _participants.value = current
+                _onlineParticipants.value = current
             }
             .launchIn(viewModelScope)
 
@@ -205,10 +473,11 @@ class RoomViewModel @Inject constructor(
         locationService.currentLocation
             .filterNotNull()
             .onEach { loc ->
-                val myIdentity = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-                    ?: return@onEach
-
                 voxEngine.updateSpeed(loc.speed)
+                offlinePort?.updateLocalLocation(loc)
+
+                val myIdentity = currentUserIdProvider() ?: return@onEach
+                offlinePort?.broadcastPositionNow(myIdentity)
 
                 if (liveKitManager.connectionState.value == ConnectionState.CONNECTED) {
                     liveKitManager.publishLocation(
@@ -224,6 +493,31 @@ class RoomViewModel @Inject constructor(
                 }
             }
             .launchIn(viewModelScope)
+
+        if (offlinePort != null) {
+            var prevOffline = isOfflineEngineActive.value
+            isOfflineEngineActive
+                .onEach { nowOffline ->
+                    if (nowOffline != prevOffline) {
+                        prevOffline = nowOffline
+                        val port = offlinePort ?: return@onEach
+                        if (nowOffline) {
+                            val micOn = !liveKitManager.isUserMuted.value
+                            val deaf = liveKitManager.deafened.value
+                            val route = mapOnlineAudioDeviceToMeshRoute(audioDeviceRouter.activeDevice.value)
+                            port.setMicToggled(micOn)
+                            port.setDeafened(deaf)
+                            port.setAudioRoute(route)
+                        } else {
+                            val micOn = port.micToggleOn.value
+                            val deaf = port.deafened.value
+                            liveKitManager.setUserMuted(!micOn)
+                            liveKitManager.setDeafened(deaf)
+                        }
+                    }
+                }
+                .launchIn(viewModelScope)
+        }
 
         combine(
             liveKitManager.connectionState,
@@ -308,9 +602,28 @@ class RoomViewModel @Inject constructor(
 
     private var isJoining = false
 
+    private fun mapOnlineAudioDeviceToMeshRoute(device: AudioDevice): OfflineAudioRouteChoice = when (device) {
+        is AudioDevice.BluetoothSco -> OfflineAudioRouteChoice.BLUETOOTH
+        is AudioDevice.WiredHeadset, is AudioDevice.UsbAudio -> OfflineAudioRouteChoice.WIRED
+        is AudioDevice.Earpiece -> OfflineAudioRouteChoice.EARPIECE
+        is AudioDevice.Speakerphone -> OfflineAudioRouteChoice.SPEAKER
+    }
+
+    private fun mapRouteStringToMeshRoute(routeType: String): OfflineAudioRouteChoice = when (routeType.uppercase()) {
+        "BLUETOOTH" -> OfflineAudioRouteChoice.BLUETOOTH
+        "WIRED" -> OfflineAudioRouteChoice.WIRED
+        "EARPIECE" -> OfflineAudioRouteChoice.EARPIECE
+        else -> OfflineAudioRouteChoice.SPEAKER
+    }
+
     fun joinRoom(roomName: String, userName: String) {
         val ride = activeRideRepository.state.value
         val effectiveRoomId = ride?.roomId?.takeIf { it.isNotBlank() } ?: roomName
+        if (userName.isNotBlank()) {
+            selfDisplayName = userName
+            currentUserIdProvider()?.takeIf { it.isNotBlank() }?.let { knownDisplayNames[it] = userName }
+            offlinePort?.updateLocalDisplayName(userName)
+        }
         if (isJoining) return
         if (liveKitManager.connectionState.value == ConnectionState.CONNECTED) {
             if (liveKitManager.currentRoomId == effectiveRoomId) {
@@ -320,10 +633,10 @@ class RoomViewModel @Inject constructor(
             liveKitManager.disconnect()
         }
         isJoining = true
-        _participants.value = emptyList()
+        _onlineParticipants.value = emptyList()
 
         hardwarePTTManager.onMicToggleRequest = { open ->
-            liveKitManager.onPttPressed(open)
+            onPttPressed(open)
         }
         hardwarePTTManager.activateSession()
 
@@ -361,15 +674,31 @@ class RoomViewModel @Inject constructor(
     }
 
     fun onPttPressed(pressed: Boolean) {
-        liveKitManager.onPttPressed(pressed)
+        if (isOfflineEngineActive.value) {
+            offlinePort?.setPttPressed(pressed)
+        } else {
+            liveKitManager.onPttPressed(pressed)
+        }
     }
 
     fun toggleMute() {
-        liveKitManager.setUserMuted(!liveKitManager.isUserMuted.value)
+        if (isOfflineEngineActive.value) {
+            offlinePort?.let { port ->
+                port.setMicToggled(!port.micToggleOn.value)
+            }
+        } else {
+            liveKitManager.setUserMuted(!liveKitManager.isUserMuted.value)
+        }
     }
 
     fun setDeafened(deafened: Boolean) {
         liveKitManager.setDeafened(deafened)
+        val port = offlinePort
+        if (port != null) {
+            viewModelScope.launch {
+                port.setDeafened(deafened)
+            }
+        }
     }
 
     private fun applyAudioSettings() {
@@ -397,6 +726,7 @@ class RoomViewModel @Inject constructor(
 
     fun setVoxEnabled(enabled: Boolean) {
         voxEngine.setVoxEnabled(enabled)
+        offlinePort?.setVoxEnabled(enabled)
     }
 
     fun rescanAudioDevices() {
@@ -405,6 +735,12 @@ class RoomViewModel @Inject constructor(
 
     fun setAudioRoute(routeType: String) {
         audioDeviceRouter.setAudioRoute(routeType)
+        val port = offlinePort
+        if (port != null) {
+            viewModelScope.launch {
+                port.setAudioRoute(mapRouteStringToMeshRoute(routeType))
+            }
+        }
     }
 
     fun clearError() {
@@ -425,6 +761,11 @@ class RoomViewModel @Inject constructor(
     }
 
     fun endRideForEveryone(roomName: String, onComplete: () -> Unit) {
+        if (isOfflineEngineActive.value) {
+            leaveRoom(roomName)
+            onComplete()
+            return
+        }
         viewModelScope.launch {
             try {
                 val res = apiService.endRideForEveryone(roomName)
@@ -449,6 +790,11 @@ class RoomViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 android.util.Log.e("RoomViewModel", "Failed to end ride on server: ${e.message}")
+                if (isOfflineEngineActive.value || liveKitManager.connectionState.value != ConnectionState.CONNECTED) {
+                    leaveRoom(roomName)
+                    onComplete()
+                    return@launch
+                }
                 val uiMsg = UiMessageMapper.map(
                     httpCode = 500,
                     fallback = "Failed to end ride: ${e.message}"
@@ -460,6 +806,11 @@ class RoomViewModel @Inject constructor(
     }
 
     fun transferHostAndLeave(roomName: String, newHostId: String, onComplete: () -> Unit) {
+        if (isOfflineEngineActive.value) {
+            leaveRoom(roomName)
+            onComplete()
+            return
+        }
         viewModelScope.launch {
             try {
                 val res = apiService.transferHost(roomName, com.ridervoice.models.TransferHostRequest(newHostId))
@@ -473,6 +824,11 @@ class RoomViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 android.util.Log.e("RoomViewModel", "Failed to transfer host on server: ${e.message}")
+                if (isOfflineEngineActive.value || liveKitManager.connectionState.value != ConnectionState.CONNECTED) {
+                    leaveRoom(roomName)
+                    onComplete()
+                    return@launch
+                }
                 val msg = UiMessageMapper.map(500, fallback = "Failed to transfer host: ${e.message}")
                 _uiMessage.value = msg
                 _error.value = msg.message
@@ -509,7 +865,9 @@ class RoomViewModel @Inject constructor(
 
     private fun cleanup() {
         cancelAllGhostExpiryJobs()
-        _participants.value = emptyList()
+        _onlineParticipants.value = emptyList()
+        knownDisplayNames.clear()
+        selfDisplayName = null
         hardwarePTTManager.deactivateSession()
     }
 }

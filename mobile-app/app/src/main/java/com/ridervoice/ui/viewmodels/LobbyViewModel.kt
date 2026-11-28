@@ -192,7 +192,16 @@ class LobbyViewModel @Inject constructor(
                 com.ridervoice.mesh.link.aware.WifiAwareStatus.MISSING_PERMISSION
             )
             lastLobbyAwareStatusForLatch = awareSt
+            val starFailedRetryChain = cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_CHAIN &&
+                lobbyAwareFallbackLatched &&
+                wifiDirectGroupController.status.value == com.ridervoice.mesh.link.WifiDirectStatus.FAILED &&
+                awareSt !in setOf(
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.UNSUPPORTED,
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.DISABLED_WIFI_OFF,
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.MISSING_PERMISSION
+                )
             if (awareSt == com.ridervoice.mesh.link.aware.WifiAwareStatus.ACTIVE_CHAIN ||
+                starFailedRetryChain ||
                 (transitioningFromOutage && awareSt in setOf(
                     com.ridervoice.mesh.link.aware.WifiAwareStatus.ATTACHING,
                     com.ridervoice.mesh.link.aware.WifiAwareStatus.DISCOVERING
@@ -200,6 +209,9 @@ class LobbyViewModel @Inject constructor(
             ) {
                 lobbyAwareFallbackLatched = false
                 lobbyAwareEmptySinceMs = null
+                if (starFailedRetryChain) {
+                    wifiDirectGroupController.resetFailureCooldown()
+                }
             }
 
             if (cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_CHAIN &&

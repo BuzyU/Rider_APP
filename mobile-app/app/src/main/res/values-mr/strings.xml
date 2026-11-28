@@ -817,7 +817,7 @@
     <string name="room_riders_in_voice_short">व्हॉइसमध्ये %1$d</string>
     <string name="cd_leave_voice_call">व्हॉइस कॉल सोडा</string>
     <string name="cd_leave_ride">राइड सोडा</string>
-    <string name="room_conn_connected">कनेक्टेड</string>
+    <string name="room_conn_connected">ऑनलाइन</string>
     <string name="room_conn_connecting">कनेक्ट होत आहे</string>
     <string name="room_conn_reconnecting">पुन्हा कनेक्ट</string>
     <string name="room_conn_no_signal">सिग्नल नाही</string>

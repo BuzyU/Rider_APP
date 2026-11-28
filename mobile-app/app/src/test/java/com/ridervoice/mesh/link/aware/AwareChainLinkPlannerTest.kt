@@ -319,17 +319,17 @@ class AwareChainLinkPlannerTest {
                     lastUdpAliveMs = 1_500L, // dead > 5s past 6s grace
                     state = AwareChainLinkPlanner.AwareLinkState.ACTIVE
                 ),
-                "r3" to activeLink(
-                    "r3",
-                    establishedAtMs = 1_000L,
-                    lastUdpAliveMs = 0L,
-                    state = AwareChainLinkPlanner.AwareLinkState.CONNECTING // stuck >= 8s
-                )
-            ),
-            graphAdjacency = emptyMap(),
-            reachableMemberIds = setOf("r1"),
-            nowMs = 10_000L,
-            directTimeoutMs = 5_000L
+                    "r3" to activeLink(
+                        "r3",
+                        establishedAtMs = 1_000L,
+                        lastUdpAliveMs = 0L,
+                        state = AwareChainLinkPlanner.AwareLinkState.CONNECTING // stuck >= 12s
+                    )
+                ),
+                graphAdjacency = emptyMap(),
+                reachableMemberIds = setOf("r1"),
+                nowMs = 13_500L,
+                directTimeoutMs = 5_000L
         )
         val decision = AwareChainLinkPlanner.planLinks(input)
         assertEquals(setOf("r2", "r3"), decision.peersToEvict.toSet())

@@ -8,7 +8,11 @@ import android.location.Location
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import com.ridervoice.mesh.MeshConfig
+import com.ridervoice.models.RiderLocation
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.roundToInt
 
 interface PositionSource {
@@ -45,19 +49,26 @@ class AndroidPositionSource(context: Context) : PositionSource {
         } else {
             PositionFix.UNKNOWN_ACCURACY_DECIMETERS
         }
+        val speedCms = if (best.hasSpeed()) (best.speed * 100f).roundToInt().coerceIn(0, 0xFFFF) else 0
+        val headingDeci = if (best.hasBearing()) {
+            (((best.bearing % 360f) + 360f) % 360f * 10f).roundToInt().coerceIn(0, 3600)
+        } else 0
         return PositionFix(
             memberId = memberId,
             timestampSec = (best.time / 1000L).toInt(),
             latE6 = (best.latitude * 1_000_000.0).roundToInt(),
             lonE6 = (best.longitude * 1_000_000.0).roundToInt(),
-            accuracyDecimeters = accDeci
+            accuracyDecimeters = accDeci,
+            speedCms = speedCms,
+            headingDeciDeg = headingDeci
         )
     }
 }
 
 /**
- * Coordinates throttled `0x81` GNSS position sharing and fresher peer position snapshots
- * for [TopologyEngine] and [com.ridervoice.mesh.link.StarGroupOwnerSelector].
+ * Coordinates throttled `0x81` / `0x84` GNSS position sharing and fresher peer position snapshots
+ * for [TopologyEngine], [com.ridervoice.mesh.link.StarGroupOwnerSelector], [com.ridervoice.state.RoomViewModel],
+ * and [com.ridervoice.ui.screens.map.ConvoyMapViewModel].
  */
 class MeshPositionBridge(
     private val source: PositionSource = NoOpPositionSource,
@@ -65,31 +76,92 @@ class MeshPositionBridge(
     private val maxAgeMs: Long = 30_000L
 ) {
     private val remotePositions = ConcurrentHashMap<String, Pair<PositionFix, Long>>()
+    private val _remoteLocations = MutableStateFlow<Map<String, RiderLocation>>(emptyMap())
+    val remoteLocations: StateFlow<Map<String, RiderLocation>> = _remoteLocations.asStateFlow()
+
     @Volatile private var lastBroadcastMs: Long = 0L
+    @Volatile private var pushedLocalFix: Pair<PositionFix, Long>? = null
+
+    fun updateLocalLocation(location: Location) {
+        val accDeci = if (location.hasAccuracy()) {
+            (location.accuracy * 10f).roundToInt().coerceIn(0, PositionFix.UNKNOWN_ACCURACY_DECIMETERS - 1)
+        } else {
+            // Emulator / simulated geo fix sometimes omits accuracy; treat as valid local fix
+            50
+        }
+        val speedCms = if (location.hasSpeed()) (location.speed * 100f).roundToInt().coerceIn(0, 0xFFFF) else 0
+        val headingDeci = if (location.hasBearing()) {
+            (((location.bearing % 360f) + 360f) % 360f * 10f).roundToInt().coerceIn(0, 3600)
+        } else 0
+        val tsSec = ((location.time.takeIf { it > 0L } ?: clock()) / 1000L).toInt()
+        val fix = PositionFix(
+            memberId = "",
+            timestampSec = tsSec,
+            latE6 = (location.latitude * 1_000_000.0).roundToInt(),
+            lonE6 = (location.longitude * 1_000_000.0).roundToInt(),
+            accuracyDecimeters = accDeci,
+            speedCms = speedCms,
+            headingDeciDeg = headingDeci
+        )
+        pushedLocalFix = fix to clock()
+    }
+
+    private fun latestLocalFix(localMemberId: String): PositionFix? {
+        val now = clock()
+        val pushed = pushedLocalFix?.takeIf { now - it.second <= maxAgeMs }?.first
+        val resolved = if (pushed != null) pushed.copy(memberId = localMemberId) else source.latestPosition(localMemberId)
+        return resolved?.takeIf { it.isAccurate() }
+    }
+
+    private fun publishRemoteLocations(now: Long) {
+        remotePositions.entries.removeIf { now - it.value.second > maxAgeMs }
+        val map = LinkedHashMap<String, RiderLocation>(remotePositions.size)
+        remotePositions.forEach { (id, pair) ->
+            val fix = pair.first
+            map[id] = RiderLocation(
+                riderId = id,
+                lat = fix.latDeg,
+                lng = fix.lonDeg,
+                speed = fix.speedMps,
+                heading = fix.headingDeg,
+                timestamp = fix.timestampSec.toLong() * 1000L
+            )
+        }
+        _remoteLocations.value = map
+    }
 
     fun recordRemotePosition(fix: PositionFix) {
         if (fix.memberId.isBlank()) return
-        remotePositions[fix.memberId] = fix to clock()
+        val now = clock()
+        remotePositions[fix.memberId] = fix to now
+        publishRemoteLocations(now)
     }
 
     fun maybeBuildPositionBroadcast(localMemberId: String): ByteArray? {
         val now = clock()
         if (now - lastBroadcastMs < MeshConfig.POSITION_BROADCAST_INTERVAL_MS) return null
-        val fix = source.latestPosition(localMemberId) ?: return null
-        if (!fix.isAccurate()) return null
+        val fix = latestLocalFix(localMemberId) ?: return null
         lastBroadcastMs = now
         return MeshControlExtension.encodePosition(fix)
     }
 
+    fun maybeBuildRichPositionBroadcast(localMemberId: String): ByteArray? {
+        val now = clock()
+        if (now - lastBroadcastMs < MeshConfig.POSITION_BROADCAST_INTERVAL_MS) return null
+        val fix = latestLocalFix(localMemberId) ?: return null
+        lastBroadcastMs = now
+        return MeshControlExtension.encodeRichPosition(fix)
+    }
+
     fun snapshotPositions(localMemberId: String?): Map<String, PositionFix> {
         val now = clock()
-        remotePositions.entries.removeIf { now - it.value.second > maxAgeMs }
+        publishRemoteLocations(now)
         val result = HashMap<String, PositionFix>(remotePositions.size + 1)
         remotePositions.forEach { (id, pair) ->
             result[id] = pair.first
         }
         if (!localMemberId.isNullOrBlank()) {
-            source.latestPosition(localMemberId)?.takeIf { it.isAccurate() }?.let { localFix ->
+            latestLocalFix(localMemberId)?.let { localFix ->
                 result[localMemberId] = localFix
             }
         }
@@ -98,6 +170,8 @@ class MeshPositionBridge(
 
     fun clear() {
         remotePositions.clear()
+        pushedLocalFix = null
         lastBroadcastMs = 0L
+        _remoteLocations.value = emptyMap()
     }
 }

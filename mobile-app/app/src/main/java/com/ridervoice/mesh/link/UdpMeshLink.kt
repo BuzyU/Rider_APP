@@ -64,6 +64,8 @@ class UdpMeshLink(
 
     @Volatile
     private var socket: DatagramSocket? = null
+    @Volatile
+    private var consecutiveSendErrors: Int = 0
     private var scope: CoroutineScope? = null
     private var receiveJob: Job? = null
 
@@ -151,6 +153,7 @@ class UdpMeshLink(
                     try {
                         val packet = DatagramPacket(buf, buf.size)
                         sock.receive(packet)
+                        consecutiveSendErrors = 0
                         rxCount.incrementAndGet()
                         rxBytes.addAndGet(packet.length.toLong())
                         backoffMs = 100L
@@ -199,11 +202,17 @@ class UdpMeshLink(
             val addr = resolveEndpointAddress(endpoint.host)
             val pkt = DatagramPacket(payload, payload.size, addr, endpoint.port)
             sock.send(pkt)
+            consecutiveSendErrors = 0
             txCount.incrementAndGet()
             txBytes.addAndGet(payload.size.toLong())
             true
         } catch (e: Exception) {
-            MeshLog.w("UdpMeshLink", "Send datagram failed: ${e.javaClass.simpleName}")
+            val errs = ++consecutiveSendErrors
+            MeshLog.w("UdpMeshLink", "Send datagram failed (#$errs): ${e.javaClass.simpleName}")
+            if (errs >= MAX_CONSECUTIVE_SEND_ERRORS && _state.value == MeshLinkState.RUNNING) {
+                MeshLog.w("UdpMeshLink", "Marking link FAILED after $errs consecutive send errors for supervisor rebind")
+                _state.value = MeshLinkState.FAILED
+            }
             false
         }
     }
@@ -249,6 +258,32 @@ class UdpMeshLink(
 
     companion object {
         private const val P2P_OWNER_IP = "192.168.49.1"
+        private const val MAX_CONSECUTIVE_SEND_ERRORS = 5
+
+        private fun isCarrierOrTunnelInterface(name: String): Boolean {
+            val lower = name.lowercase()
+            return lower.startsWith("rmnet") ||
+                lower.startsWith("ccmni") ||
+                lower.startsWith("tun") ||
+                lower.startsWith("ppp") ||
+                lower.startsWith("dummy") ||
+                lower.startsWith("sit") ||
+                lower.startsWith("ip6tnl")
+        }
+
+        private fun computePrivateSubnetBroadcast(addr: Inet4Address, prefixLen: Short): String? {
+            if (!addr.isSiteLocalAddress) return null
+            val p = prefixLen.toInt()
+            if (p !in 8..30) return null
+            val bytes = addr.address
+            val ipInt = ((bytes[0].toInt() and 0xFF) shl 24) or
+                ((bytes[1].toInt() and 0xFF) shl 16) or
+                ((bytes[2].toInt() and 0xFF) shl 8) or
+                (bytes[3].toInt() and 0xFF)
+            val hostMask = (1 shl (32 - p)) - 1
+            val bcastInt = ipInt or hostMask
+            return "${(bcastInt ushr 24) and 0xFF}.${(bcastInt ushr 16) and 0xFF}.${(bcastInt ushr 8) and 0xFF}.${bcastInt and 0xFF}"
+        }
 
         fun hasActiveP2pInterface(): Boolean {
             return runCatching {
@@ -280,11 +315,12 @@ class UdpMeshLink(
 
         fun discoverBroadcastEndpoints(
             port: Int = MeshConfig.MESH_PORT,
-            p2pGoAddress: String? = null
+            p2pGoAddress: String? = null,
+            wifiGatewayAddress: String? = null
         ): List<MeshEndpoint> {
             return runCatching {
                 val nifs = NetworkInterface.getNetworkInterfaces()?.asSequence()
-                    ?.filter { it.isUp && !it.isLoopback && !it.isVirtual }
+                    ?.filter { it.isUp && !it.isLoopback && !it.isVirtual && !isCarrierOrTunnelInterface(it.name) }
                     ?.toList()
                     .orEmpty()
                 val allLocalIpv4Addrs = nifs
@@ -298,20 +334,32 @@ class UdpMeshLink(
                     .flatMap { nif ->
                         nif.interfaceAddresses.asSequence()
                             .filter { it.address is Inet4Address }
-                            .mapNotNull { it.broadcast?.hostAddress }
-                    }
-                val targetGoIp = p2pGoAddress?.takeIf { it.isNotBlank() }
-                val combined = if (targetGoIp != null) {
-                    if (targetGoIp !in allLocalIpv4Addrs) broadcasts + targetGoIp else broadcasts
-                } else {
-                    val p2pClientNeedsOwnerTarget = nifs.any { nif ->
-                        nif.name.startsWith("p2p", ignoreCase = true) &&
-                            nif.interfaceAddresses.any { ia ->
-                                val host = (ia.address as? Inet4Address)?.hostAddress
-                                host != null && host.startsWith("192.168.49.") && host != P2P_OWNER_IP
+                            .mapNotNull { ia ->
+                                ia.broadcast?.hostAddress ?: (ia.address as? Inet4Address)?.let { v4 ->
+                                    computePrivateSubnetBroadcast(v4, ia.networkPrefixLength)
+                                }
                             }
                     }
-                    if (p2pClientNeedsOwnerTarget) broadcasts + P2P_OWNER_IP else broadcasts
+                val withGo = run {
+                    val targetGoIp = p2pGoAddress?.takeIf { it.isNotBlank() }
+                    if (targetGoIp != null) {
+                        if (targetGoIp !in allLocalIpv4Addrs) broadcasts + targetGoIp else broadcasts
+                    } else {
+                        val p2pClientNeedsOwnerTarget = nifs.any { nif ->
+                            nif.name.startsWith("p2p", ignoreCase = true) &&
+                                nif.interfaceAddresses.any { ia ->
+                                    val host = (ia.address as? Inet4Address)?.hostAddress
+                                    host != null && host.startsWith("192.168.49.") && host != P2P_OWNER_IP
+                                }
+                        }
+                        if (p2pClientNeedsOwnerTarget) broadcasts + P2P_OWNER_IP else broadcasts
+                    }
+                }
+                val gwIp = wifiGatewayAddress?.takeIf { it.isNotBlank() && it != "0.0.0.0" }
+                val combined = if (gwIp != null && gwIp !in allLocalIpv4Addrs) {
+                    withGo + gwIp
+                } else {
+                    withGo
                 }
                 combined
                     .distinct()

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -29,6 +30,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.system.OsConstants
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.ridervoice.mesh.MeshConfig
 import com.ridervoice.mesh.MeshLog
 import com.ridervoice.mesh.OfflineMeshGate
@@ -84,6 +86,7 @@ class AndroidWifiAwareLinkController(
         private const val PLANNER_TICK_MS = 1_000L
         private const val DEFAULT_MAX_NDPS = 2
         private const val SESSION_HEALTH_GRACE_MS = 5_000L
+        private const val UNAVAILABLE_GRACE_MS = 5_000L
         private const val HAL_TEARDOWN_SETTLE_MS = 250L
         private const val RESPONDER_ARM_YIELD_MS = 50L
         private val TERMINAL_PRESERVED_STATUSES = setOf(
@@ -170,12 +173,16 @@ class AndroidWifiAwareLinkController(
     private val _incomingFrames = MutableSharedFlow<MeshFrame>(extraBufferCapacity = 256)
     override val incomingFrames: Flow<MeshFrame> = _incomingFrames.asSharedFlow()
 
+    private val _lastErrorDetail = MutableStateFlow<String?>(null)
+    override val lastErrorDetail: StateFlow<String?> = _lastErrorDetail.asStateFlow()
+
     @Volatile
     override var onEndpointReady: (() -> Unit)? = null
 
     private val stateLock = Any()
     private val channelLock = Any()
     private var receiverRegistered = false
+    private var wifiLock: WifiManager.WifiLock? = null
     private var handlerThread: HandlerThread? = null
     private var callbackHandler: Handler? = null
 
@@ -188,6 +195,7 @@ class AndroidWifiAwareLinkController(
     @Volatile private var subscribeSession: SubscribeDiscoverySession? = null
     @Volatile private var attachInFlight = false
     @Volatile private var attachedAtMs = 0L
+    @Volatile private var unavailableSinceMs = 0L
     private var plannerJob: Job? = null
 
     private val peersByMemberId = ConcurrentHashMap<String, PeerRecord>()
@@ -220,9 +228,11 @@ class AndroidWifiAwareLinkController(
             when (intent?.action) {
                 WifiManager.WIFI_STATE_CHANGED_ACTION -> {
                     val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
-                    if (state == WifiManager.WIFI_STATE_DISABLED) {
+                    if (state == WifiManager.WIFI_STATE_DISABLED && !isWifiRadioEnabled()) {
+                        unavailableSinceMs = 0L
+                        _lastErrorDetail.value = "WIFI_OFF"
                         handleRadioUnavailable(WifiAwareStatus.DISABLED_WIFI_OFF)
-                    } else if (state == WifiManager.WIFI_STATE_ENABLED) {
+                    } else if (state == WifiManager.WIFI_STATE_ENABLED || isWifiRadioEnabled()) {
                         retriggerIfActive()
                     }
                 }
@@ -230,13 +240,18 @@ class AndroidWifiAwareLinkController(
                     val available = runCatching { awareManager?.isAvailable == true }.getOrDefault(false)
                     _isAwareAvailable.value = available
                     if (!available) {
-                        val target = if (!isWifiRadioEnabled()) {
-                            WifiAwareStatus.DISABLED_WIFI_OFF
+                        if (!isWifiRadioEnabled()) {
+                            unavailableSinceMs = 0L
+                            _lastErrorDetail.value = "WIFI_OFF"
+                            handleRadioUnavailable(WifiAwareStatus.DISABLED_WIFI_OFF)
                         } else {
-                            WifiAwareStatus.UNAVAILABLE
+                            // Transient unavailable transitions right after AP disconnect are tolerated up to UNAVAILABLE_GRACE_MS.
+                            if (unavailableSinceMs == 0L) unavailableSinceMs = clock()
+                            retriggerIfActive()
                         }
-                        handleRadioUnavailable(target)
                     } else {
+                        unavailableSinceMs = 0L
+                        _lastErrorDetail.value = null
                         retriggerIfActive()
                     }
                 }
@@ -248,6 +263,7 @@ class AndroidWifiAwareLinkController(
         if (!gateOpen()) return
         if (!hasHardwareFeature() || sdkInt < Build.VERSION_CODES.Q || awareManager == null || connectivityManager == null) {
             _isAwareAvailable.value = false
+            _lastErrorDetail.value = "HARDWARE_UNSUPPORTED"
             _status.value = WifiAwareStatus.UNSUPPORTED
             return
         }
@@ -261,19 +277,48 @@ class AndroidWifiAwareLinkController(
             latestContext = runtimeContext
 
             if (!isWifiRadioEnabled()) {
+                unavailableSinceMs = 0L
+                _lastErrorDetail.value = "WIFI_OFF"
+                releaseWifiLockLocked()
                 _status.value = WifiAwareStatus.DISABLED_WIFI_OFF
                 return
             }
             if (!hasRequiredPermissions()) {
+                unavailableSinceMs = 0L
+                _lastErrorDetail.value = "MISSING_PERMISSION"
+                releaseWifiLockLocked()
                 _status.value = WifiAwareStatus.MISSING_PERMISSION
                 return
             }
-            val avail = runCatching { awareManager?.isAvailable == true }.getOrDefault(false)
-            _isAwareAvailable.value = avail
-            if (!avail) {
+            if (!isLocationEnabledForAware()) {
+                unavailableSinceMs = 0L
+                _lastErrorDetail.value = "LOCATION_OFF"
+                releaseWifiLockLocked()
                 _status.value = WifiAwareStatus.UNAVAILABLE
                 return
             }
+            acquireWifiLockLocked()
+
+            val avail = runCatching { awareManager?.isAvailable == true }.getOrDefault(false)
+            _isAwareAvailable.value = avail
+            if (!avail) {
+                val now = clock()
+                if (unavailableSinceMs == 0L) unavailableSinceMs = now
+                if ((now - unavailableSinceMs) >= UNAVAILABLE_GRACE_MS) {
+                    _lastErrorDetail.value = "AWARE_UNAVAILABLE"
+                    _status.value = WifiAwareStatus.UNAVAILABLE
+                } else {
+                    _lastErrorDetail.value = "AWARE_WARMING_UP"
+                    if (_status.value !in setOf(WifiAwareStatus.DISCOVERING, WifiAwareStatus.ACTIVE_CHAIN)) {
+                        _status.value = WifiAwareStatus.ATTACHING
+                    }
+                    if (plannerJob?.isActive != true) {
+                        startPlannerLoopLocked()
+                    }
+                }
+                return
+            }
+            unavailableSinceMs = 0L
 
             updateHardwareCharacteristics()
 
@@ -299,6 +344,8 @@ class AndroidWifiAwareLinkController(
             plannerJob?.cancel()
             plannerJob = null
             lastBeaconBytes = null
+            unavailableSinceMs = 0L
+            releaseWifiLockLocked()
             teardownAwareSessionsLocked()
             // Keep BroadcastReceiver + activeSession registered for automatic radio recovery
             if (_status.value !in TERMINAL_PRESERVED_STATUSES) {
@@ -318,12 +365,15 @@ class AndroidWifiAwareLinkController(
             activeServiceName = null
             latestContext = null
             lastBeaconBytes = null
+            unavailableSinceMs = 0L
+            releaseWifiLockLocked()
             teardownAwareSessionsLocked()
             unregisterReceiverLocked()
             handlerThread?.quitSafely()
             handlerThread = null
             callbackHandler = null
         }
+        _lastErrorDetail.value = null
         _status.value = WifiAwareStatus.IDLE
         _activePeerCount.value = 0
         _discoveredPeerCount.value = 0
@@ -416,6 +466,7 @@ class AndroidWifiAwareLinkController(
 
     private fun handleRadioUnavailable(targetStatus: WifiAwareStatus) {
         synchronized(stateLock) {
+            releaseWifiLockLocked()
             teardownAwareSessionsLocked()
             if (activeSession != null) {
                 _status.value = targetStatus
@@ -424,6 +475,30 @@ class AndroidWifiAwareLinkController(
         _activePeerCount.value = 0
         _discoveredPeerCount.value = 0
         _activePeerEndpoints.value = emptyList()
+    }
+
+    private fun acquireWifiLockLocked() {
+        val wm = wifiManager ?: return
+        if (wifiLock?.isHeld == true) return
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sdkInt >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        runCatching {
+            wifiLock = wm.createWifiLock(mode, "rider-aware-wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLockLocked() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     private fun retriggerIfActive() {
@@ -482,6 +557,7 @@ class AndroidWifiAwareLinkController(
                         }
                         awareSession = sessionObj
                         attachedAtMs = clock()
+                        _lastErrorDetail.value = null
                         _status.value = WifiAwareStatus.DISCOVERING
                         startPublishAndSubscribeLocked(sessionObj, serviceName, handler)
                     }
@@ -491,13 +567,15 @@ class AndroidWifiAwareLinkController(
                     synchronized(stateLock) {
                         attachInFlight = false
                         awareSession = null
+                        _lastErrorDetail.value = "ATTACH_FAILED"
                         _status.value = WifiAwareStatus.FAILED
                     }
                 }
             }, handler)
         } catch (e: Exception) {
             attachInFlight = false
-            MeshLog.w(TAG, "Wi-Fi Aware attach failed: ${e.javaClass.simpleName}")
+            _lastErrorDetail.value = "${e.javaClass.simpleName}: ${e.message?.take(60)}"
+            MeshLog.w(TAG, "Wi-Fi Aware attach failed: ${e.javaClass.simpleName}: ${e.message}")
             _status.value = WifiAwareStatus.FAILED
         }
     }
@@ -530,6 +608,7 @@ class AndroidWifiAwareLinkController(
                     synchronized(stateLock) {
                         if (awareSession !== sessionObj) return
                         publishSession = null
+                        _lastErrorDetail.value = "PUB_CONFIG_FAILED"
                         _status.value = WifiAwareStatus.FAILED
                     }
                     MeshLog.w(TAG, "Wi-Fi Aware publish config failed ($serviceName)")
@@ -569,6 +648,7 @@ class AndroidWifiAwareLinkController(
                     synchronized(stateLock) {
                         if (awareSession !== sessionObj) return
                         subscribeSession = null
+                        _lastErrorDetail.value = "SUB_CONFIG_FAILED"
                         _status.value = WifiAwareStatus.FAILED
                     }
                     MeshLog.w(TAG, "Wi-Fi Aware subscribe config failed ($serviceName)")
@@ -733,6 +813,22 @@ class AndroidWifiAwareLinkController(
                 if (!isWifiRadioEnabled() || !hasRequiredPermissions()) continue
 
                 val now = clock()
+                if (awareSession == null && !attachInFlight) {
+                    val availNow = runCatching { awareManager?.isAvailable == true }.getOrDefault(false)
+                    _isAwareAvailable.value = availNow
+                    if (availNow) {
+                        synchronized(stateLock) {
+                            unavailableSinceMs = 0L
+                            _lastErrorDetail.value = null
+                            updateHardwareCharacteristics()
+                            attachIfNeededLocked()
+                        }
+                    } else if (unavailableSinceMs > 0L && (now - unavailableSinceMs) >= UNAVAILABLE_GRACE_MS) {
+                        _lastErrorDetail.value = "AWARE_UNAVAILABLE"
+                        _status.value = WifiAwareStatus.UNAVAILABLE
+                    }
+                    continue
+                }
                 if (awareSession != null && !attachInFlight &&
                     (publishSession == null || subscribeSession == null) &&
                     (now - attachedAtMs) > SESSION_HEALTH_GRACE_MS
@@ -860,7 +956,8 @@ class AndroidWifiAwareLinkController(
         try {
             cm.requestNetwork(req, cb, handler, MeshConfig.AWARE_CONNECT_TIMEOUT_MS.toInt())
         } catch (e: Exception) {
-            MeshLog.w(TAG, "requestNetwork (initiator) failed: ${e.javaClass.simpleName}")
+            _lastErrorDetail.value = "${e.javaClass.simpleName}: ${e.message?.take(60)}"
+            MeshLog.w(TAG, "requestNetwork (initiator) failed: ${e.javaClass.simpleName}: ${e.message}")
             evictChannel(peerId, sendTeardown = false, reasonCode = AwareSignalingMessage.REASON_ZOMBIE)
         }
     }
@@ -952,7 +1049,8 @@ class AndroidWifiAwareLinkController(
                 }
             }
         } catch (e: Exception) {
-            MeshLog.w(TAG, "requestNetwork (responder) failed: ${e.javaClass.simpleName}")
+            _lastErrorDetail.value = "${e.javaClass.simpleName}: ${e.message?.take(60)}"
+            MeshLog.w(TAG, "requestNetwork (responder) failed: ${e.javaClass.simpleName}: ${e.message}")
             evictChannel(peerId, sendTeardown = false, reasonCode = AwareSignalingMessage.REASON_ZOMBIE)
         }
     }
@@ -976,13 +1074,17 @@ class AndroidWifiAwareLinkController(
                     evictChannel(peerId, AwareSignalingMessage.REASON_ZOMBIE, sendTeardown = true)
                     return
                 }
-                synchronized(channelLock) {
+                val hasReadyEndpoint = synchronized(channelLock) {
                     if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
                     channel.state = AwareChainLinkPlanner.AwareLinkState.ACTIVE
                     channel.lastUdpAliveMs = clock()
+                    channel.activeEndpoint != null
                 }
                 startReceiveLoop(channel)
                 publishEndpointMetrics()
+                if (hasReadyEndpoint) {
+                    onEndpointReady?.invoke()
+                }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -1120,6 +1222,9 @@ class AndroidWifiAwareLinkController(
         _activePeerEndpoints.value = eps
         _activePeerCount.value = activeCount
         val curStatus = _status.value
+        if (activeCount > 0) {
+            _lastErrorDetail.value = null
+        }
         if (curStatus in setOf(WifiAwareStatus.DISCOVERING, WifiAwareStatus.ACTIVE_CHAIN)) {
             _status.value = if (activeCount > 0) WifiAwareStatus.ACTIVE_CHAIN else WifiAwareStatus.DISCOVERING
         }
@@ -1342,6 +1447,9 @@ class AndroidWifiAwareLinkController(
         val changeWifi = ContextCompat.checkSelfPermission(
             appContext, Manifest.permission.CHANGE_WIFI_STATE
         ) == PackageManager.PERMISSION_GRANTED
+        val changeNetwork = ContextCompat.checkSelfPermission(
+            appContext, Manifest.permission.CHANGE_NETWORK_STATE
+        ) == PackageManager.PERMISSION_GRANTED
         val nearbyOrLoc = if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.NEARBY_WIFI_DEVICES) ==
                 PackageManager.PERMISSION_GRANTED
@@ -1349,7 +1457,15 @@ class AndroidWifiAwareLinkController(
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED
         }
-        return changeWifi && nearbyOrLoc
+        return changeWifi && changeNetwork && nearbyOrLoc
+    }
+
+    private fun isLocationEnabledForAware(): Boolean {
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return true
+        val lm = runCatching {
+            appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        }.getOrNull() ?: return true
+        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(true)
     }
 
     private fun registerReceiverLocked() {
@@ -1359,12 +1475,12 @@ class AndroidWifiAwareLinkController(
             addAction(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED)
         }
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-                appContext.registerReceiver(awareReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("DEPRECATION")
-                appContext.registerReceiver(awareReceiver, filter)
-            }
+            ContextCompat.registerReceiver(
+                appContext,
+                awareReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
             receiverRegistered = true
         }
     }

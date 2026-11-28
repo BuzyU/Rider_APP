@@ -214,7 +214,8 @@ object MeshModule {
         broadcastProvider = {
             UdpMeshLink.discoverBroadcastEndpoints(
                 port = MeshConfig.MESH_PORT,
-                p2pGoAddress = wifiDirectGroupController.p2pOwnerAddress.value
+                p2pGoAddress = wifiDirectGroupController.p2pOwnerAddress.value,
+                wifiGatewayAddress = resolveWifiGatewayIpv4(context)
             ) + wifiAwareLinkController.activePeerEndpoints.value
         },
         peerFilterPort = com.ridervoice.mesh.forwarding.PeerFilterHolder.delegating,
@@ -398,4 +399,46 @@ object MeshModule {
         transportReadinessChecker = com.ridervoice.mesh.offline.DefaultTransportReadinessChecker(),
         dispatcher = Dispatchers.Default
     )
+
+    @Provides
+    @Singleton
+    fun provideOfflineRoomEnginePort(
+        autoSwitchManager: MeshAutoSwitchManager,
+        meshTransport: OfflineMeshVoiceTransport,
+        positionBridge: MeshPositionBridge
+    ): com.ridervoice.engine.OfflineRoomEnginePort =
+        com.ridervoice.mesh.switching.MeshOfflineRoomEngineAdapter(
+            autoSwitchManager = autoSwitchManager,
+            meshTransport = meshTransport,
+            positionBridge = positionBridge
+        )
+
+    private fun resolveWifiGatewayIpv4(context: Context): String? = runCatching {
+        val appCtx = context.applicationContext ?: context
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        if (cm != null) {
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            for (net in networks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                val gw = lp.routes
+                    .firstOrNull { it.isDefaultRoute && it.gateway is java.net.Inet4Address }
+                    ?.gateway
+                if (gw != null && !gw.isAnyLocalAddress && !gw.isLoopbackAddress) {
+                    return@runCatching gw.hostAddress
+                }
+            }
+        }
+        val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        @Suppress("DEPRECATION")
+        val gwInt = wm?.dhcpInfo?.gateway ?: 0
+        if (gwInt != 0) {
+            val ip = "${gwInt and 0xFF}.${(gwInt ushr 8) and 0xFF}.${(gwInt ushr 16) and 0xFF}.${(gwInt ushr 24) and 0xFF}"
+            if (ip != "0.0.0.0") ip else null
+        } else {
+            null
+        }
+    }.getOrNull()
 }

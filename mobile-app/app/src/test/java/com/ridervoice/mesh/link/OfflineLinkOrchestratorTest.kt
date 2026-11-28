@@ -25,13 +25,26 @@ class OfflineLinkOrchestratorTest {
 
     @Test
     fun awareEmptyForFallbackWindowInMultiRiderLobby_autoFallsBackToWifiDirectStar() {
+        val beforeWindow = OfflineLinkOrchestrator.decide(
+            OfflineLinkOrchestrator.Input(
+                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
+                awareStatus = WifiAwareStatus.DISCOVERING,
+                awareActivePeers = 0,
+                awareDiscoveredPeers = 0,
+                awareEmptyDurationMs = 20_000L,
+                expectedParticipantCount = 3,
+                isLiveOfflineVoice = false
+            )
+        )
+        assertEquals(ActiveOfflineTransportMode.WIFI_AWARE_CHAIN, beforeWindow)
+
         val mode = OfflineLinkOrchestrator.decide(
             OfflineLinkOrchestrator.Input(
                 linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
                 awareStatus = WifiAwareStatus.DISCOVERING,
                 awareActivePeers = 0,
                 awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 15_500L,
+                awareEmptyDurationMs = 30_500L,
                 expectedParticipantCount = 3,
                 isLiveOfflineVoice = false
             )

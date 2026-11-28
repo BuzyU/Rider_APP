@@ -1,3 +1,26 @@
+## RiderVoice v0.0.3.28 Release Notes
+
+RiderVoice **v0.0.3.28** unifies Online and Offline voice into a single **One Screen, Two Engines** riding UI with live mesh GPS relay, a minimal `ONLINE` / `OFFLINE` status pill, and real-device fixes for Wi-Fi Aware Chain, Wi-Fi Direct Star fallback, Hotspot/LAN discovery, and monotonic-clock route computation.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.28` |
+| **Version Code** | `3028` |
+| **Release Tag** | `v0.0.3.28` |
+| **Download APK** | `Rider_APP-v0.0.3.28.apk` |
+
+### What's new
+- **One Screen, Two Engines**: Added `OfflineRoomEnginePort` (`com.ridervoice.engine`) and `MeshOfflineRoomEngineAdapter` so `RoomViewModel` and `ConvoyMapViewModel` drive both LiveKit (Online) and `OfflineMeshVoiceTransport` (Offline) directly underneath `RoomScreen`; removed the full-screen `MeshActiveOverlay` and stacked banners, added live offline VU meter amplitude + cached real rider names, and set the status pill minimally to `ONLINE` / `OFFLINE` (`strings.xml`, EN/HI/MR)
+- **Live Mesh GPS Relay (`0x84`)**: Upgraded `MeshControlExtension` (`DISCRIMINATOR_POSITION_V2` with speed + heading, backward-compatible with `0x81`) and `MeshPositionBridge` so rider GPS relays over mesh in both Online standby and Offline active modes, updating `RiderList` distance/speed and `ConvoyMapViewModel` (`Map · X/Y`) seamlessly
+- **Real-Device Wi-Fi Aware Chain & Star / Hotspot Hardening**: Declared `CHANGE_NETWORK_STATE` in `AndroidManifest.xml`, prioritized Wi-Fi Aware Chain (`30s` fallback window, `12s` connect timeout, `5s` transient HAL grace period, Star-to-Chain unlatch on Aware-capable hardware), acquired `WifiLock` across Aware & P2P controllers, hardened `WifiDirectGroupManager` (`2 GHz` -> `AUTO` band retry, client `requestConnectionInfo`/`requestGroupInfo` polling, `cancelConnect` + `discoverPeers`, `WIFI_STATE_ENABLED` cooldown reset), and improved `UdpMeshLink` / `WifiNetworkWatcher` with Hotspot gateway unicast, no-internet `TRANSPORT_WIFI` socket rebinding, and 5-error recovery
+- **Monotonic vs Wall-Clock Route Expiry Fix**: Aligned `ForwardingEngine` route/neighbor expiration checks and `OfflineMeshVoiceTransport` (`MeshPeerProjector`) with `MeshGraphRepository`'s `monotonicClock()`, resolving real-device `Active Routes: 0` even when direct neighbors and HELLO traffic were active
+- **Verification**: Raised unit & integration test census to `1062` passing tests (`.github/test-census-floor`, including `RealDeviceNetworkingFixesTest` and `UnifiedDualEngineAndGpsRelayTest`), verified all 3 CI isolation/invariant scripts, passed release build + flag parity (`OFFLINE_MESH_BUILD_ENABLED=true`, `PER_ROOM_OFFLINE_CONFIG_ENABLED=true`), and verified Online -> Offline (`OFFLINE` pill + `1.0 km` mesh GPS relay + `Map · 2/2`) -> Online recovery live across two Android emulators
+
+### Known hardware limits
+- Android Emulator SDK 37 images do not expose a Wi-Fi Aware HAL (`No service published for: wifiaware`), so physical phones are required to field-test hardware Wi-Fi Aware NAN NDP handshakes
+
+---
+
 ## RiderVoice v0.0.3.27 Release Notes
 
 RiderVoice **v0.0.3.27** makes **Wi-Fi Aware (NAN) Multi-Hop Bus/Chain (`1↔2↔3↔4↔5↔6`)** the default offline mesh transport on Android 10+ devices, with automatic zero-tap fallback to Center-Elected Wi-Fi Direct Star.

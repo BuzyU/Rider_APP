@@ -324,7 +324,7 @@ class ColorTokensContrastAndStateTest {
             currentState = state
             composeRule.waitForIdle()
             val expectedText = when (state) {
-                ConnectionState.CONNECTED -> "CONNECTED"
+                ConnectionState.CONNECTED -> "ONLINE"
                 ConnectionState.CONNECTING -> "CONNECTING"
                 ConnectionState.RECONNECTING -> "RECONNECTING"
                 ConnectionState.FAILED -> "NO SIGNAL"

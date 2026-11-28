@@ -70,10 +70,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -253,6 +255,37 @@ class MeshAutoSwitchManager(
     )
 
     val autoSwitchState: StateFlow<AutoSwitchState> = stateMachine.state
+
+    val isOfflineEngineActive: StateFlow<Boolean> = combine(autoSwitchState, localTransportState) { sw, lt ->
+        sw in setOf(
+            AutoSwitchState.STARTING_OFFLINE_MESH,
+            AutoSwitchState.OFFLINE_ACTIVE,
+            AutoSwitchState.ONLINE_RECOVERING,
+            AutoSwitchState.HANDING_BACK_TO_LIVEKIT
+        ) || lt in setOf(
+            LocalTransportState.STARTING_OFFLINE,
+            LocalTransportState.OFFLINE_ACTIVE,
+            LocalTransportState.STARTING_ONLINE
+        )
+    }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    fun resolveOnlineIdForMeshDevice(meshDeviceId: String): String? {
+        val snap = activeConvoyMembership
+        return if (snap != null) {
+            resolveOnlineMemberId(meshDeviceId, snap)
+        } else {
+            cachedMeshToOnlineId[meshDeviceId]
+        }
+    }
+
+    fun broadcastPositionNow(localId: String) {
+        if (localId.isBlank()) return
+        val linkAlive = runCatching { meshTransport.isLinkAlive.value }.getOrDefault(false)
+        if (!linkAlive) return
+        positionBridge?.maybeBuildRichPositionBroadcast(localId)?.let { posFrame ->
+            meshTransport.sendControlFrame(posFrame)
+        }
+    }
 
     private var drivingJob: Job? = null
 
@@ -757,12 +790,12 @@ class MeshAutoSwitchManager(
             val currentSnap = activeConvoyMembership
             if (currentSnap != null && !currentSnap.isMeshCapExceeded) {
                 val discriminator = pkt.payload.firstOrNull()
-                if (discriminator == MeshControlExtension.DISCRIMINATOR_POSITION) {
-                    val senderUid = resolveOnlineMemberId(pkt.sourceId, currentSnap)
-                    if (senderUid != null) {
-                        MeshControlExtension.decodePosition(pkt.payload, senderUid)?.let { fix ->
-                            positionBridge?.recordRemotePosition(fix)
-                        }
+                if (discriminator == MeshControlExtension.DISCRIMINATOR_POSITION ||
+                    discriminator == MeshControlExtension.DISCRIMINATOR_POSITION_V2
+                ) {
+                    val senderUid = resolveOnlineMemberId(pkt.sourceId, currentSnap) ?: pkt.sourceId
+                    MeshControlExtension.decodePosition(pkt.payload, senderUid)?.let { fix ->
+                        positionBridge?.recordRemotePosition(fix)
                     }
                 } else if (discriminator == MeshControlExtension.DISCRIMINATOR_GO_ANNOUNCE) {
                     MeshControlExtension.decodeGoAnnounce(pkt.payload)?.let { announce ->
@@ -1021,7 +1054,7 @@ class MeshAutoSwitchManager(
         val linkAlive = runCatching { meshTransport.isLinkAlive.value }.getOrDefault(false)
         if (!linkAlive) return
         if (positionBridge != null) {
-            positionBridge.maybeBuildPositionBroadcast(localId)?.let { posFrame ->
+            positionBridge.maybeBuildRichPositionBroadcast(localId)?.let { posFrame ->
                 meshTransport.sendControlFrame(posFrame)
             }
         }
@@ -1072,11 +1105,24 @@ class MeshAutoSwitchManager(
             WifiAwareStatus.MISSING_PERMISSION
         )
         lastAwareStatusForLatch = awareStatusNow
+        val starFallbackFailedRetryChain = localLinkLevel == RiderLinkLevel.AUTO_AWARE_CHAIN &&
+            awareFallbackLatched &&
+            !isLiveOfflineVoice &&
+            wifiDirectGroupController?.status?.value == WifiDirectStatus.FAILED &&
+            awareStatusNow !in setOf(
+                WifiAwareStatus.UNSUPPORTED,
+                WifiAwareStatus.DISABLED_WIFI_OFF,
+                WifiAwareStatus.MISSING_PERMISSION
+            )
         if (awareStatusNow == WifiAwareStatus.ACTIVE_CHAIN ||
+            starFallbackFailedRetryChain ||
             (transitioningFromOutage && awareStatusNow in setOf(WifiAwareStatus.ATTACHING, WifiAwareStatus.DISCOVERING))
         ) {
             awareFallbackLatched = false
             awareEmptySinceMs = null
+            if (starFallbackFailedRetryChain) {
+                wifiDirectGroupController?.resetFailureCooldown()
+            }
         }
 
         if (localLinkLevel == RiderLinkLevel.AUTO_AWARE_CHAIN &&
@@ -1157,14 +1203,18 @@ class MeshAutoSwitchManager(
             } else {
                 "AWARE MESH (${awareActive} links)"
             }
+            val awareDiag = wifiAwareLinkController.status.value.name +
+                (runCatching { wifiAwareLinkController.lastErrorDetail.value }.getOrNull()?.let { " ($it)" } ?: "")
+            val p2pDiag = (wifiDirectGroupController?.status?.value?.name ?: "IDLE") +
+                (runCatching { wifiDirectGroupController?.lastFailureReason?.value }.getOrNull()?.let { " ($it)" } ?: "")
             runCatching {
                 meshTransport.diagnosticsRepo.updateLinkMetadata(
                     linkLevel = localLinkLevel.wireName,
-                    p2pStatus = wifiDirectGroupController?.status?.value?.name ?: "IDLE",
+                    p2pStatus = p2pDiag,
                     p2pGoIp = wifiDirectGroupController?.p2pOwnerAddress?.value.orEmpty(),
                     selectedGoId = lastSelectedGoId.orEmpty(),
                     awareCapability = if (ride.meshConfig?.wifiAwareSupported == true) "SUPPORTED" else "UNSUPPORTED",
-                    awareStatus = wifiAwareLinkController.status.value.name,
+                    awareStatus = awareDiag,
                     activeTransportMode = mode.wireName,
                     topologySummary = topoSummary
                 )
@@ -1179,6 +1229,33 @@ class MeshAutoSwitchManager(
         }
         wifiAwareLinkController.pauseForFallback()
         val controller = wifiDirectGroupController ?: return
+
+        val meshHasValidRoute = runCatching { meshTransport.hasValidRoute.value }.getOrDefault(false)
+        val hasWorkingLanOrHotspotMesh = meshHasValidRoute &&
+            awareActive == 0 &&
+            !controller.isGroupConnected.value
+        if (hasWorkingLanOrHotspotMesh) {
+            if (controller.status.value != WifiDirectStatus.IDLE) {
+                controller.stop()
+            }
+            val awareDiag = wifiAwareLinkController.status.value.name +
+                (runCatching { wifiAwareLinkController.lastErrorDetail.value }.getOrNull()?.let { " ($it)" } ?: "")
+            val p2pDiag = controller.status.value.name +
+                (runCatching { controller.lastFailureReason.value }.getOrNull()?.let { " ($it)" } ?: "")
+            runCatching {
+                meshTransport.diagnosticsRepo.updateLinkMetadata(
+                    linkLevel = localLinkLevel.wireName,
+                    p2pStatus = p2pDiag,
+                    p2pGoIp = controller.p2pOwnerAddress.value.orEmpty(),
+                    selectedGoId = lastSelectedGoId.orEmpty(),
+                    awareCapability = if (ride.meshConfig?.wifiAwareSupported == true) "SUPPORTED" else "UNSUPPORTED",
+                    awareStatus = awareDiag,
+                    activeTransportMode = ActiveOfflineTransportMode.MANUAL_OR_NONE.wireName,
+                    topologySummary = "HOTSPOT / LAN MESH"
+                )
+            }
+            return
+        }
 
         if (membership == null || localId == null || !membership.isMeshParticipant(localId)) {
             controller.ensureActive(backup, isHost = ride.isHost)
@@ -1291,14 +1368,18 @@ class MeshAutoSwitchManager(
         }
 
         val topoSummary = "STAR (Hub: ${selectedGoId?.take(4) ?: "?"})"
+        val awareDiag = wifiAwareLinkController.status.value.name +
+            (runCatching { wifiAwareLinkController.lastErrorDetail.value }.getOrNull()?.let { " ($it)" } ?: "")
+        val p2pDiag = controller.status.value.name +
+            (runCatching { controller.lastFailureReason.value }.getOrNull()?.let { " ($it)" } ?: "")
         runCatching {
             meshTransport.diagnosticsRepo.updateLinkMetadata(
                 linkLevel = localLinkLevel.wireName,
-                p2pStatus = controller.status.value.name,
+                p2pStatus = p2pDiag,
                 p2pGoIp = controller.p2pOwnerAddress.value.orEmpty(),
                 selectedGoId = selectedGoId.orEmpty(),
                 awareCapability = if (ride.meshConfig?.wifiAwareSupported == true) "SUPPORTED" else "UNSUPPORTED",
-                awareStatus = wifiAwareLinkController.status.value.name,
+                awareStatus = awareDiag,
                 activeTransportMode = mode.wireName,
                 topologySummary = topoSummary
             )

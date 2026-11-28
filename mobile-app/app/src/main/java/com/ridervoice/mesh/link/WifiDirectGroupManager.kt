@@ -121,6 +121,7 @@ interface WifiDirectGroupController {
     val isGroupConnected: StateFlow<Boolean>
     val p2pEvents: Flow<WifiChangeEvent>
     val p2pOwnerAddress: StateFlow<String?> get() = DEFAULT_EMPTY_OWNER_ADDRESS
+    val lastFailureReason: StateFlow<String?> get() = DEFAULT_EMPTY_FAILURE
     fun connectionInfo(): WifiP2pInfo? = null
 
     fun ensureActive(session: OfflineSession, isHost: Boolean)
@@ -129,6 +130,7 @@ interface WifiDirectGroupController {
 
     companion object {
         private val DEFAULT_EMPTY_OWNER_ADDRESS: StateFlow<String?> = MutableStateFlow(null)
+        private val DEFAULT_EMPTY_FAILURE: StateFlow<String?> = MutableStateFlow(null)
     }
 }
 
@@ -184,6 +186,9 @@ class AndroidWifiDirectGroupController(
     private val _p2pOwnerAddress = MutableStateFlow<String?>(null)
     override val p2pOwnerAddress: StateFlow<String?> = _p2pOwnerAddress.asStateFlow()
 
+    private val _lastFailureReason = MutableStateFlow<String?>(null)
+    override val lastFailureReason: StateFlow<String?> = _lastFailureReason.asStateFlow()
+
     @Volatile
     private var lastConnectionInfo: WifiP2pInfo? = null
     override fun connectionInfo(): WifiP2pInfo? = lastConnectionInfo
@@ -191,11 +196,14 @@ class AndroidWifiDirectGroupController(
     private val stateLock = Any()
     private var channel: WifiP2pManager.Channel? = null
     private var receiverRegistered = false
+    private var wifiLock: WifiManager.WifiLock? = null
     private var activeSessionId: String? = null
     private var activeCreds: WifiDirectCredentials? = null
     private var activeIsHost: Boolean = false
     private var retryJob: Job? = null
     private var failedCooldownUntilMs: Long = 0L
+    @Volatile private var forceAutoBand: Boolean = false
+    @Volatile private var lastActionFailureCode: Int? = null
 
     override fun resetFailureCooldown() {
         synchronized(stateLock) {
@@ -232,10 +240,11 @@ class AndroidWifiDirectGroupController(
                         WifiP2pManager.WIFI_P2P_STATE_DISABLED
                     )
                     if (p2pState == WifiP2pManager.WIFI_P2P_STATE_ENABLED) {
-                        retriggerIfWaiting()
-                    } else {
+                        retriggerIfWaiting(clearCooldown = true)
+                    } else if (!isWifiRadioEnabled()) {
                         _isGroupConnected.value = false
                         recordConnectionInfo(null)
+                        releaseWifiLockLocked()
                         if (activeCreds != null) {
                             _status.value = WifiDirectStatus.DISABLED_WIFI_OFF
                         }
@@ -250,11 +259,12 @@ class AndroidWifiDirectGroupController(
                         WifiManager.EXTRA_WIFI_STATE,
                         WifiManager.WIFI_STATE_UNKNOWN
                     )
-                    if (wifiState == WifiManager.WIFI_STATE_ENABLED) {
-                        retriggerIfWaiting()
+                    if (wifiState == WifiManager.WIFI_STATE_ENABLED || isWifiRadioEnabled()) {
+                        retriggerIfWaiting(clearCooldown = true)
                     } else if (wifiState == WifiManager.WIFI_STATE_DISABLED) {
                         _isGroupConnected.value = false
                         recordConnectionInfo(null)
+                        releaseWifiLockLocked()
                         if (activeCreds != null) {
                             _status.value = WifiDirectStatus.DISABLED_WIFI_OFF
                         }
@@ -314,10 +324,14 @@ class AndroidWifiDirectGroupController(
             activeSessionId = null
             activeCreds = null
             failedCooldownUntilMs = 0L
+            forceAutoBand = false
+            lastActionFailureCode = null
             ch = channel
+            releaseWifiLockLocked()
             unregisterReceiverLocked()
         }
         recordConnectionInfo(null)
+        _lastFailureReason.value = null
         _isGroupConnected.value = false
         _status.value = WifiDirectStatus.IDLE
         val mgr = p2pManager
@@ -327,41 +341,54 @@ class AndroidWifiDirectGroupController(
         }
     }
 
-    private fun retriggerIfWaiting() {
+    private fun retriggerIfWaiting(clearCooldown: Boolean = false) {
         synchronized(stateLock) {
             val creds = activeCreds ?: return
+            if (clearCooldown) {
+                failedCooldownUntilMs = 0L
+            }
             if (_isGroupConnected.value || retryJob?.isActive == true) return
             launchSetupLoopLocked(creds, activeIsHost)
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun launchSetupLoopLocked(creds: WifiDirectCredentials, isHost: Boolean) {
         retryJob?.cancel()
         retryJob = scope.launch {
             if (!isWifiRadioEnabled()) {
+                releaseWifiLockLocked()
+                _lastFailureReason.value = "WIFI_OFF"
                 _status.value = WifiDirectStatus.DISABLED_WIFI_OFF
                 return@launch
             }
             if (!hasRequiredPermissions()) {
+                releaseWifiLockLocked()
+                _lastFailureReason.value = "MISSING_PERMISSION"
                 _status.value = WifiDirectStatus.MISSING_PERMISSION
                 return@launch
             }
             val ch = channel ?: return@launch
             val mgr = p2pManager ?: return@launch
+            acquireWifiLockLocked()
 
             if (!isHost) {
                 // Allow the Host's createGroup call to establish the P2P SSID first.
                 delay(1_500L)
             }
 
-            var backoffMs = if (isHost) 2_500L else 3_000L
+            val backoffScheduleMs = longArrayOf(4_000L, 6_000L, 10_000L, 10_000L, 12_000L, 12_000L, 12_000L, 12_000L)
             var attempts = 0
             while (isActive && !_isGroupConnected.value && activeCreds == creds) {
                 if (!isWifiRadioEnabled()) {
+                    releaseWifiLockLocked()
+                    _lastFailureReason.value = "WIFI_OFF"
                     _status.value = WifiDirectStatus.DISABLED_WIFI_OFF
                     return@launch
                 }
                 if (!hasRequiredPermissions()) {
+                    releaseWifiLockLocked()
+                    _lastFailureReason.value = "MISSING_PERMISSION"
                     _status.value = WifiDirectStatus.MISSING_PERMISSION
                     return@launch
                 }
@@ -372,20 +399,63 @@ class AndroidWifiDirectGroupController(
                     ensureHostGroup(mgr, ch, creds)
                 } else {
                     _status.value = WifiDirectStatus.CONNECTING
-                    connectClientToGroup(mgr, ch, creds)
+                    connectClientToGroup(mgr, ch, creds, attempts)
                 }
 
-                delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(12_000L)
+                val waitMs = backoffScheduleMs[(attempts - 1).coerceAtMost(backoffScheduleMs.lastIndex)]
+                delay(waitMs)
+                if (!_isGroupConnected.value && activeCreds == creds) {
+                    // OEM stacks sometimes omit WIFI_P2P_CONNECTION_CHANGED_ACTION; poll info before retrying.
+                    runCatching {
+                        mgr.requestConnectionInfo(ch) { info ->
+                            if (info?.groupFormed == true) handleConnectionInfoUpdate(info)
+                        }
+                    }
+                    if (!isHost) {
+                        runCatching {
+                            mgr.requestGroupInfo(ch) { grp ->
+                                if (grp != null && grp.networkName == creds.networkName) {
+                                    markConnected()
+                                }
+                            }
+                        }
+                    }
+                }
                 if (attempts >= MAX_SETUP_ATTEMPTS && !_isGroupConnected.value) {
                     synchronized(stateLock) {
                         failedCooldownUntilMs = clock() + FAILED_COOLDOWN_MS
+                    }
+                    if (_lastFailureReason.value == null) {
+                        _lastFailureReason.value = lastActionFailureCode?.let { formatP2pReason(it) } ?: "TIMEOUT"
                     }
                     _status.value = WifiDirectStatus.FAILED
                     return@launch
                 }
             }
         }
+    }
+
+    @SuppressLint("NewApi")
+    private fun buildP2pConfig(creds: WifiDirectCredentials): WifiP2pConfig {
+        buildConfigOverride?.let { return it(creds) }
+        val builder = WifiP2pConfig.Builder()
+            .setNetworkName(creds.networkName)
+            .setPassphrase(creds.passphrase)
+            .enablePersistentMode(false)
+        if (forceAutoBand) {
+            builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
+        } else {
+            builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+        }
+        return builder.build()
+    }
+
+    private fun formatP2pReason(reason: Int): String = when (reason) {
+        WifiP2pManager.ERROR -> "ERROR(0)"
+        WifiP2pManager.P2P_UNSUPPORTED -> "P2P_UNSUPPORTED(1)"
+        WifiP2pManager.BUSY -> "BUSY(2)"
+        WifiP2pManager.NO_SERVICE_REQUESTS -> "NO_SERVICE_REQUESTS(3)"
+        else -> "REASON($reason)"
     }
 
     @SuppressLint("MissingPermission", "NewApi")
@@ -401,21 +471,37 @@ class AndroidWifiDirectGroupController(
                 return@requestGroupInfo
             }
             val startGroup = {
-                val cfg = buildConfigOverride?.invoke(creds) ?: WifiP2pConfig.Builder()
-                    .setNetworkName(creds.networkName)
-                    .setPassphrase(creds.passphrase)
-                    .build()
+                val cfg = buildP2pConfig(creds)
                 mgr.createGroup(ch, cfg, object : WifiP2pManager.ActionListener {
                     override fun onSuccess() {
+                        lastActionFailureCode = null
+                        _lastFailureReason.value = null
                         MeshLog.d("WifiDirect", "Host P2P group initiated (${creds.networkName})")
                         mgr.requestConnectionInfo(ch) { info ->
                             recordConnectionInfo(info)
                             if (info?.groupFormed == true) markConnected()
                         }
+                        scope.launch {
+                            delay(1_500L)
+                            if (!_isGroupConnected.value && activeCreds == creds) {
+                                runCatching {
+                                    mgr.requestConnectionInfo(ch) { info ->
+                                        recordConnectionInfo(info)
+                                        if (info?.groupFormed == true) markConnected()
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     override fun onFailure(reason: Int) {
-                        MeshLog.w("WifiDirect", "Host createGroup failed reason=$reason")
+                        lastActionFailureCode = reason
+                        val label = formatP2pReason(reason)
+                        _lastFailureReason.value = "GO:$label"
+                        if (reason == WifiP2pManager.ERROR) {
+                            forceAutoBand = !forceAutoBand
+                        }
+                        MeshLog.w("WifiDirect", "Host createGroup failed $label (autoBand=$forceAutoBand)")
                     }
                 })
             }
@@ -439,19 +525,41 @@ class AndroidWifiDirectGroupController(
     private fun connectClientToGroup(
         mgr: WifiP2pManager,
         ch: WifiP2pManager.Channel,
-        creds: WifiDirectCredentials
+        creds: WifiDirectCredentials,
+        attempt: Int
     ) {
-        val cfg = buildConfigOverride?.invoke(creds) ?: WifiP2pConfig.Builder()
-            .setNetworkName(creds.networkName)
-            .setPassphrase(creds.passphrase)
-            .build()
+        if (attempt > 1) {
+            runCatching { mgr.cancelConnect(ch, null) }
+            if (attempt % 2 == 0) {
+                runCatching { mgr.discoverPeers(ch, null) }
+            }
+        }
+        val cfg = buildP2pConfig(creds)
         mgr.connect(ch, cfg, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
+                lastActionFailureCode = null
+                _lastFailureReason.value = null
                 MeshLog.d("WifiDirect", "Client silent P2P connect initiated (${creds.networkName})")
+                scope.launch {
+                    delay(2_500L)
+                    if (!_isGroupConnected.value && activeCreds == creds) {
+                        runCatching {
+                            mgr.requestConnectionInfo(ch) { info ->
+                                if (info?.groupFormed == true) handleConnectionInfoUpdate(info)
+                            }
+                        }
+                    }
+                }
             }
 
             override fun onFailure(reason: Int) {
-                MeshLog.w("WifiDirect", "Client P2P connect failed reason=$reason")
+                lastActionFailureCode = reason
+                val label = formatP2pReason(reason)
+                _lastFailureReason.value = "CLI:$label"
+                if (reason == WifiP2pManager.ERROR) {
+                    forceAutoBand = !forceAutoBand
+                }
+                MeshLog.w("WifiDirect", "Client P2P connect failed $label (autoBand=$forceAutoBand)")
             }
         })
     }
@@ -481,6 +589,8 @@ class AndroidWifiDirectGroupController(
 
     private fun markConnected() {
         val changed = !_isGroupConnected.value
+        _lastFailureReason.value = null
+        lastActionFailureCode = null
         _isGroupConnected.value = true
         _status.value = WifiDirectStatus.CONNECTED
         if (changed) {
@@ -488,6 +598,30 @@ class AndroidWifiDirectGroupController(
         } else {
             _p2pEvents.tryEmit(WifiChangeEvent.Changed)
         }
+    }
+
+    private fun acquireWifiLockLocked() {
+        val wm = wifiManager ?: return
+        if (wifiLock?.isHeld == true) return
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sdkInt >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        runCatching {
+            wifiLock = wm.createWifiLock(mode, "rider-p2p-wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLockLocked() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     private fun isWifiRadioEnabled(): Boolean = wifiManager?.isWifiEnabled != false
@@ -529,7 +663,7 @@ class AndroidWifiDirectGroupController(
                 appContext,
                 p2pReceiver,
                 filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
+                ContextCompat.RECEIVER_EXPORTED
             )
         }
         receiverRegistered = true

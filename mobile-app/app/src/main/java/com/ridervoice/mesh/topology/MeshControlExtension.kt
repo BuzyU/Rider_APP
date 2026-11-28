@@ -12,8 +12,10 @@ object MeshControlExtension {
     const val DISCRIMINATOR_POSITION: Byte = 0x81.toByte()
     const val DISCRIMINATOR_GO_ANNOUNCE: Byte = 0x82.toByte()
     const val DISCRIMINATOR_MEMBER_IDENTITY: Byte = 0x83.toByte()
+    const val DISCRIMINATOR_POSITION_V2: Byte = 0x84.toByte()
 
     const val POSITION_SIZE_BYTES = 15
+    const val POSITION_V2_SIZE_BYTES = 19
     const val GO_ANNOUNCE_SIZE_BYTES = 14
     const val MEMBER_IDENTITY_SIZE_BYTES = 10
     const val GO_TAG_BYTES = 8
@@ -77,6 +79,7 @@ object MeshControlExtension {
     fun isTopologyControlPayload(bytes: ByteArray): Boolean {
         val first = bytes.firstOrNull() ?: return false
         return first == DISCRIMINATOR_POSITION ||
+            first == DISCRIMINATOR_POSITION_V2 ||
             first == DISCRIMINATOR_GO_ANNOUNCE ||
             first == DISCRIMINATOR_MEMBER_IDENTITY
     }
@@ -93,21 +96,63 @@ object MeshControlExtension {
             .array()
     }
 
+    fun encodeRichPosition(fix: PositionFix): ByteArray {
+        val clampedAcc = fix.accuracyDecimeters.coerceIn(0, PositionFix.UNKNOWN_ACCURACY_DECIMETERS)
+        val clampedSpeed = fix.speedCms.coerceIn(0, 0xFFFF)
+        val clampedHeading = fix.headingDeciDeg.coerceIn(0, 3600)
+        return ByteBuffer.allocate(POSITION_V2_SIZE_BYTES)
+            .order(ByteOrder.BIG_ENDIAN)
+            .put(DISCRIMINATOR_POSITION_V2)
+            .putInt(fix.timestampSec)
+            .putInt(fix.latE6)
+            .putInt(fix.lonE6)
+            .putShort(clampedAcc.toShort())
+            .putShort(clampedSpeed.toShort())
+            .putShort(clampedHeading.toShort())
+            .array()
+    }
+
     fun decodePosition(bytes: ByteArray, memberId: String): PositionFix? {
-        if (bytes.size != POSITION_SIZE_BYTES || bytes[0] != DISCRIMINATOR_POSITION) return null
-        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
-        bb.get() // discriminator
-        val ts = bb.int
-        val latE6 = bb.int
-        val lonE6 = bb.int
-        val acc = bb.short.toInt() and 0xFFFF
-        return PositionFix(
-            memberId = memberId,
-            timestampSec = ts,
-            latE6 = latE6,
-            lonE6 = lonE6,
-            accuracyDecimeters = acc
-        )
+        if (bytes.isEmpty()) return null
+        return when (bytes[0]) {
+            DISCRIMINATOR_POSITION -> {
+                if (bytes.size != POSITION_SIZE_BYTES) return null
+                val bb = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+                bb.get()
+                val ts = bb.int
+                val latE6 = bb.int
+                val lonE6 = bb.int
+                val acc = bb.short.toInt() and 0xFFFF
+                PositionFix(
+                    memberId = memberId,
+                    timestampSec = ts,
+                    latE6 = latE6,
+                    lonE6 = lonE6,
+                    accuracyDecimeters = acc
+                )
+            }
+            DISCRIMINATOR_POSITION_V2 -> {
+                if (bytes.size != POSITION_V2_SIZE_BYTES) return null
+                val bb = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+                bb.get()
+                val ts = bb.int
+                val latE6 = bb.int
+                val lonE6 = bb.int
+                val acc = bb.short.toInt() and 0xFFFF
+                val speedCms = bb.short.toInt() and 0xFFFF
+                val headingDeciDeg = bb.short.toInt() and 0xFFFF
+                PositionFix(
+                    memberId = memberId,
+                    timestampSec = ts,
+                    latE6 = latE6,
+                    lonE6 = lonE6,
+                    accuracyDecimeters = acc,
+                    speedCms = speedCms,
+                    headingDeciDeg = headingDeciDeg
+                )
+            }
+            else -> null
+        }
     }
 
     fun encodeGoAnnounce(announce: GoAnnounce): ByteArray {

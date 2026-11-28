@@ -15,10 +15,14 @@ data class PositionFix(
     val timestampSec: Int,
     val latE6: Int,
     val lonE6: Int,
-    val accuracyDecimeters: Int
+    val accuracyDecimeters: Int,
+    val speedCms: Int = 0,
+    val headingDeciDeg: Int = 0
 ) {
     val latDeg: Double get() = latE6 / 1_000_000.0
     val lonDeg: Double get() = lonE6 / 1_000_000.0
+    val speedMps: Float get() = speedCms.coerceAtLeast(0) / 100f
+    val headingDeg: Float get() = headingDeciDeg.coerceIn(0, 3600) / 10f
     val accuracyM: Double
         get() = if (accuracyDecimeters >= UNKNOWN_ACCURACY_DECIMETERS) {
             Double.POSITIVE_INFINITY

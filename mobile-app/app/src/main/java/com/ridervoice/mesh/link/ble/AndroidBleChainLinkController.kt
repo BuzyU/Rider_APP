@@ -82,6 +82,7 @@ class AndroidBleChainLinkController(
         private const val PLANNER_TICK_MS = 1_200L
         private const val CONNECT_COOLDOWN_MS = 3_000L
         private const val POST_CONNECT_HCI_SETTLE_MS = 300L
+        private const val SIMULTANEOUS_GLARE_WINDOW_MS = 4_000L
     }
 
     private data class DiscoveredBlePeer(
@@ -99,6 +100,8 @@ class AndroidBleChainLinkController(
         val psm: Int,
         val socket: BluetoothSocket,
         val endpoint: MeshEndpoint,
+        val isOutgoing: Boolean,
+        val admittedAtMs: Long,
         val outgoing: Channel<ByteArray> = Channel(
             capacity = 64,
             onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -178,6 +181,8 @@ class AndroidBleChainLinkController(
     @Volatile private var lastByteRateCalcMs = 0L
     @Volatile private var currentTxByteRate = 0
     @Volatile private var currentRxByteRate = 0
+    @Volatile private var nextScanRetryMs = 0L
+    @Volatile private var activeConnectSocket: BluetoothSocket? = null
 
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -229,7 +234,6 @@ class AndroidBleChainLinkController(
             registerReceiverLocked()
             val sessionChanged = activeSession?.sessionId != session.sessionId
             val oldAwareFlag = latestContext?.isWifiAwareSupported
-            val oldLiveFlag = latestContext?.isLiveOfflineVoice
             activeSession = session
             latestContext = runtimeContext
             localSessionTag = sessionTag
@@ -250,15 +254,17 @@ class AndroidBleChainLinkController(
             }
 
             if (sessionChanged || serverSocket == null || serverPsm <= 0) {
+                nextScanRetryMs = 0L
                 teardownBleLocked()
                 startBleRadioLocked(session, runtimeContext, sessionTag, memberTag)
             } else {
-                if (scanCallback == null) {
+                if (scanCallback == null && clock() >= nextScanRetryMs) {
                     btManager?.adapter?.let { startScanningLocked(it, sessionTag) }
                 }
+                // Do NOT restart BLE advertising when only isLiveOfflineVoice changes:
+                // stop/start rotates Android's BLE RPA MAC address right when offline connects start.
                 if (advertiseCallback == null ||
-                    oldAwareFlag != runtimeContext.isWifiAwareSupported ||
-                    oldLiveFlag != runtimeContext.isLiveOfflineVoice
+                    oldAwareFlag != runtimeContext.isWifiAwareSupported
                 ) {
                     refreshAdvertisingLocked(runtimeContext, sessionTag, memberTag)
                 }
@@ -507,6 +513,17 @@ class AndroidBleChainLinkController(
             override fun onScanFailed(errorCode: Int) {
                 MeshLog.w(TAG, "BLE scan failed code=$errorCode")
                 _lastErrorDetail.value = "BLE_SCAN_ERR_$errorCode"
+                if (errorCode != ScanCallback.SCAN_FAILED_ALREADY_STARTED) {
+                    val cooldownMs = if (errorCode == ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY) {
+                        12_000L
+                    } else {
+                        5_000L
+                    }
+                    nextScanRetryMs = clock() + cooldownMs
+                    synchronized(stateLock) {
+                        if (scanCallback === this) scanCallback = null
+                    }
+                }
             }
         }
         scanCallback = cb
@@ -535,7 +552,7 @@ class AndroidBleChainLinkController(
                             if (advertiseCallback == null) {
                                 refreshAdvertisingLocked(ctx, sTag, mTag)
                             }
-                            if (scanCallback == null && connectingTags.isEmpty()) {
+                            if (scanCallback == null && connectingTags.isEmpty() && clock() >= nextScanRetryMs) {
                                 btManager?.adapter?.let { startScanningLocked(it, sTag) }
                             }
                         }
@@ -579,7 +596,8 @@ class AndroidBleChainLinkController(
                     connectingTagHexes = connectingTags.toSet(),
                     localAwareSupported = ctx.isWifiAwareSupported,
                     nowMs = now,
-                    maxLinks = MeshConfig.BLE_MAX_LINKS
+                    maxLinks = MeshConfig.BLE_MAX_LINKS,
+                    allowReverseFallback = true
                 )
                 for (targetHex in targetTags) {
                     val peer = discoveredByTagHex[targetHex] ?: continue
@@ -596,13 +614,16 @@ class AndroidBleChainLinkController(
         var sock: BluetoothSocket? = null
         try {
             connectMutex.withLock {
-                // Pause active low-latency scanning briefly while opening the L2CAP CoC socket to avoid HCI contention.
-                synchronized(stateLock) {
-                    scanCallback?.let { cb -> runCatching { scanner?.stopScan(cb) } }
+                // Keep scanner active across connect attempts: repeated stopScan/startScan hits Android's
+                // 5-scans-in-30s OS throttle and silently starves discovery on physical devices.
+                val created = peer.device.createInsecureL2capChannel(peer.psm)
+                sock = created
+                activeConnectSocket = created
+                val connectWatchdog = scope.launch {
+                    delay(MeshConfig.BLE_CONNECT_TIMEOUT_MS)
+                    runCatching { created.close() }
                 }
                 try {
-                    val created = peer.device.createInsecureL2capChannel(peer.psm)
-                    sock = created
                     withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
                         created.connect()
                     }
@@ -617,24 +638,20 @@ class AndroidBleChainLinkController(
                     }
                     val verified = BleChainProtocol.verifyHandshake(session, hsInBytes)
                         ?: throw IOException("BLE L2CAP handshake auth failed")
-                    admitSocket(session, created, verified.memberTagHex, peer.psm)
+                    connectWatchdog.cancel()
+                    admitSocket(session, created, verified.memberTagHex, peer.psm, isOutgoing = true)
                     delay(POST_CONNECT_HCI_SETTLE_MS)
                 } finally {
-                    synchronized(stateLock) {
-                        val adapter = btManager?.adapter
-                        val sessTag = localSessionTag
-                        if (activeSession?.sessionId == session.sessionId &&
-                            adapter != null &&
-                            sessTag != null &&
-                            serverSocket != null &&
-                            isBluetoothAdapterEnabled() &&
-                            hasRequiredPermissions()
-                        ) {
-                            startScanningLocked(adapter, sessTag)
-                        }
+                    connectWatchdog.cancel()
+                    if (activeConnectSocket === created) {
+                        activeConnectSocket = null
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            MeshLog.w(TAG, "BLE L2CAP connect timed out to ${peer.memberTagHex.take(8)}")
+            runCatching { sock?.close() }
+            discoveredByTagHex[peer.memberTagHex]?.nextRetryMs = clock() + CONNECT_COOLDOWN_MS
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             MeshLog.w(TAG, "BLE L2CAP connect failed to ${peer.memberTagHex.take(8)}: ${e.javaClass.simpleName}")
@@ -646,6 +663,10 @@ class AndroidBleChainLinkController(
     }
 
     private suspend fun handleIncomingSocket(session: OfflineSession, socket: BluetoothSocket, psm: Int) {
+        val handshakeWatchdog = scope.launch {
+            delay(MeshConfig.BLE_CONNECT_TIMEOUT_MS)
+            runCatching { socket.close() }
+        }
         try {
             val hsInBytes = ByteArray(BleChainProtocol.HANDSHAKE_SIZE_BYTES)
             withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
@@ -671,25 +692,61 @@ class AndroidBleChainLinkController(
                 runCatching { socket.close() }
                 return
             }
-            admitSocket(session, socket, verified.memberTagHex, psm)
+            handshakeWatchdog.cancel()
+            admitSocket(session, socket, verified.memberTagHex, psm, isOutgoing = false)
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            runCatching { socket.close() }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             runCatching { socket.close() }
+        } finally {
+            handshakeWatchdog.cancel()
         }
     }
 
-    private fun admitSocket(session: OfflineSession, socket: BluetoothSocket, peerTagHex: String, psm: Int) {
+    private fun admitSocket(
+        session: OfflineSession,
+        socket: BluetoothSocket,
+        peerTagHex: String,
+        psm: Int,
+        isOutgoing: Boolean
+    ) {
         if (activeSession?.sessionId != session.sessionId) {
             runCatching { socket.close() }
             return
         }
+        val now = clock()
         val ep = MeshEndpoint("${BleChainLinkController.ENDPOINT_HOST_PREFIX}$peerTagHex", psm)
-        val ch = BleChannel(peerTagHex = peerTagHex, psm = psm, socket = socket, endpoint = ep)
+        val ch = BleChannel(
+            peerTagHex = peerTagHex,
+            psm = psm,
+            socket = socket,
+            endpoint = ep,
+            isOutgoing = isOutgoing,
+            admittedAtMs = now
+        )
+        var rejectedGlare = false
         val prev = synchronized(channelLock) {
-            val old = channelsByTagHex.put(peerTagHex, ch)
-            old?.let { channelByEndpoint.remove(it.endpoint) }
-            channelByEndpoint[ep] = ch
-            old
+            val existing = channelsByTagHex[peerTagHex]
+            val preferOutgoing = BleChainProtocol.isInitiatorByTagHex(localMemberTagHex, peerTagHex)
+            if (existing != null &&
+                !existing.closed.get() &&
+                (now - existing.admittedAtMs) < SIMULTANEOUS_GLARE_WINDOW_MS &&
+                existing.isOutgoing == preferOutgoing &&
+                isOutgoing != preferOutgoing
+            ) {
+                rejectedGlare = true
+                null
+            } else {
+                val old = channelsByTagHex.put(peerTagHex, ch)
+                old?.let { channelByEndpoint.remove(it.endpoint) }
+                channelByEndpoint[ep] = ch
+                old
+            }
+        }
+        if (rejectedGlare) {
+            runCatching { socket.close() }
+            return
         }
         prev?.let { closeChannelInstance(it) }
 
@@ -785,6 +842,10 @@ class AndroidBleChainLinkController(
     private fun teardownBleLocked() {
         acceptJob?.cancel()
         acceptJob = null
+        activeConnectSocket?.let { pendingSock ->
+            runCatching { pendingSock.close() }
+            activeConnectSocket = null
+        }
         val advCb = advertiseCallback
         if (advCb != null) {
             runCatching { advertiser?.stopAdvertising(advCb) }

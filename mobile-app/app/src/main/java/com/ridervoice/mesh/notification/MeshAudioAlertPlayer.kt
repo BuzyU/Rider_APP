@@ -2,22 +2,35 @@ package com.ridervoice.mesh.notification
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
+import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.ToneGenerator
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 interface MeshAudioCuePlayer {
     fun playCue(event: MeshStatusEvent, spokenText: String, isDeafened: Boolean)
@@ -31,10 +44,22 @@ object NoOpMeshAudioCuePlayer : MeshAudioCuePlayer {
 class AndroidMeshAudioCuePlayer(
     private val context: Context
 ) : MeshAudioCuePlayer {
+    private data class PcmCue(
+        val sampleRate: Int,
+        val samples: ShortArray
+    )
+
+    private data class CueRequest(
+        val event: MeshStatusEvent,
+        val spokenText: String,
+        val enqueuedAtMs: Long
+    )
+
     private val appContext = context.applicationContext ?: context
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager: AudioManager? =
         runCatching { appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+
     private val navAudioAttributes: AudioAttributes? by lazy {
         runCatching {
             AudioAttributes.Builder()
@@ -44,97 +69,365 @@ class AndroidMeshAudioCuePlayer(
         }.getOrNull()
     }
 
+    private val commAudioAttributes: AudioAttributes? by lazy {
+        runCatching {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        }.getOrNull()
+    }
+
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var offlineTtsReady: Boolean = false
-    @Volatile private var lastEvent: MeshStatusEvent? = null
-    @Volatile private var currentUtteranceId: String? = null
-    private val activeUtterances = AtomicInteger(0)
-    private var focusRequest: AudioFocusRequest? = null
-    @Volatile private var focusReleaseJob: Job? = null
+    @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var focusRequest: AudioFocusRequest? = null
+    private val released = AtomicBoolean(false)
+
+    private val cueCache = ConcurrentHashMap<String, PcmCue>()
+    private val synthWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val cueQueue = Channel<CueRequest>(
+        capacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    private var workerJob: Job? = null
 
     init {
-        runCatching {
-            tts = TextToSpeech(appContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    val engine = tts ?: return@TextToSpeech
-                    runCatching { engine.setAudioAttributes(navAudioAttributes) }
-                    runCatching { engine.setSpeechRate(1.05f) }
-                    val locale = Locale.getDefault()
-                    var langRes = runCatching { engine.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
-                    var selectedVoice = runCatching { engine.voice }.getOrNull()
-                    if (selectedVoice == null || selectedVoice.isNetworkConnectionRequired || langRes < TextToSpeech.LANG_AVAILABLE) {
-                        val offlineVoice = runCatching {
-                            engine.voices?.firstOrNull { v ->
-                                !v.isNetworkConnectionRequired &&
-                                    v.locale?.language == locale.language
-                            } ?: engine.voices?.firstOrNull { !it.isNetworkConnectionRequired }
-                        }.getOrNull()
-                        if (offlineVoice != null) {
-                            runCatching { engine.voice = offlineVoice }
-                            offlineVoice.locale?.let { l ->
-                                langRes = runCatching { engine.setLanguage(l) }.getOrDefault(TextToSpeech.LANG_AVAILABLE)
-                            }
-                            selectedVoice = offlineVoice
-                        }
-                    }
-                    runCatching {
-                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(utteranceId: String?) {}
-                            override fun onDone(utteranceId: String?) = onUtteranceFinished(utteranceId)
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(utteranceId: String?) = onUtteranceFinished(utteranceId)
-                            override fun onError(utteranceId: String?, errorCode: Int) = onUtteranceFinished(utteranceId)
-                            override fun onStop(utteranceId: String?, interrupted: Boolean) = onUtteranceFinished(utteranceId)
-                        })
-                    }
-                    val supportsOffline = langRes >= TextToSpeech.LANG_AVAILABLE ||
-                        (selectedVoice != null && !selectedVoice.isNetworkConnectionRequired)
-                    offlineTtsReady = supportsOffline
+        initTts()
+        workerJob = scope.launch {
+            for (req in cueQueue) {
+                if (released.get()) break
+                try {
+                    processCue(req)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
                 }
             }
         }
     }
 
-    private fun acquireDuckFocus() {
-        val am = audioManager ?: return
-        focusReleaseJob?.cancel()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val attrs = navAudioAttributes
-            if (attrs != null) {
-                val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(attrs)
-                    .setAcceptsDelayedFocusGain(false)
-                    .build()
-                    .also { focusRequest = it }
-                runCatching { am.requestAudioFocus(req) }
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching {
-                am.requestAudioFocus(
-                    null,
-                    AudioManager.STREAM_NOTIFICATION,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                )
+    private fun initTts() {
+        runCatching {
+            tts = TextToSpeech(appContext) { status ->
+                if (status != TextToSpeech.SUCCESS || released.get()) return@TextToSpeech
+                val engine = tts ?: return@TextToSpeech
+                runCatching { engine.setSpeechRate(1.02f) }
+                val locale = Locale.getDefault()
+                var langRes = runCatching { engine.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+                var selectedVoice = runCatching { engine.voice }.getOrNull()
+                if (selectedVoice == null || selectedVoice.isNetworkConnectionRequired || langRes < TextToSpeech.LANG_AVAILABLE) {
+                    val offlineVoice = runCatching {
+                        engine.voices?.firstOrNull { v ->
+                            !v.isNetworkConnectionRequired &&
+                                v.locale?.language == locale.language
+                        } ?: engine.voices?.firstOrNull { !it.isNetworkConnectionRequired }
+                    }.getOrNull()
+                    if (offlineVoice != null) {
+                        runCatching { engine.voice = offlineVoice }
+                        offlineVoice.locale?.let { l ->
+                            langRes = runCatching { engine.setLanguage(l) }.getOrDefault(TextToSpeech.LANG_AVAILABLE)
+                        }
+                        selectedVoice = offlineVoice
+                    }
+                }
+                runCatching {
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            utteranceId?.let { synthWaiters.remove(it)?.complete(true) }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            utteranceId?.let { synthWaiters.remove(it)?.complete(false) }
+                        }
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            utteranceId?.let { synthWaiters.remove(it)?.complete(false) }
+                        }
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                            utteranceId?.let { synthWaiters.remove(it)?.complete(false) }
+                        }
+                    })
+                }
+                val supportsOffline = langRes >= TextToSpeech.LANG_AVAILABLE ||
+                    (selectedVoice != null && !selectedVoice.isNetworkConnectionRequired)
+                offlineTtsReady = supportsOffline
             }
         }
-        focusReleaseJob = scope.launch {
-            delay(5_000L)
-            activeUtterances.set(0)
+    }
+
+    override fun playCue(event: MeshStatusEvent, spokenText: String, isDeafened: Boolean) {
+        if (isDeafened || released.get()) return
+        cueQueue.trySend(
+            CueRequest(
+                event = event,
+                spokenText = spokenText,
+                enqueuedAtMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private suspend fun processCue(req: CueRequest) {
+        // Give AudioManager / BT SCO a brief moment to settle right after LiveKit <-> Mesh HAL reconfiguration.
+        if (req.event in setOf(MeshStatusEvent.OFFLINE_ACTIVE, MeshStatusEvent.ONLINE_RECOVERED)) {
+            delay(220L)
+        }
+        if (released.get()) return
+
+        val speech = if (req.spokenText.isNotBlank()) {
+            getOrSynthesizeSpeech(req.spokenText)
+        } else {
+            null
+        }
+        val sampleRate = speech?.sampleRate ?: 16_000
+        val chime = synthesizeChimePcm(req.event, sampleRate)
+        val leadPad = ShortArray((sampleRate * 40) / 1000) // 40ms BT SCO / amplifier wake-up pad
+        val gapPad = ShortArray((sampleRate * 60) / 1000)  // 60ms pause between chime and spoken words
+
+        val speechSamples = speech?.samples ?: ShortArray(0)
+        val totalLen = leadPad.size + chime.size + gapPad.size + speechSamples.size
+        val combined = ShortArray(totalLen)
+        var offset = leadPad.size
+        System.arraycopy(chime, 0, combined, offset, chime.size)
+        offset += chime.size + gapPad.size
+        if (speechSamples.isNotEmpty()) {
+            System.arraycopy(speechSamples, 0, combined, offset, speechSamples.size)
+        }
+        playPcmSamples(combined, sampleRate)
+    }
+
+    private suspend fun getOrSynthesizeSpeech(text: String): PcmCue? {
+        cueCache[text]?.let { return it }
+        val engine = tts
+        if (!offlineTtsReady || engine == null) return null
+
+        val outFile = runCatching {
+            File(appContext.cacheDir, "rv_cue_${abs(text.hashCode())}.wav")
+        }.getOrNull() ?: return null
+
+        val uttId = "rv_synth_${System.nanoTime()}"
+        val deferred = CompletableDeferred<Boolean>()
+        synthWaiters[uttId] = deferred
+
+        val queued = runCatching {
+            val params = Bundle()
+            engine.synthesizeToFile(text, params, outFile, uttId) == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
+
+        if (!queued) {
+            synthWaiters.remove(uttId)
+            return null
+        }
+
+        val done = withTimeoutOrNull(2_200L) { deferred.await() } == true
+        synthWaiters.remove(uttId)
+        if (!done || !outFile.exists()) {
+            runCatching { outFile.delete() }
+            return null
+        }
+        val decoded = decodeNormalizedPcmWav(outFile)
+        runCatching { outFile.delete() }
+        if (decoded != null) {
+            cueCache[text] = decoded
+        }
+        return decoded
+    }
+
+    private fun decodeNormalizedPcmWav(file: File): PcmCue? = runCatching {
+        val bytes = file.readBytes()
+        if (bytes.size < 44) return null
+        if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
+            bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()
+        ) return null
+
+        var channels = 1
+        var sampleRate = 16_000
+        var bitsPerSample = 16
+        var dataStart = -1
+        var dataLen = 0
+        var pos = 12
+        while (pos + 8 <= bytes.size) {
+            val chunkId = String(bytes, pos, 4, Charsets.US_ASCII)
+            val chunkSize = leInt(bytes, pos + 4)
+            pos += 8
+            if (chunkSize < 0 || pos + chunkSize > bytes.size) break
+            when (chunkId) {
+                "fmt " -> if (chunkSize >= 16) {
+                    val audioFormat = leShort(bytes, pos)
+                    if (audioFormat != 1) return null
+                    channels = leShort(bytes, pos + 2).coerceAtLeast(1)
+                    sampleRate = leInt(bytes, pos + 4).coerceIn(8_000, 48_000)
+                    bitsPerSample = leShort(bytes, pos + 14)
+                }
+                "data" -> {
+                    dataStart = pos
+                    dataLen = chunkSize
+                    break
+                }
+            }
+            pos += chunkSize + (chunkSize and 1)
+        }
+        if (dataStart < 0 || dataLen < 2 || bitsPerSample != 16) return null
+
+        val totalFrames = (dataLen / 2) / channels
+        if (totalFrames <= 0) return null
+        val mono = ShortArray(totalFrames)
+        var peak = 1
+        for (frameIdx in 0 until totalFrames) {
+            var sum = 0
+            for (ch in 0 until channels) {
+                val idx = dataStart + (frameIdx * channels + ch) * 2
+                val sample = leShortSigned(bytes, idx)
+                sum += sample
+            }
+            val avg = sum / channels
+            mono[frameIdx] = avg.toShort()
+            val absVal = abs(avg)
+            if (absVal > peak) peak = absVal
+        }
+        // Normalize quiet TTS voices up cleanly to ~75% full scale so speech stays audible over wind/road noise.
+        val gain = (24_500.0 / peak).coerceIn(1.0, 2.5)
+        if (gain > 1.05) {
+            for (i in mono.indices) {
+                mono[i] = (mono[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+        PcmCue(sampleRate = sampleRate, samples = mono)
+    }.getOrNull()
+
+    private fun synthesizeChimePcm(event: MeshStatusEvent, sampleRate: Int): ShortArray {
+        val tones: List<Pair<Double, Int>> = when (event) {
+            MeshStatusEvent.OFFLINE_ACTIVE -> listOf(587.33 to 90, 440.0 to 130)      // calm downward 2-tone
+            MeshStatusEvent.ONLINE_RECOVERED -> listOf(523.25 to 90, 783.99 to 130)  // bright upward 2-tone
+            MeshStatusEvent.STARTING_OFFLINE -> listOf(587.33 to 100)
+            MeshStatusEvent.STARTING_ONLINE -> listOf(659.25 to 100)
+            MeshStatusEvent.WIFI_OFF, MeshStatusEvent.LINK_FAILED -> listOf(420.0 to 120, 330.0 to 160)
+        }
+        val gapSamples = (sampleRate * 25) / 1000
+        val totalSamples = tones.sumOf { (sampleRate * it.second) / 1000 } + gapSamples * (tones.size - 1).coerceAtLeast(0)
+        val out = ShortArray(totalSamples)
+        var cursor = 0
+        for ((idx, tone) in tones.withIndex()) {
+            val (freqHz, ms) = tone
+            val count = (sampleRate * ms) / 1000
+            val ramp = (count / 6).coerceAtLeast(1)
+            for (i in 0 until count) {
+                val env = when {
+                    i < ramp -> 0.5 * (1.0 - cos(PI * i / ramp))
+                    i >= count - ramp -> 0.5 * (1.0 - cos(PI * (count - i) / ramp))
+                    else -> 1.0
+                }
+                val wave = sin(2.0 * PI * freqHz * i / sampleRate)
+                out[cursor + i] = (wave * env * 12_000.0).toInt().toShort()
+            }
+            cursor += count
+            if (idx < tones.lastIndex) cursor += gapSamples
+        }
+        return out
+    }
+
+    private fun shouldUseVoiceCommunicationAttributes(): Boolean {
+        val am = audioManager ?: return false
+        val mode = runCatching { am.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        if (mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_IN_CALL) return true
+        @Suppress("DEPRECATION")
+        if (runCatching { am.isBluetoothScoOn }.getOrDefault(false)) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val commType = runCatching { am.communicationDevice?.type }.getOrNull()
+            if (commType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                commType == AudioDeviceInfo.TYPE_BLE_HEADSET
+            ) return true
+        }
+        return false
+    }
+
+    private suspend fun playPcmSamples(samples: ShortArray, sampleRate: Int) {
+        if (samples.isEmpty() || released.get()) return
+        val useCommAttrs = shouldUseVoiceCommunicationAttributes()
+        val attrs = (if (useCommAttrs) commAudioAttributes else navAudioAttributes) ?: return
+        val minBuf = runCatching {
+            AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+        }.getOrDefault(-1)
+        if (minBuf <= 0) return
+
+        val pcmBytes = ByteArray(samples.size * 2)
+        for (i in samples.indices) {
+            val v = samples[i].toInt()
+            pcmBytes[i * 2] = (v and 0xFF).toByte()
+            pcmBytes[i * 2 + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+        val bufSize = maxOf(minBuf * 2, pcmBytes.size.coerceAtMost(sampleRate * 2))
+
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull() ?: return
+
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            return
+        }
+
+        acquireDuckFocus(attrs)
+        activeTrack = track
+        try {
+            track.play()
+            val writeStartNs = System.nanoTime()
+            var written = 0
+            while (written < pcmBytes.size && !released.get()) {
+                val n = track.write(pcmBytes, written, pcmBytes.size - written)
+                if (n <= 0) break
+                written += n
+            }
+            val writeElapsedMs = ((System.nanoTime() - writeStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val totalDurationMs = (samples.size * 1000L) / sampleRate.coerceAtLeast(1)
+            val remainingDrainMs = (totalDurationMs - writeElapsedMs).coerceAtLeast(0L)
+            delay(remainingDrainMs + 120L)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+        } finally {
+            activeTrack = null
+            runCatching { track.stop() }
+            runCatching { track.release() }
             abandonDuckFocus()
         }
     }
 
-    private fun onUtteranceFinished(utteranceId: String?) {
-        // Ignore stale onStop/onError callbacks fired when QUEUE_FLUSH interrupts a previous utterance.
-        val expected = currentUtteranceId
-        if (utteranceId != null && expected != null && utteranceId != expected) {
-            return
-        }
-        if (activeUtterances.decrementAndGet() <= 0) {
-            activeUtterances.set(0)
-            focusReleaseJob?.cancel()
-            abandonDuckFocus()
+    private fun acquireDuckFocus(attrs: AudioAttributes) {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .build()
+            focusRequest = req
+            runCatching { am.requestAudioFocus(req) }
+        } else {
+            @Suppress("DEPRECATION")
+            val stream = if (attrs.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION) {
+                AudioManager.STREAM_VOICE_CALL
+            } else {
+                AudioManager.STREAM_NOTIFICATION
+            }
+            @Suppress("DEPRECATION")
+            runCatching {
+                am.requestAudioFocus(null, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
         }
     }
 
@@ -146,68 +439,33 @@ class AndroidMeshAudioCuePlayer(
             @Suppress("DEPRECATION")
             runCatching { am.abandonAudioFocus(null) }
         }
+        focusRequest = null
     }
 
-    override fun playCue(event: MeshStatusEvent, spokenText: String, isDeafened: Boolean) {
-        if (isDeafened) return
-        val toneType = when (event) {
-            MeshStatusEvent.WIFI_OFF, MeshStatusEvent.LINK_FAILED -> ToneGenerator.TONE_PROP_NACK
-            MeshStatusEvent.OFFLINE_ACTIVE -> ToneGenerator.TONE_PROP_BEEP2
-            MeshStatusEvent.ONLINE_RECOVERED -> ToneGenerator.TONE_PROP_ACK
-            MeshStatusEvent.STARTING_OFFLINE, MeshStatusEvent.STARTING_ONLINE -> ToneGenerator.TONE_PROP_BEEP
-        }
-        val toneMs = if (event == MeshStatusEvent.WIFI_OFF) 400 else 240
-        val prevEvent = lastEvent
-        lastEvent = event
+    private fun leInt(b: ByteArray, o: Int): Int =
+        (b[o].toInt() and 0xFF) or
+            ((b[o + 1].toInt() and 0xFF) shl 8) or
+            ((b[o + 2].toInt() and 0xFF) shl 16) or
+            ((b[o + 3].toInt() and 0xFF) shl 24)
 
-        // Never truncate an in-progress "Switching..." announcement when the transition confirms shortly after.
-        val isProgressiveConfirmation =
-            (prevEvent == MeshStatusEvent.STARTING_OFFLINE && event == MeshStatusEvent.OFFLINE_ACTIVE) ||
-            (prevEvent == MeshStatusEvent.STARTING_ONLINE && event == MeshStatusEvent.ONLINE_RECOVERED)
-        val queueMode = if (isProgressiveConfirmation) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+    private fun leShort(b: ByteArray, o: Int): Int =
+        (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
 
-        val engine = tts
-        @Suppress("DEPRECATION")
-        val useVoiceStreamForBt = audioManager?.isBluetoothScoOn == true
-        if (offlineTtsReady && engine != null) {
-            val uttId = "rv_cue_${event.name}_${System.nanoTime()}"
-            currentUtteranceId = uttId
-            if (queueMode == TextToSpeech.QUEUE_FLUSH) {
-                activeUtterances.set(1)
-            } else {
-                activeUtterances.incrementAndGet()
-            }
-            acquireDuckFocus()
-            val spoke = runCatching {
-                val bundle = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-                    if (useVoiceStreamForBt) {
-                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_VOICE_CALL)
-                    }
-                }
-                engine.speak(spokenText, queueMode, bundle, uttId) == TextToSpeech.SUCCESS
-            }.getOrDefault(false)
-            if (spoke) return
-            onUtteranceFinished(uttId)
-        }
-        playGuidanceTone(toneType, toneMs)
-    }
-
-    private fun playGuidanceTone(toneType: Int, durationMs: Int) {
-        @Suppress("DEPRECATION")
-        val stream = if (audioManager?.isBluetoothScoOn == true) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
-        runCatching {
-            val tg = ToneGenerator(stream, 90)
-            tg.startTone(toneType, durationMs)
-            scope.launch {
-                delay(durationMs.toLong() + 100L)
-                runCatching { tg.release() }
-            }
-        }
-    }
+    private fun leShortSigned(b: ByteArray, o: Int): Int =
+        ((b[o].toInt() and 0xFF) or (b[o + 1].toInt() shl 8)).toShort().toInt()
 
     override fun release() {
-        runCatching { focusReleaseJob?.cancel() }
+        if (!released.compareAndSet(false, true)) return
+        cueQueue.close()
+        workerJob?.cancel()
+        workerJob = null
+        activeTrack?.let { tr ->
+            runCatching { tr.stop() }
+            runCatching { tr.release() }
+        }
+        activeTrack = null
+        synthWaiters.values.forEach { it.complete(false) }
+        synthWaiters.clear()
         abandonDuckFocus()
         runCatching { scope.cancel() }
         runCatching {

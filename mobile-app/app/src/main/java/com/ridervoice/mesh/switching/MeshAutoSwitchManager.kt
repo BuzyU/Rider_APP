@@ -234,6 +234,8 @@ class MeshAutoSwitchManager(
         return snap.meshParticipants.filterTo(LinkedHashSet()) { it !in nonReady }
     }
 
+    private val attemptedBackupCodes = java.util.Collections.synchronizedSet(HashSet<String>())
+
     val offlineAvailability: StateFlow<OfflineAvailability> = coordinator.offlineAvailability
 
     val stateMachine: AutomaticSwitchStateMachine = LocalHealthSignalsProvider.createMachine(
@@ -389,6 +391,13 @@ class MeshAutoSwitchManager(
                     val isMeshCapExceeded = membership?.isMeshCapExceeded == true
                     _moreThanSixParticipantsDisabled.value = isMeshCapExceeded
 
+                    if (!isMeshCapExceeded && sessionHolder != null && sessionHolder.backup.value == null) {
+                        currentRide.offlineBackupCode
+                            ?.filter { it.isLetterOrDigit() }
+                            ?.uppercase()
+                            ?.takeIf { it.length == 16 && attemptedBackupCodes.add(it) }
+                            ?.let { code -> sessionHolder.provisionFromBackupCode(code) }
+                    }
                     val backup = if (isMeshCapExceeded) null else secretProvider.getSessionForOnlineRide(currentRide.roomId)
                     if (!isMeshCapExceeded && backup != null && OfflineMeshGate.isBuildGateOpen()) {
                         ensureChainLinks(
@@ -572,7 +581,6 @@ class MeshAutoSwitchManager(
                             (now - offlineEnteredAtMs) >= MeshConfig.SOLO_OFFLINE_RECOVERY_DWELL_MS
                         if (soloRecoveryReady && executor != null && !executor.isInFlight()) {
                             _localTransportState.value = LocalTransportState.STARTING_ONLINE
-                            emitEdgeStatusNotifications()
                             val ok = coordinator.recoverToLiveKit()
                             if (ok) {
                                 convoyCoord.resetToOnlineAfterSoloRecovery(now)
@@ -596,7 +604,6 @@ class MeshAutoSwitchManager(
                             when (cmd) {
                                 is SingleFlightHandoffExecutor.Command.RunFallback -> {
                                     _localTransportState.value = LocalTransportState.STARTING_OFFLINE
-                                    emitEdgeStatusNotifications()
                                     val ok = coordinator.fallbackToMesh(requireValidRoute = false)
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
                                     if (ok) {
@@ -616,7 +623,6 @@ class MeshAutoSwitchManager(
                                 }
                                 is SingleFlightHandoffExecutor.Command.RunRecovery -> {
                                     _localTransportState.value = LocalTransportState.STARTING_ONLINE
-                                    emitEdgeStatusNotifications()
                                     val ok = coordinator.recoverToLiveKit()
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
                                     if (ok) {
@@ -1193,8 +1199,14 @@ class MeshAutoSwitchManager(
                     localMemberId = effectiveLocalId,
                     meshParticipants = effectiveParticipants,
                     plannedChain = plan.orderedChain,
-                    isWifiAwareSupported = (ride.meshConfig?.wifiAwareSupported == true) ||
-                        wifiAwareLinkController.isAwareAvailable.value,
+                    isWifiAwareSupported = keepAwareAlive &&
+                        awareStatusNow !in setOf(
+                            WifiAwareStatus.UNSUPPORTED,
+                            WifiAwareStatus.MISSING_PERMISSION,
+                            WifiAwareStatus.DISABLED_WIFI_OFF,
+                            WifiAwareStatus.UNAVAILABLE,
+                            WifiAwareStatus.FAILED
+                        ),
                     activeAwarePeerTags = wifiAwareLinkController.activePeerMemberTags.value,
                     isLiveOfflineVoice = isLiveOfflineVoice
                 )

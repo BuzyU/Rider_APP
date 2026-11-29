@@ -194,7 +194,13 @@ class RoomViewModel private constructor(
     val currentLocation: StateFlow<android.location.Location?> = locationService.currentLocation
     val networkHealth: StateFlow<NetworkHealth> = networkResilienceManager.networkHealth
 
-    val isMicEnabled: StateFlow<Boolean> = run {
+    private val _onlineUserMuted = MutableStateFlow(runCatching { liveKitManager.isUserMuted.value }.getOrDefault(false))
+    private val _onlineVoxEnabled = MutableStateFlow(runCatching { securePrefs.getBoolean("settings_open_mic", true) }.getOrDefault(true))
+    private val _offlineUserMuted = MutableStateFlow(false)
+    private val _offlineNoiseFloor = MutableStateFlow(200f)
+    @Volatile private var lastKnownOnlineAudioDevice: AudioDevice = runCatching { audioDeviceRouter.activeDevice.value }.getOrDefault(AudioDevice.Speakerphone)
+
+    private val isActivelyTransmitting: StateFlow<Boolean> = run {
         val port = offlinePort
         if (port == null) {
             liveKitManager.isMicEnabled
@@ -205,9 +211,36 @@ class RoomViewModel private constructor(
                     port.micToggleOn,
                     port.pttHeld,
                     port.voxEnabled,
-                    port.voxArmed
-                ) { toggleOn, ptt, voxEn, voxArm ->
-                    toggleOn || ptt || (voxEn && voxArm)
+                    port.voxArmed,
+                    _offlineUserMuted
+                ) { toggleOn, ptt, voxEn, voxArm, offMuted ->
+                    ptt || (!offMuted && (toggleOn || (voxEn && voxArm)))
+                },
+                isOfflineEngineActive
+            ) { lkTx, meshTx, offline ->
+                if (offline) meshTx else lkTx
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.isMicEnabled.value)
+        }
+    }
+
+    val isMicEnabled: StateFlow<Boolean> = run {
+        val port = offlinePort
+        if (port == null) {
+            combine(liveKitManager.isMicEnabled, _onlineUserMuted, _onlineVoxEnabled) { lkMic, onlineMuted, voxOn ->
+                if (voxOn) !onlineMuted else lkMic
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.isMicEnabled.value)
+        } else {
+            combine(
+                combine(liveKitManager.isMicEnabled, _onlineUserMuted, _onlineVoxEnabled) { lkMic, onlineMuted, voxOn ->
+                    if (voxOn) !onlineMuted else lkMic
+                },
+                combine(
+                    port.micToggleOn,
+                    port.pttHeld,
+                    port.voxEnabled,
+                    _offlineUserMuted
+                ) { toggleOn, ptt, voxEn, offMuted ->
+                    if (voxEn) !offMuted else (toggleOn || ptt)
                 },
                 isOfflineEngineActive
             ) { lkMic, meshMic, offline ->
@@ -246,15 +279,20 @@ class RoomViewModel private constructor(
     val isVoxOpen: StateFlow<Boolean> = run {
         val port = offlinePort
         if (port == null) {
-            voxEngine.isMicOpen
+            combine(voxEngine.isMicOpen, _onlineUserMuted) { lkVox, onlineMuted ->
+                lkVox && !onlineMuted
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, voxEngine.isMicOpen.value)
         } else {
             combine(
-                voxEngine.isMicOpen,
-                port.voxEnabled,
-                port.voxArmed,
+                combine(voxEngine.isMicOpen, _onlineUserMuted) { lkVox, onlineMuted ->
+                    lkVox && !onlineMuted
+                },
+                combine(port.voxEnabled, port.voxArmed, _offlineUserMuted) { voxEn, voxArm, offMuted ->
+                    voxEn && voxArm && !offMuted
+                },
                 isOfflineEngineActive
-            ) { lkVox, voxEn, voxArm, offline ->
-                if (offline) (voxEn && voxArm) else lkVox
+            ) { lkVox, meshVox, offline ->
+                if (offline) meshVox else lkVox
             }.stateIn(viewModelScope, SharingStarted.Eagerly, voxEngine.isMicOpen.value)
         }
     }
@@ -262,8 +300,8 @@ class RoomViewModel private constructor(
     val noiseFloor: StateFlow<Float> = if (offlinePort == null) {
         voxEngine.noiseFloor
     } else {
-        combine(voxEngine.noiseFloor, isOfflineEngineActive) { lkFloor, offline ->
-            if (offline) 300f else lkFloor
+        combine(voxEngine.noiseFloor, _offlineNoiseFloor, isOfflineEngineActive) { lkFloor, meshFloor, offline ->
+            if (offline) meshFloor else lkFloor
         }.stateIn(viewModelScope, SharingStarted.Eagerly, voxEngine.noiseFloor.value)
     }
 
@@ -281,13 +319,13 @@ class RoomViewModel private constructor(
     val audioStatusLine: StateFlow<String> = combine(
         activeAudioDevice,
         connectionState,
-        isMicEnabled,
+        isActivelyTransmitting,
         isVoxOpen,
         isOfflineEngineActive
-    ) { device, conn, micOn, voxOpen, offline ->
+    ) { device, conn, activeTx, voxOpen, offline ->
         when {
             !offline && conn != ConnectionState.CONNECTED -> "Not connected"
-            voxOpen || micOn -> "Speaking via ${device.displayName()}"
+            voxOpen || activeTx -> "Speaking via ${device.displayName()}"
             else -> "Listening · ${device.displayName()}"
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), "Initialising audio…")
@@ -400,8 +438,37 @@ class RoomViewModel private constructor(
         liveKitManager.dismissInRideSos()
     }
 
+    private val offlinePrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            "settings_vox_sensitivity" -> syncSettingsToOfflinePort(pushVoxEnabled = false)
+            "settings_open_mic" -> syncSettingsToOfflinePort(pushVoxEnabled = true)
+        }
+    }
+
     init {
         liveKitManager.resetConvoyEnded()
+        viewModelScope.launch {
+            runCatching { liveKitManager.isUserMuted.collect { _onlineUserMuted.value = it } }
+        }
+        viewModelScope.launch {
+            runCatching {
+                audioDeviceRouter.activeDevice.collect { dev ->
+                    if (audioDeviceRouter.routerState.value != RouterState.IDLE) {
+                        lastKnownOnlineAudioDevice = dev
+                    }
+                }
+            }
+        }
+        securePrefs.registerListener(offlinePrefListener)
+        syncSettingsToOfflinePort()
+        offlinePort?.let { port ->
+            viewModelScope.launch {
+                runCatching { port.userMuted.collect { _offlineUserMuted.value = it } }
+            }
+            viewModelScope.launch {
+                runCatching { port.noiseFloor.collect { _offlineNoiseFloor.value = it } }
+            }
+        }
         liveKitManager.participants
             .onEach { incoming ->
                 incoming.forEach { p ->
@@ -484,6 +551,7 @@ class RoomViewModel private constructor(
             .filterNotNull()
             .onEach { loc ->
                 voxEngine.updateSpeed(loc.speed)
+                offlinePort?.setSpeedKmh(loc.speed * 3.6f)
                 offlinePort?.updateLocalLocation(loc)
 
                 val myIdentity = currentUserIdProvider() ?: return@onEach
@@ -512,17 +580,20 @@ class RoomViewModel private constructor(
                         prevOffline = nowOffline
                         val port = offlinePort ?: return@onEach
                         if (nowOffline) {
-                            // VoiceSessionCoordinator.fallbackToMesh() owns atomic mic/VOX/deafen handoff
-                            // before pausing LiveKit; only mirror audio route if AudioDeviceRouter is still active.
-                            if (audioDeviceRouter.routerState.value != RouterState.IDLE) {
-                                val route = mapOnlineAudioDeviceToMeshRoute(audioDeviceRouter.activeDevice.value)
-                                port.setAudioRoute(route)
+                            // VoiceSessionCoordinator.fallbackToMesh() owns atomic mic/VOX/deafen handoff;
+                            // preserve the last active online audio route even after AudioDeviceRouter goes IDLE.
+                            val device = if (audioDeviceRouter.routerState.value != RouterState.IDLE) {
+                                audioDeviceRouter.activeDevice.value
+                            } else {
+                                lastKnownOnlineAudioDevice
                             }
+                            port.setAudioRoute(mapOnlineAudioDeviceToMeshRoute(device))
+                            syncSettingsToOfflinePort()
                         } else {
-                            val micOn = port.micToggleOn.value || port.voxEnabled.value
-                            val deaf = port.deafened.value
-                            liveKitManager.setUserMuted(!micOn)
-                            liveKitManager.setDeafened(deaf)
+                            // VoiceSessionCoordinator.recoverToLiveKit() owns restoring userMuted and deafened;
+                            // keep online VOX enabled in sync without racing/overwriting userMuted or deafen.
+                            voxEngine.setVoxEnabled(port.voxEnabled.value)
+                            _onlineVoxEnabled.value = port.voxEnabled.value
                         }
                     }
                 }
@@ -693,8 +764,11 @@ class RoomViewModel private constructor(
     }
 
     fun toggleMute() {
-        if (isOfflineEngineActive.value) {
-            offlinePort?.let { port ->
+        val port = offlinePort
+        if (isOfflineEngineActive.value && port != null) {
+            if (port.voxEnabled.value) {
+                port.setUserMuted(!_offlineUserMuted.value)
+            } else {
                 port.setMicToggled(!port.micToggleOn.value)
             }
         } else {
@@ -703,12 +777,33 @@ class RoomViewModel private constructor(
     }
 
     fun setDeafened(deafened: Boolean) {
-        liveKitManager.setDeafened(deafened)
         val port = offlinePort
-        if (port != null) {
+        if (isOfflineEngineActive.value && port != null) {
             viewModelScope.launch {
                 port.setDeafened(deafened)
             }
+        } else {
+            liveKitManager.setDeafened(deafened)
+            if (port != null) {
+                viewModelScope.launch {
+                    port.setDeafened(deafened)
+                }
+            }
+        }
+    }
+
+    private fun syncSettingsToOfflinePort(pushVoxEnabled: Boolean = false) {
+        val sensitivity = when (securePrefs.getString("settings_vox_sensitivity", "Medium")) {
+            "Low" -> 0.2f
+            "High" -> 0.8f
+            else -> 0.5f
+        }
+        val openMic = securePrefs.getBoolean("settings_open_mic", true)
+        _onlineVoxEnabled.value = openMic
+        offlinePort?.setVoxSensitivity(sensitivity)
+        if (pushVoxEnabled) {
+            voxEngine.setVoxEnabled(openMic)
+            offlinePort?.setVoxEnabled(openMic)
         }
     }
 
@@ -722,8 +817,11 @@ class RoomViewModel private constructor(
             "High" -> 0.8f
             else -> 0.5f
         }
+        val openMic = securePrefs.getBoolean("settings_open_mic", true)
         voxEngine.setSensitivity(sensitivity)
-        voxEngine.setVoxEnabled(securePrefs.getBoolean("settings_open_mic", true))
+        voxEngine.setVoxEnabled(openMic)
+        _onlineVoxEnabled.value = openMic
+        offlinePort?.setVoxSensitivity(sensitivity)
         liveKitManager.noiseSuppressionEnabled = securePrefs.getBoolean("settings_noise_cancellation", true)
         val hardwarePttEnabled = securePrefs.getBoolean("settings_hardware_ptt", true)
         val hybridVoxEnabled = securePrefs.getBoolean("settings_hybrid_vox", true)
@@ -733,10 +831,12 @@ class RoomViewModel private constructor(
 
     fun setVoxSensitivity(sensitivity: Float) {
         voxEngine.setSensitivity(sensitivity)
+        offlinePort?.setVoxSensitivity(sensitivity)
     }
 
     fun setVoxEnabled(enabled: Boolean) {
         voxEngine.setVoxEnabled(enabled)
+        _onlineVoxEnabled.value = enabled
         offlinePort?.setVoxEnabled(enabled)
     }
 
@@ -745,6 +845,12 @@ class RoomViewModel private constructor(
     }
 
     fun setAudioRoute(routeType: String) {
+        lastKnownOnlineAudioDevice = when (routeType.uppercase()) {
+            "BLUETOOTH" -> AudioDevice.BluetoothSco("Bluetooth headset")
+            "WIRED" -> AudioDevice.WiredHeadset
+            "EARPIECE" -> AudioDevice.Earpiece
+            else -> AudioDevice.Speakerphone
+        }
         audioDeviceRouter.setAudioRoute(routeType)
         val port = offlinePort
         if (port != null) {
@@ -873,6 +979,7 @@ class RoomViewModel private constructor(
 
     override fun onCleared() {
         super.onCleared()
+        securePrefs.unregisterListener(offlinePrefListener)
         cancelAllGhostExpiryJobs()
         hardwarePTTManager.deactivateSession()
     }

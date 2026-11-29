@@ -201,10 +201,15 @@ object BleChainProtocol {
         val nextRetryMs: Long
     )
 
+    const val REVERSE_INITIATOR_GRACE_MS = 6_000L
+
     /**
      * Pure-chain connection target selector preventing 3..6 BLE nodes from forming disconnected
      * star/pair islands. Prefers planned ideal chain neighbors; otherwise connects to at most the
      * single nearest higher tag `B` such that `A -> B -> C -> D -> E -> F` forms one contiguous chain.
+     * When [allowReverseFallback] is enabled and this node has no active links past
+     * [REVERSE_INITIATOR_GRACE_MS], initiates toward the nearest lower neighbor so one-way scan
+     * visibility cannot strand two peers.
      */
     fun planConnectTargets(
         localTagHex: String,
@@ -215,7 +220,8 @@ object BleChainProtocol {
         connectingTagHexes: Set<String>,
         localAwareSupported: Boolean,
         nowMs: Long,
-        maxLinks: Int = MeshConfig.BLE_MAX_LINKS
+        maxLinks: Int = MeshConfig.BLE_MAX_LINKS,
+        allowReverseFallback: Boolean = false
     ): List<String> {
         val freeSlots = (maxLinks - activeTagHexes.size).coerceAtLeast(0)
         if (freeSlots == 0) return emptyList()
@@ -232,23 +238,43 @@ object BleChainProtocol {
             }
             .sortedBy { it.memberTagHex }
 
-        if (eligible.isEmpty()) return emptyList()
-
         val idx = plannedChainTagHexes.indexOf(localTagHex)
         val idealNeighborTags = LinkedHashSet<String>(2).apply {
             if (idx > 0) add(plannedChainTagHexes[idx - 1])
             if (idx >= 0 && idx < plannedChainTagHexes.lastIndex) add(plannedChainTagHexes[idx + 1])
         }
 
-        val idealCandidates = eligible.filter { it.memberTagHex in idealNeighborTags }
-        if (idealCandidates.isNotEmpty()) {
-            return idealCandidates.take(freeSlots).map { it.memberTagHex }
+        if (eligible.isNotEmpty()) {
+            val idealCandidates = eligible.filter { it.memberTagHex in idealNeighborTags }
+            if (idealCandidates.isNotEmpty()) {
+                return idealCandidates.take(freeSlots).map { it.memberTagHex }
+            }
+
+            // No ideal GPS neighbor in range yet: bridge to ONLY the single nearest higher tag
+            // so all riders form one contiguous linear chain A-B-C-D-E-F with zero isolated pairs.
+            return listOf(eligible.first().memberTagHex)
         }
 
-        // No ideal GPS neighbor in range yet: bridge to ONLY the single nearest higher tag
-        // so all riders form one contiguous linear chain A-B-C-D-E-F with zero isolated pairs.
-        val nextChainStep = eligible.first()
-        return listOf(nextChainStep.memberTagHex)
+        if (allowReverseFallback && activeTagHexes.isEmpty()) {
+            val reverseEligible = discoveredPeers
+                .filter { peer ->
+                    peer.memberTagHex !in activeAwareTagHexes &&
+                        peer.memberTagHex !in connectingTagHexes &&
+                        nowMs >= peer.nextRetryMs &&
+                        !isInitiatorByTagHex(localTagHex, peer.memberTagHex) &&
+                        peer.memberTagHex != localTagHex &&
+                        (nowMs - peer.firstSeenMs) >= REVERSE_INITIATOR_GRACE_MS &&
+                        (!localAwareSupported || !peer.isAwareCapable ||
+                            (nowMs - peer.firstSeenMs) >= maxOf(MeshConfig.BLE_AWARE_HEADSTART_GRACE_MS, REVERSE_INITIATOR_GRACE_MS))
+                }
+                .sortedBy { it.memberTagHex }
+            if (reverseEligible.isNotEmpty()) {
+                val idealReverse = reverseEligible.filter { it.memberTagHex in idealNeighborTags }
+                return listOf((idealReverse.lastOrNull() ?: reverseEligible.last()).memberTagHex)
+            }
+        }
+
+        return emptyList()
     }
 
     fun writeFrame(out: OutputStream, payload: ByteArray, maxBytes: Int = MeshConfig.BLE_MAX_FRAME_BYTES) {

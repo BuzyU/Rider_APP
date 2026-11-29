@@ -1,3 +1,24 @@
+## RiderVoice v0.0.3.32 Release Notes
+
+RiderVoice **v0.0.3.32** fixes offline Wi-Fi Aware and BLE L2CAP peer discovery/connections across mixed and non-Aware devices, restores clear Mic/Deafen status and calibrated VOX gating, eliminates switch cue cutouts, and hardens ride-to-ride audio cleanup.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.32` |
+| **Version Code** | `3032` |
+| **Release Tag** | `v0.0.3.32` |
+| **Download APK** | `Rider_APP-v0.0.3.32.apk` |
+
+### What's new
+- **Reliable Offline Wi-Fi Aware + BLE L2CAP Connections**: Prevented `AndroidWifiAwareLinkController` from exposing `activePeerMemberTags` (which evicted BLE bridges) before a scoped IPv6 endpoint and verified UDP traffic (`hasVerifiedUdp`) exist, added `Os.if_nametoindex` fallback in `scopeIpv6Address`, stopped `ForwardingEngine` duplicate `HELLO` suppression from blocking secondary-link endpoint authentication, switched the Aware `WifiLock` to `WIFI_MODE_FULL_HIGH_PERF`, and bounded `onSessionConfigFailed` retries
+- **Rock-Solid BLE L2CAP Discovery & Glare Handling**: Handled `TimeoutCancellationException` separately from external cancellation with a socket close watchdog, stopped `connectToPeer` from cycling `stopScan`/`startScan` (avoiding Android's 5-in-30s scan throttle) and stopped restarting BLE advertising on `isLiveOfflineVoice` changes (avoiding RPA MAC rotation), added scan error cooldowns, added `REVERSE_INITIATOR_GRACE_MS` fallback for asymmetric BLE scans, and resolved simultaneous connect glare deterministically in `admitSocket`
+- **Backup Provisioning & Switching Fixes**: Stopped reporting `isWifiAwareSupported = true` to BLE when Wi-Fi is off or Aware is unavailable/failed, persisted `offlineBackupCode` across `ActiveRideRepository` (`applyTokenPayload`, `enterLobby`, `validateOnStart`, and prefs), and normalized/cached backup code auto-provisioning in `MeshAutoSwitchManager`
+- **Usable VOX + Accurate Mic & Deafen Representation**: Added explicit `userMuted` state to `MicController`, calibrated offline `VoxDetector` (`initialFloor = 200f`, `minFloor = 70f`, `openRatio = 2.6f`), wired sensitivity, GPS speed, open-mic prefs, and audio-route `openRatio` into offline VOX, separated user-mute vs active-TX state so VOX mode displays `MIC ON` while unmuted and mutes cleanly without hot-mic leaks, preserved manual audio route across `AudioDeviceRouter` stops, synchronized 2-way `userMuted`/`deafened`/`voxEnabled` across fallback and recovery, and reset `silentProbeMode`/mute when ending a ride while offline
+- **Clear Switch Voice Cues & Smoother Playback**: Moved switch status announcements after audio HAL transitions settle, replaced live TTS binder calls and `ToneGenerator` with pre-synthesized cached PCM16 WAV playback over `AudioTrack` using active communication vs navigation attributes with a soft wakeup chime pad (plus synthesized dual-tone fallback), and increased `OfflineAudioPlayback` buffer headroom (`minBuf * 2` / 6 frames)
+- **Verification**: Full debug unit test suite, `lintDebug`, `assembleDebug`, `assembleRelease`, `verifyReleaseOfflineMeshFlags`, `mesh-commit-guard`, and `mesh-invariants` verified at `0.0.3.32` (`3032`)
+
+---
+
 ## RiderVoice v0.0.3.31 Release Notes
 
 RiderVoice **v0.0.3.31** fixes bidirectional offline mesh voice transmission, preserves active & recently left convoys for instant rejoin after Continue/Lobby navigation, eliminates TTS switch cue truncation, and upgrades offline speech clarity and loudness with lightweight noise/gain conditioning.

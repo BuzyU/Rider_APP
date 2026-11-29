@@ -15,15 +15,16 @@ data class MicInputs(
     val micToggleOn: Boolean,
     val pttHeld: Boolean,
     val voxEnabled: Boolean,
-    val voxArmed: Boolean
+    val voxArmed: Boolean,
+    val userMuted: Boolean = false
 )
 
 object MicRules {
     fun captureWanted(i: MicInputs): Boolean =
-        i.audioEnabled && (i.micToggleOn || i.pttHeld || i.voxEnabled)
+        i.audioEnabled && (i.pttHeld || (!i.userMuted && (i.micToggleOn || i.voxEnabled)))
 
     fun transmit(i: MicInputs): Boolean =
-        i.audioEnabled && (i.micToggleOn || i.pttHeld || (i.voxEnabled && i.voxArmed))
+        i.audioEnabled && (i.pttHeld || (!i.userMuted && (i.micToggleOn || (i.voxEnabled && i.voxArmed))))
 }
 
 interface MicController {
@@ -31,6 +32,10 @@ interface MicController {
     val pttHeld: StateFlow<Boolean>
     val voxEnabled: StateFlow<Boolean>
     val voxArmed: StateFlow<Boolean>
+    val userMuted: StateFlow<Boolean>
+        get() = DEFAULT_FALSE
+    val noiseFloor: StateFlow<Float>
+        get() = DEFAULT_FLOOR
     var onPreRollFrames: ((List<ByteArray>) -> Unit)?
         get() = null
         set(_) {}
@@ -40,9 +45,18 @@ interface MicController {
     fun setPttPressed(pressed: Boolean)
     fun setVoxEnabled(enabled: Boolean)   // default false
     fun setVoxArmed(armed: Boolean)
+    fun setUserMuted(muted: Boolean) {}
+    fun setSensitivity(sensitivity: Float) {}
+    fun setOpenRatio(ratio: Float) {}
+    fun setSpeedKmh(kmh: Float) {}
     fun shouldTransmitPcmFrame(pcm: ByteArray, nowMs: Long = System.currentTimeMillis()): Boolean
     fun reset(resetVoxPreference: Boolean = false) // called from transport.stop()
     fun close() {}
+
+    companion object {
+        private val DEFAULT_FALSE = MutableStateFlow(false)
+        private val DEFAULT_FLOOR = MutableStateFlow(200f)
+    }
 }
 
 class MicControllerImpl(
@@ -63,6 +77,19 @@ class MicControllerImpl(
 
     private val _armed = MutableStateFlow(false)
     override val voxArmed: StateFlow<Boolean> = _armed.asStateFlow()
+
+    private val _userMuted = MutableStateFlow(false)
+    override val userMuted: StateFlow<Boolean> = _userMuted.asStateFlow()
+
+    private val _noiseFloor = MutableStateFlow(voxDetector.floor)
+    override val noiseFloor: StateFlow<Float> = _noiseFloor.asStateFlow()
+
+    @Volatile private var routeOpenRatio: Float = voxDetector.cfg.openRatio
+    @Volatile private var userOpenRatioOffset: Float = 0f
+
+    private fun applyCombinedOpenRatio() {
+        voxDetector.openRatio = (routeOpenRatio + userOpenRatioOffset).coerceIn(1.8f, 4.8f)
+    }
 
     override var onPreRollFrames: ((List<ByteArray>) -> Unit)? = null
     private val preRollBuffer = ArrayDeque<ByteArray>(4)
@@ -94,7 +121,14 @@ class MicControllerImpl(
         }
     }
 
-    private fun inputs() = MicInputs(audioEnabled(), _toggle.value, _ptt.value, _vox.value, _armed.value)
+    private fun inputs() = MicInputs(
+        audioEnabled = audioEnabled(),
+        micToggleOn = _toggle.value,
+        pttHeld = _ptt.value,
+        voxEnabled = _vox.value,
+        voxArmed = _armed.value,
+        userMuted = _userMuted.value
+    )
 
     private fun publish() {
         ensureConsumerStarted()
@@ -103,11 +137,14 @@ class MicControllerImpl(
 
     override fun setMicToggled(on: Boolean) {
         _toggle.value = on
+        if (on) _userMuted.value = false
         publish()
     }
 
     override fun toggleMic() {
-        _toggle.value = !_toggle.value
+        val next = !_toggle.value
+        _toggle.value = next
+        if (next) _userMuted.value = false
         publish()
     }
 
@@ -127,9 +164,43 @@ class MicControllerImpl(
         publish()
     }
 
+    override fun setUserMuted(muted: Boolean) {
+        _userMuted.value = muted
+        if (muted) {
+            _toggle.value = false
+            _armed.value = false
+            preRollBuffer.clear()
+        }
+        publish()
+    }
+
+    override fun setSensitivity(sensitivity: Float) {
+        val ratioFromSensitivity = 4.0f - 2.0f * sensitivity.coerceIn(0f, 1f)
+        userOpenRatioOffset = ratioFromSensitivity - voxDetector.cfg.openRatio
+        applyCombinedOpenRatio()
+    }
+
+    override fun setOpenRatio(ratio: Float) {
+        routeOpenRatio = ratio.coerceIn(1.8f, 4.8f)
+        applyCombinedOpenRatio()
+    }
+
+    override fun setSpeedKmh(kmh: Float) {
+        voxDetector.setSpeedKmh(kmh)
+    }
+
     @Synchronized
     override fun shouldTransmitPcmFrame(pcm: ByteArray, nowMs: Long): Boolean {
-        if (_toggle.value || _ptt.value) {
+        if (_ptt.value) {
+            preRollBuffer.clear()
+            return true
+        }
+        if (_userMuted.value) {
+            _armed.value = false
+            preRollBuffer.clear()
+            return false
+        }
+        if (_toggle.value) {
             preRollBuffer.clear()
             return true
         }
@@ -157,6 +228,7 @@ class MicControllerImpl(
             }
             VoxDetector.Decision.NONE -> Unit
         }
+        _noiseFloor.value = voxDetector.floor
         if (!_armed.value) {
             // Retain up to 4 pre-roll frames while gate is closed
             if (preRollBuffer.size >= 4) {
@@ -170,10 +242,12 @@ class MicControllerImpl(
     override fun reset(resetVoxPreference: Boolean) {
         _toggle.value = false
         _ptt.value = false
+        _userMuted.value = false
         if (resetVoxPreference) {
             _vox.value = false
         }
         _armed.value = false
+        _noiseFloor.value = voxDetector.floor
         preRollBuffer.clear()
         preRollOutputQueue.clear()
         publish()

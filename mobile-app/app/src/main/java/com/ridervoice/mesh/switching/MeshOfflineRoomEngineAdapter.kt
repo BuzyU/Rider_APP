@@ -58,6 +58,12 @@ class MeshOfflineRoomEngineAdapter(
     override val pttHeld: StateFlow<Boolean> get() = meshTransport.micController.pttHeld
     override val voxEnabled: StateFlow<Boolean> get() = meshTransport.micController.voxEnabled
     override val voxArmed: StateFlow<Boolean> get() = meshTransport.micController.voxArmed
+    override val userMuted: StateFlow<Boolean>
+        get() = (meshTransport.micController as? com.ridervoice.mesh.audio.MicControllerImpl)?.userMuted
+            ?: OfflineRoomEnginePort.DEFAULT_FALSE
+    override val noiseFloor: StateFlow<Float>
+        get() = (meshTransport.micController as? com.ridervoice.mesh.audio.MicControllerImpl)?.noiseFloor
+            ?: OfflineRoomEnginePort.DEFAULT_FLOOR
     override val deafened: StateFlow<Boolean> get() = meshTransport.deafened
 
     override val audioRoute: StateFlow<OfflineAudioRouteChoice> = meshTransport.audioRoute
@@ -98,6 +104,18 @@ class MeshOfflineRoomEngineAdapter(
 
     override fun setVoxEnabled(enabled: Boolean) {
         meshTransport.micController.setVoxEnabled(enabled)
+    }
+
+    override fun setUserMuted(muted: Boolean) {
+        meshTransport.micController.setUserMuted(muted)
+    }
+
+    override fun setVoxSensitivity(sensitivity: Float) {
+        meshTransport.micController.setSensitivity(sensitivity)
+    }
+
+    override fun setSpeedKmh(kmh: Float) {
+        meshTransport.micController.setSpeedKmh(kmh)
     }
 
     override suspend fun setDeafened(deafened: Boolean) {

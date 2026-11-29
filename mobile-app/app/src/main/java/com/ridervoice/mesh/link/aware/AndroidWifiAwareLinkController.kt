@@ -138,11 +138,12 @@ class AndroidWifiAwareLinkController(
         @Volatile var ifaceName: String? = null,
         @Volatile var networkCallback: ConnectivityManager.NetworkCallback? = null,
         val unregistered: AtomicBoolean = AtomicBoolean(false),
-        var receiveJob: Job? = null,
+        @Volatile var receiveJob: Job? = null,
         @Volatile var peerIpv6: InetAddress? = null,
         @Volatile var peerUdpPort: Int = 0,
         @Volatile var lastConnectReqSentMs: Long = establishedAtMs,
         @Volatile private var _lastUdpAliveMs: Long = 0L,
+        @Volatile var hasVerifiedUdp: Boolean = false,
         @Volatile var activeEndpoint: MeshEndpoint? = null,
         @Volatile var state: AwareChainLinkPlanner.AwareLinkState = AwareChainLinkPlanner.AwareLinkState.CONNECTING
     ) {
@@ -353,11 +354,12 @@ class AndroidWifiAwareLinkController(
 
             val brokenDiscovery = awareSession != null && !attachInFlight &&
                 (publishSession == null || subscribeSession == null) &&
-                (clock() - attachedAtMs) > SESSION_HEALTH_GRACE_MS
+                (instantCommFailed || (clock() - attachedAtMs) > SESSION_HEALTH_GRACE_MS)
 
             if (sessionChanged) {
                 instantCommFailed = false
                 lastAttachFailedMs = 0L
+                configRetryAttempts.set(0)
                 teardownAwareSessionsLocked()
                 attachIfNeededLocked()
             } else if (brokenDiscovery) {
@@ -452,7 +454,17 @@ class AndroidWifiAwareLinkController(
     }
 
     override fun noteAuthenticatedUdpFrom(endpoint: MeshEndpoint, nowMs: Long) {
-        findChannelForEndpoint(endpoint)?.lastUdpAliveMs = nowMs
+        var newlyVerified = false
+        findChannelForEndpoint(endpoint)?.let { ch ->
+            ch.lastUdpAliveMs = nowMs
+            if (!ch.hasVerifiedUdp) {
+                ch.hasVerifiedUdp = true
+                newlyVerified = true
+            }
+        }
+        if (newlyVerified) {
+            publishEndpointMetrics()
+        }
     }
 
     private fun findChannelForEndpoint(endpoint: MeshEndpoint): NdpChannel? {
@@ -521,12 +533,8 @@ class AndroidWifiAwareLinkController(
     private fun acquireWifiLockLocked() {
         val wm = wifiManager ?: return
         if (wifiLock?.isHeld == true) return
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sdkInt >= Build.VERSION_CODES.Q) {
-            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        } else {
-            @Suppress("DEPRECATION")
-            WifiManager.WIFI_MODE_FULL_HIGH_PERF
-        }
+        @Suppress("DEPRECATION")
+        val mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF
         runCatching {
             wifiLock = wm.createWifiLock(mode, "rider-aware-wifi").apply {
                 setReferenceCounted(false)
@@ -674,6 +682,7 @@ class AndroidWifiAwareLinkController(
                         publishSession = session
                     }
                     MeshLog.d(TAG, "Wi-Fi Aware publish started ($serviceName)")
+                    if (subscribeSession != null) configRetryAttempts.set(0)
                 }
 
                 override fun onSessionConfigFailed() {
@@ -685,6 +694,7 @@ class AndroidWifiAwareLinkController(
                         _status.value = WifiAwareStatus.FAILED
                     }
                     MeshLog.w(TAG, "Wi-Fi Aware publish config failed ($serviceName)")
+                    scheduleSessionConfigRetry()
                 }
 
                 override fun onSessionTerminated() {
@@ -730,6 +740,7 @@ class AndroidWifiAwareLinkController(
                         subscribeSession = session
                     }
                     MeshLog.d(TAG, "Wi-Fi Aware subscribe started ($serviceName)")
+                    if (publishSession != null) configRetryAttempts.set(0)
                 }
 
                 override fun onSessionConfigFailed() {
@@ -741,6 +752,7 @@ class AndroidWifiAwareLinkController(
                         _status.value = WifiAwareStatus.FAILED
                     }
                     MeshLog.w(TAG, "Wi-Fi Aware subscribe config failed ($serviceName)")
+                    scheduleSessionConfigRetry()
                 }
 
                 override fun onSessionTerminated() {
@@ -1249,8 +1261,7 @@ class AndroidWifiAwareLinkController(
                 val hasReadyEndpoint = synchronized(channelLock) {
                     if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
                     channel.state = AwareChainLinkPlanner.AwareLinkState.ACTIVE
-                    channel.lastUdpAliveMs = clock()
-                    channel.activeEndpoint != null
+                    channel.activeEndpoint != null && !isUnscopedLinkLocal(channel.peerIpv6)
                 }
                 startReceiveLoop(channel)
                 publishEndpointMetrics()
@@ -1270,19 +1281,29 @@ class AndroidWifiAwareLinkController(
                     if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
                     channel.ifaceName = iface
                     val curAddr = channel.peerIpv6
-                    if (curAddr is Inet6Address && curAddr.isLinkLocalAddress && curAddr.scopeId == 0) {
-                        val scoped = scopeIpv6Address(curAddr, iface)
-                        if (scoped !== curAddr) {
+                    if (curAddr is Inet6Address) {
+                        val scoped = if (curAddr.isLinkLocalAddress && curAddr.scopeId == 0) {
+                            scopeIpv6Address(curAddr, iface)
+                        } else {
+                            curAddr
+                        }
+                        if (!isUnscopedLinkLocal(scoped) && (scoped !== curAddr || channel.activeEndpoint == null)) {
                             channel.peerIpv6 = scoped
                             val port = channel.peerUdpPort
                             val host = scoped.hostAddress
                             if (host != null && port > 0) {
                                 val ep = MeshEndpoint(host, port)
-                                channel.activeEndpoint?.let { channelByEndpoint.remove(it) }
-                                channel.activeEndpoint = ep
-                                channelByEndpoint[ep] = channel
-                                endpointChanged = true
+                                if (channel.activeEndpoint != ep) {
+                                    channel.activeEndpoint?.let { channelByEndpoint.remove(it) }
+                                    channel.activeEndpoint = ep
+                                    channelByEndpoint[ep] = channel
+                                    endpointChanged = true
+                                }
                                 readyPort = port
+                                peersByMemberId[peerId]?.let { rec ->
+                                    rec.peerIpv6 = scoped
+                                    rec.peerUdpPort = port
+                                }
                             }
                         }
                     }
@@ -1341,16 +1362,19 @@ class AndroidWifiAwareLinkController(
             }
             effectivePort = channel.peerUdpPort
             if (effectivePort <= 0) return
+            peersByMemberId[peerId]?.let { rec ->
+                rec.peerIpv6 = scopedAddr
+                rec.peerUdpPort = effectivePort
+            }
+            // Wait for onLinkPropertiesChanged if the link-local address still has scopeId == 0;
+            // publishing an unscoped fe80:: endpoint sends UDP straight into EINVAL and tears down BLE.
+            if (isUnscopedLinkLocal(scopedAddr)) return
             val host = scopedAddr.hostAddress ?: return
             val ep = MeshEndpoint(host, effectivePort)
             isNewEp = channel.activeEndpoint == null || channel.activeEndpoint != ep
             channel.activeEndpoint?.let { old -> channelByEndpoint.remove(old) }
             channel.activeEndpoint = ep
             channelByEndpoint[ep] = channel
-            peersByMemberId[peerId]?.let { rec ->
-                rec.peerIpv6 = scopedAddr
-                rec.peerUdpPort = effectivePort
-            }
         }
         publishEndpointMetrics()
         if (isNewEp && effectivePort > 0) {
@@ -1358,11 +1382,25 @@ class AndroidWifiAwareLinkController(
         }
     }
 
+    private fun isUnscopedLinkLocal(addr: InetAddress?): Boolean =
+        addr is Inet6Address && addr.isLinkLocalAddress && addr.scopeId == 0
+
     private fun scopeIpv6Address(addr: Inet6Address, ifaceName: String?): Inet6Address {
         if (!addr.isLinkLocalAddress || addr.scopeId != 0 || ifaceName.isNullOrBlank()) return addr
         return runCatching {
-            val nif = NetworkInterface.getByName(ifaceName) ?: return addr
-            Inet6Address.getByAddress(null, addr.address, nif)
+            val nif = runCatching { NetworkInterface.getByName(ifaceName) }.getOrNull()
+            if (nif != null) {
+                runCatching { Inet6Address.getByAddress(null, addr.address, nif) }.getOrNull()
+                    ?.takeIf { it.scopeId != 0 }
+                    ?.let { return@runCatching it }
+            }
+            val scopeId = (nif?.index ?: 0).takeIf { it > 0 }
+                ?: runCatching { android.system.Os.if_nametoindex(ifaceName) }.getOrDefault(0)
+            if (scopeId > 0) {
+                Inet6Address.getByAddress(null, addr.address, scopeId)
+            } else {
+                addr
+            }
         }.getOrDefault(addr)
     }
 
@@ -1386,19 +1424,21 @@ class AndroidWifiAwareLinkController(
                     val host = scopedSrcAddr.hostAddress ?: continue
                     val ep = MeshEndpoint(host, pkt.port)
                     var epUpdated = false
-                    synchronized(channelLock) {
-                        if (!channel.unregistered.get() && channelsByPeerId[channel.peerId] === channel) {
-                            if (channel.peerIpv6 == null) {
-                                channel.peerIpv6 = scopedSrcAddr
-                            }
-                            if (channel.peerUdpPort <= 0 && pkt.port > 0) {
-                                channel.peerUdpPort = pkt.port
-                            }
-                            if (channel.activeEndpoint != ep) {
-                                channel.activeEndpoint?.let { old -> channelByEndpoint.remove(old) }
-                                channel.activeEndpoint = ep
-                                channelByEndpoint[ep] = channel
-                                epUpdated = true
+                    if (!isUnscopedLinkLocal(scopedSrcAddr)) {
+                        synchronized(channelLock) {
+                            if (!channel.unregistered.get() && channelsByPeerId[channel.peerId] === channel) {
+                                if (channel.peerIpv6 == null || isUnscopedLinkLocal(channel.peerIpv6)) {
+                                    channel.peerIpv6 = scopedSrcAddr
+                                }
+                                if (channel.peerUdpPort <= 0 && pkt.port > 0) {
+                                    channel.peerUdpPort = pkt.port
+                                }
+                                if (channel.activeEndpoint != ep) {
+                                    channel.activeEndpoint?.let { old -> channelByEndpoint.remove(old) }
+                                    channel.activeEndpoint = ep
+                                    channelByEndpoint[ep] = channel
+                                    epUpdated = true
+                                }
                             }
                         }
                     }
@@ -1441,14 +1481,47 @@ class AndroidWifiAwareLinkController(
         publishEndpointMetrics()
     }
 
+    private val configRetryScheduled = AtomicBoolean(false)
+    private val configRetryAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun scheduleSessionConfigRetry() {
+        val attempt = configRetryAttempts.get()
+        if (attempt >= 3) {
+            MeshLog.w(TAG, "Wi-Fi Aware config retry limit reached ($attempt); staying on fallback link until radio/session change")
+            return
+        }
+        if (!configRetryScheduled.compareAndSet(false, true)) return
+        val nextAttempt = configRetryAttempts.incrementAndGet()
+        val backoffMs = 1_500L shl (nextAttempt - 1).coerceIn(0, 2)
+        scope.launch {
+            try {
+                delay(backoffMs)
+                val ctx = latestContext ?: return@launch
+                val sess = activeSession ?: return@launch
+                ensureActive(sess, ctx)
+            } finally {
+                configRetryScheduled.set(false)
+            }
+        }
+    }
+
     private fun publishEndpointMetrics() {
         val eps: List<MeshEndpoint>
         val tags: Set<String>
         val activeCount: Int
+        val expectUdp = latestContext?.expectUdpTraffic ?: true
         synchronized(channelLock) {
             val active = channelsByPeerId.values.filter { it.state == AwareChainLinkPlanner.AwareLinkState.ACTIVE }
-            eps = active.mapNotNull { it.activeEndpoint }
-            tags = active.map { it.peerTagHex }.toSet()
+            eps = active.mapNotNull { ch ->
+                val ep = ch.activeEndpoint ?: return@mapNotNull null
+                if (isUnscopedLinkLocal(ch.peerIpv6)) null else ep
+            }
+            // Only evict BLE bridges after Aware has a scoped endpoint AND (outside UDP voice, or >= 1 verified UDP frame).
+            tags = active.filter { ch ->
+                ch.activeEndpoint != null &&
+                    !isUnscopedLinkLocal(ch.peerIpv6) &&
+                    (!expectUdp || ch.hasVerifiedUdp)
+            }.map { it.peerTagHex }.toSet()
             activeCount = active.size
         }
         _activePeerEndpoints.value = eps

@@ -779,4 +779,431 @@ class UnifiedChainResilienceTest {
         val silRms = kotlin.math.sqrt(silSumSq / MeshConfig.SAMPLES_PER_FRAME)
         assertTrue("Silence/noise floor must stay quiet ($silRms)", silRms < 120.0)
     }
+
+    @Test
+    fun bleChainProtocol_reverseFallback_connectsAsymmetricDiscoveryPastGrace() {
+        val peerA = "000000000000000a"
+        val localB = "000000000000000b"
+        val discovered = listOf(
+            com.ridervoice.mesh.link.ble.BleChainProtocol.BlePlannerPeer(
+                memberTagHex = peerA,
+                isAwareCapable = false,
+                firstSeenMs = 1_000L,
+                nextRetryMs = 0L
+            )
+        )
+        // Before reverse grace: only lower-tag initiates
+        val beforeGrace = com.ridervoice.mesh.link.ble.BleChainProtocol.planConnectTargets(
+            localTagHex = localB,
+            plannedChainTagHexes = listOf(peerA, localB),
+            discoveredPeers = discovered,
+            activeTagHexes = emptySet(),
+            activeAwareTagHexes = emptySet(),
+            connectingTagHexes = emptySet(),
+            localAwareSupported = false,
+            nowMs = 4_000L,
+            allowReverseFallback = true
+        )
+        assertTrue(beforeGrace.isEmpty())
+
+        // Past REVERSE_INITIATOR_GRACE_MS while still isolated: higher-tag connects to nearest lower neighbor
+        val afterGrace = com.ridervoice.mesh.link.ble.BleChainProtocol.planConnectTargets(
+            localTagHex = localB,
+            plannedChainTagHexes = listOf(peerA, localB),
+            discoveredPeers = discovered,
+            activeTagHexes = emptySet(),
+            activeAwareTagHexes = emptySet(),
+            connectingTagHexes = emptySet(),
+            localAwareSupported = false,
+            nowMs = 1_000L + com.ridervoice.mesh.link.ble.BleChainProtocol.REVERSE_INITIATOR_GRACE_MS,
+            allowReverseFallback = true
+        )
+        assertEquals(listOf(peerA), afterGrace)
+
+        // Already has an active BLE link -> never reverse-connects blindly
+        val withExistingLink = com.ridervoice.mesh.link.ble.BleChainProtocol.planConnectTargets(
+            localTagHex = localB,
+            plannedChainTagHexes = listOf(peerA, localB),
+            discoveredPeers = discovered,
+            activeTagHexes = setOf("000000000000000c"),
+            activeAwareTagHexes = emptySet(),
+            connectingTagHexes = emptySet(),
+            localAwareSupported = false,
+            nowMs = 20_000L,
+            allowReverseFallback = true
+        )
+        assertTrue(withExistingLink.isEmpty())
+    }
+
+    @Test
+    fun micController_calibratedVoxOpensOnNormalSpeechAndRespectsUserMute() = runTest {
+        val controller = com.ridervoice.mesh.audio.MicControllerImpl(
+            audioEnabled = { true },
+            applyCapture = {},
+            voxDetector = com.ridervoice.audio.VoxDetector(
+                cfg = com.ridervoice.audio.VoxConfig(
+                    initialFloor = 200f,
+                    minFloor = 70f,
+                    openRatio = 2.6f,
+                    closeRatio = 1.6f,
+                    attackMs = 40,
+                    holdMs = 950
+                )
+            ),
+            scope = backgroundScope,
+            initialVoxEnabled = true
+        )
+        val speechPcm = ByteArray(MeshConfig.BYTES_PER_FRAME)
+        val bb = java.nio.ByteBuffer.wrap(speechPcm).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until MeshConfig.SAMPLES_PER_FRAME) {
+            val s = (950.0 * kotlin.math.sin(2.0 * Math.PI * 500.0 * i / MeshConfig.SAMPLE_RATE)).toInt().toShort()
+            bb.putShort(s)
+        }
+        var now = 1_000L
+        var opened = false
+        repeat(4) {
+            if (controller.shouldTransmitPcmFrame(speechPcm, nowMs = now)) opened = true
+            now += 20L
+        }
+        assertTrue("Normal ~670 RMS speech must open calibrated offline VOX", opened)
+        assertTrue(controller.voxArmed.value)
+
+        controller.setUserMuted(true)
+        org.junit.Assert.assertFalse("Explicit user mute must close VOX and block transmit", controller.shouldTransmitPcmFrame(speechPcm, nowMs = now + 20L))
+        org.junit.Assert.assertFalse(controller.voxArmed.value)
+    }
+
+    @Test
+    fun coordinator_voxAndDeafenSymmetryAcrossFallbackAndRecovery() = runTest(timeout = 5.seconds) {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val lkConn = MutableStateFlow(ConnectionState.CONNECTED)
+        val lkMuted = MutableStateFlow(false)
+        val lkDeaf = MutableStateFlow(false)
+        var lkVoxStopped = false
+        val lkPort = object : com.ridervoice.mesh.transport.LiveKitPort {
+            override val connectionState: StateFlow<ConnectionState> = lkConn.asStateFlow()
+            override val activeSpeaker: StateFlow<String?> = MutableStateFlow(null)
+            override val participants: StateFlow<List<com.ridervoice.models.Participant>> = MutableStateFlow(emptyList())
+            override val isUserMuted: StateFlow<Boolean> = lkMuted.asStateFlow()
+            override val deafened: StateFlow<Boolean> = lkDeaf.asStateFlow()
+            override val isVoxRunning: Boolean get() = lkConn.value == ConnectionState.CONNECTED && !lkVoxStopped
+            override suspend fun connect(url: String, roomId: String, tokenProvider: suspend () -> String, expectedLkRoomName: String?) {}
+            override fun disconnect() {}
+            override fun setUserMuted(muted: Boolean) { lkMuted.value = muted }
+            override fun setDeafened(deafened: Boolean) { lkDeaf.value = deafened }
+            override fun stopVox() { lkVoxStopped = true }
+            override fun restartVoxIfPreviouslyRunning() { lkVoxStopped = false }
+        }
+        val arbiter = AudioOwnershipArbiter()
+        val liveKitTransport = com.ridervoice.mesh.transport.LiveKitVoiceTransport(
+            liveKitPort = lkPort,
+            audioOwnershipArbiter = arbiter,
+            gateAllowed = { true },
+            dispatcher = testDispatcher,
+            openMicPreferred = { true }
+        )
+
+        val micToggle = MutableStateFlow(false)
+        val micVox = MutableStateFlow(false)
+        val micUserMuted = MutableStateFlow(false)
+        val micCtrl = mockk<MicController>(relaxed = true) {
+            every { micToggleOn } returns micToggle.asStateFlow()
+            every { pttHeld } returns MutableStateFlow(false)
+            every { voxEnabled } returns micVox.asStateFlow()
+            every { userMuted } returns micUserMuted.asStateFlow()
+            every { setMicToggled(any()) } answers { micToggle.value = firstArg<Boolean>() }
+            every { setVoxEnabled(any()) } answers { micVox.value = firstArg<Boolean>() }
+            every { setUserMuted(any()) } answers { micUserMuted.value = firstArg<Boolean>() }
+        }
+        val meshDeaf = MutableStateFlow(false)
+        val meshTransport = mockk<OfflineMeshVoiceTransport>(relaxed = true) {
+            every { state } returns MutableStateFlow(VoiceTransportState.CONNECTED)
+            every { hasValidRoute } returns MutableStateFlow(true)
+            every { micState } returns MutableStateFlow(MicState.ON)
+            every { micController } returns micCtrl
+            every { deafened } returns meshDeaf.asStateFlow()
+            coEvery { setDeafened(any()) } answers { meshDeaf.value = firstArg<Boolean>() }
+            coEvery { enableAudio() } returns com.ridervoice.mesh.transport.EnableAudioResult.Success
+        }
+        val coordinator = VoiceSessionCoordinator(
+            liveKitTransport = liveKitTransport,
+            meshTransport = meshTransport,
+            audioOwnershipArbiter = arbiter,
+            clock = { testScheduler.currentTime },
+            dispatcher = testDispatcher
+        )
+
+        assertTrue(coordinator.fallbackToMesh())
+        assertTrue("Offline VOX must arm when LiveKit VOX was active", micVox.value)
+        org.junit.Assert.assertFalse("Offline hot-mic toggle must stay false so VOX gating actually works", micToggle.value)
+        org.junit.Assert.assertFalse(micUserMuted.value)
+
+        // Rider toggles both Deafen ON and User Mute ON while offline, then LiveKit recovers
+        meshDeaf.value = true
+        micUserMuted.value = true
+        assertTrue(coordinator.recoverToLiveKit())
+        assertTrue("Offline deafen=true must survive recovery to LiveKit", lkDeaf.value)
+        assertTrue("Offline userMuted=true must survive recovery to LiveKit", lkMuted.value)
+    }
+
+    @Test
+    fun activeRideRepository_applyTokenPayload_persistsOfflineBackupCode() {
+        val repo = ActiveRideRepository(prefs = null, api = mockk(relaxed = true))
+        repo.enterLobby(roomId = "room-bk-1", name = "Backup Convoy", isHost = true, joinCode = "ABCD1234")
+        repo.applyTokenPayload(
+            com.ridervoice.models.TokenPayload(
+                token = "tok",
+                livekitUrl = "wss://lk.test",
+                roomId = "room-bk-1",
+                roomName = "Backup Convoy",
+                offlineBackupCode = "K7QXM2PA9TDE4WZH"
+            )
+        )
+        assertEquals("K7QXM2PA9TDE4WZH", repo.state.value?.offlineBackupCode)
+    }
+
+    @Test
+    fun roomViewModel_voxModeMicRepresentationAndRoutePreservationAcrossSwitch() = runTest(timeout = 5.seconds) {
+        OfflineMeshGate.install(MemorySettings(true))
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val lkConn = MutableStateFlow(ConnectionState.CONNECTED)
+        val lkUserMuted = MutableStateFlow(false)
+        val lkMicEnabled = MutableStateFlow(false)
+        val lk = mockk<LiveKitManager>(relaxed = true) {
+            every { connectionState } returns lkConn
+            every { isUserMuted } returns lkUserMuted
+            every { isMicEnabled } returns lkMicEnabled
+            every { deafened } returns MutableStateFlow(false)
+            every { participants } returns MutableStateFlow(emptyList())
+            every { activeSpeaker } returns MutableStateFlow(null)
+            every { remoteLocations } returns MutableStateFlow(emptyMap())
+            every { convoyRoute } returns MutableStateFlow(null)
+            every { inRideSosAlert } returns MutableStateFlow(null)
+            every { convoyEnded } returns MutableStateFlow(false)
+            every { removedFromConvoy } returns MutableStateFlow(false)
+            every { roomFault } returns MutableSharedFlow()
+        }
+        val routerState = MutableStateFlow(RouterState.ACTIVE)
+        val activeDevice = MutableStateFlow<AudioDevice>(AudioDevice.BluetoothSco("Cardo"))
+        val router = mockk<AudioDeviceRouter>(relaxed = true) {
+            every { this@mockk.routerState } returns routerState
+            every { this@mockk.activeDevice } returns activeDevice
+            every { requestedDevice } returns activeDevice
+            every { routedInput } returns MutableStateFlow(RoutedDeviceInfo())
+            every { routedOutput } returns MutableStateFlow(RoutedDeviceInfo())
+        }
+        val vox = mockk<VoxEngine>(relaxed = true) {
+            every { isMicOpen } returns MutableStateFlow(false)
+            every { noiseFloor } returns MutableStateFlow(180f)
+            every { currentAmplitude } returns MutableStateFlow(0f)
+        }
+        val offlineActive = MutableStateFlow(false)
+        val autoSwitch = mockk<MeshAutoSwitchManager>(relaxed = true) {
+            every { isOfflineEngineActive } returns offlineActive
+        }
+        val offToggle = MutableStateFlow(false)
+        val offPtt = MutableStateFlow(false)
+        val offVoxEn = MutableStateFlow(true)
+        val offVoxArm = MutableStateFlow(false)
+        val offMuted = MutableStateFlow(false)
+        val offFloor = MutableStateFlow(145f)
+        val offDeaf = MutableStateFlow(false)
+        val offRoute = MutableStateFlow(com.ridervoice.mesh.transport.AudioRoute.SPEAKER)
+        val offAmp = MutableStateFlow(0f)
+        val realMicController = com.ridervoice.mesh.audio.MicControllerImpl(
+            audioEnabled = { true },
+            applyCapture = {},
+            scope = backgroundScope,
+            initialVoxEnabled = true
+        )
+        val meshTransport = mockk<OfflineMeshVoiceTransport>(relaxed = true) {
+            every { micController } returns realMicController
+            every { participants } returns MutableStateFlow(emptyList())
+            every { activeSpeakers } returns MutableStateFlow(emptySet())
+            every { deafened } returns offDeaf.asStateFlow()
+            every { audioRoute } returns offRoute.asStateFlow()
+            every { currentAmplitude } returns offAmp.asStateFlow()
+            coEvery { setAudioRoute(any()) } answers {
+                offRoute.value = firstArg()
+            }
+            coEvery { setDeafened(any()) } answers {
+                offDeaf.value = firstArg()
+            }
+        }
+        val adapter = com.ridervoice.mesh.switching.MeshOfflineRoomEngineAdapter(
+            autoSwitchManager = autoSwitch,
+            meshTransport = meshTransport,
+            positionBridge = com.ridervoice.mesh.topology.MeshPositionBridge(),
+            dispatcher = testDispatcher
+        )
+        val prefs = SecurePreferences(null)
+        val api = mockk<ApiService>(relaxed = true)
+        val vm = RoomViewModel(
+            apiService = api,
+            liveKitManager = lk,
+            locationService = mockk<LocationService>(relaxed = true) {
+                every { currentLocation } returns MutableStateFlow(null)
+            },
+            audioDeviceRouter = router,
+            voxEngine = vox,
+            networkResilienceManager = mockk<NetworkResilienceManager>(relaxed = true) {
+                every { networkHealth } returns MutableStateFlow(NetworkHealth.CONNECTED)
+            },
+            rideRecorder = mockk<RideRecorder>(relaxed = true),
+            thermalManager = mockk<ThermalManager>(relaxed = true),
+            serviceWatchdog = mockk<ServiceWatchdog>(relaxed = true),
+            securePrefs = prefs,
+            hardwarePTTManager = mockk<HardwarePTTManager>(relaxed = true),
+            networkDiagnosticsCollector = mockk<com.ridervoice.diagnostics.collector.NetworkDiagnosticsCollector>(relaxed = true) {
+                every { isCollecting } returns MutableStateFlow(false)
+                every { latestSelfMetric } returns MutableStateFlow(null)
+                every { sampleCount } returns MutableStateFlow(0)
+            },
+            activeRideRepository = ActiveRideRepository(prefs = null, api = api),
+            offlineEnginePort = adapter
+        )
+
+        // Wait — also ensure online VOX unmuted shows MIC ON even when voice gate closed
+        assertTrue("Online VOX unmuted must show MIC ON", vm.isMicEnabled.value)
+        lkUserMuted.value = true
+        assertTrue("Online mute must immediately show MUTED", !vm.isMicEnabled.value)
+        lkUserMuted.value = false
+
+        // Simulate AudioDeviceRouter stopping BEFORE isOfflineEngineActive flips to true
+        routerState.value = RouterState.IDLE
+        offlineActive.value = true
+        testScheduler.runCurrent()
+
+        io.mockk.coVerify(atLeast = 1) { meshTransport.setAudioRoute(com.ridervoice.mesh.transport.AudioRoute.BLUETOOTH) }
+        assertEquals(com.ridervoice.mesh.transport.AudioRoute.BLUETOOTH, offRoute.value)
+        assertTrue("Offline VOX unmuted must show MIC ON instead of stale MUTED", vm.isMicEnabled.value)
+        org.junit.Assert.assertEquals(realMicController.noiseFloor.value, vm.noiseFloor.value, 0.1f)
+
+        // Toggling mute while offline in VOX mode must mute user without turning on hot mic
+        vm.toggleMute()
+        assertTrue(realMicController.userMuted.value)
+        org.junit.Assert.assertFalse(realMicController.micToggleOn.value)
+        org.junit.Assert.assertFalse(vm.isMicEnabled.value)
+
+        // Deafen offline does not clobber paused LiveKit and updates offline deafened cleanly
+        vm.setDeafened(true)
+        testScheduler.runCurrent()
+        assertTrue(vm.deafened.value)
+        assertTrue(offDeaf.value)
+
+        // Suppress unused test helper locals if optimized
+        assertTrue(offToggle.value == false && offPtt.value == false && offVoxEn.value && offVoxArm.value == false && offMuted.value == false && offFloor.value > 0f)
+    }
+
+    @Test
+    fun liveKitVoiceTransport_resetCoordinatorPauseOnRideEnd_clearsSilentProbeAndMuteForNextRide() = runTest(timeout = 5.seconds) {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val lkConn = MutableStateFlow(ConnectionState.CONNECTED)
+        val lkMuted = MutableStateFlow(false)
+        val lkDeaf = MutableStateFlow(false)
+        var silentProbe = false
+        val lkPort = object : com.ridervoice.mesh.transport.LiveKitPort {
+            override val connectionState: StateFlow<ConnectionState> = lkConn.asStateFlow()
+            override val activeSpeaker: StateFlow<String?> = MutableStateFlow(null)
+            override val participants: StateFlow<List<com.ridervoice.models.Participant>> = MutableStateFlow(emptyList())
+            override val isUserMuted: StateFlow<Boolean> = lkMuted.asStateFlow()
+            override val deafened: StateFlow<Boolean> = lkDeaf.asStateFlow()
+            override val isVoxRunning: Boolean get() = !silentProbe && lkConn.value == ConnectionState.CONNECTED
+            override suspend fun connect(url: String, roomId: String, tokenProvider: suspend () -> String, expectedLkRoomName: String?) {}
+            override fun disconnect() {}
+            override fun setUserMuted(muted: Boolean) { lkMuted.value = muted }
+            override fun setDeafened(deafened: Boolean) { lkDeaf.value = deafened }
+            override fun setSilentProbeMode(enabled: Boolean) { silentProbe = enabled }
+        }
+        val transport = com.ridervoice.mesh.transport.LiveKitVoiceTransport(
+            liveKitPort = lkPort,
+            audioOwnershipArbiter = AudioOwnershipArbiter(),
+            gateAllowed = { true },
+            dispatcher = testDispatcher
+        )
+        transport.pause()
+        assertTrue(silentProbe)
+        assertTrue(lkMuted.value)
+        assertTrue(lkDeaf.value)
+
+        // User leaves/ends ride while still offline -> next ride must not inherit stuck silentProbeMode or mute/deafen
+        transport.resetCoordinatorPauseOnRideEnd()
+        org.junit.Assert.assertFalse("silentProbeMode must be reset for subsequent ride", silentProbe)
+        org.junit.Assert.assertFalse("isUserMuted must be restored after coordinator pause cleanup", lkMuted.value)
+        org.junit.Assert.assertFalse("deafened must be restored after coordinator pause cleanup", lkDeaf.value)
+    }
+
+    @Test
+    fun forwardingEngine_duplicateHelloOverAware_stillNotesAuthenticatedEndpoint() {
+        val now = 100_000L
+        val clock = { now }
+        val session = OfflineSession.create(now)
+        val idSender = java.util.UUID.randomUUID().toString()
+        val idRecv = java.util.UUID.randomUUID().toString()
+        val senderMgr = com.ridervoice.mesh.session.SessionManager(session, idSender, clock, clock)
+        val recvMgr = com.ridervoice.mesh.session.SessionManager(session, idRecv, clock, clock)
+        val senderGraph = com.ridervoice.mesh.graph.MeshGraphRepository(idSender, "Sender", clock, clock)
+        val recvGraph = com.ridervoice.mesh.graph.MeshGraphRepository(idRecv, "Receiver", clock, clock)
+        val sentFrames = mutableListOf<Pair<com.ridervoice.mesh.link.MeshEndpoint, ByteArray>>()
+        val senderLink = object : com.ridervoice.mesh.link.MeshLink {
+            override val linkId: String = "sender-link"
+            override val state = MutableStateFlow(com.ridervoice.mesh.link.MeshLinkState.RUNNING)
+            override val incomingFrames = MutableSharedFlow<com.ridervoice.mesh.link.MeshFrame>()
+            override suspend fun start() {}
+            override suspend fun stop() {}
+            override fun endpoints(): Set<com.ridervoice.mesh.link.MeshEndpoint> =
+                setOf(com.ridervoice.mesh.link.MeshEndpoint("ble://0001", 1))
+            override fun send(endpoint: com.ridervoice.mesh.link.MeshEndpoint, payload: ByteArray): Boolean {
+                sentFrames.add(endpoint to payload)
+                return true
+            }
+        }
+        val notedEndpoints = mutableListOf<com.ridervoice.mesh.link.MeshEndpoint>()
+        val recvLink = object : com.ridervoice.mesh.link.MeshLink {
+            override val linkId: String = "recv-link"
+            override val state = MutableStateFlow(com.ridervoice.mesh.link.MeshLinkState.RUNNING)
+            override val incomingFrames = MutableSharedFlow<com.ridervoice.mesh.link.MeshFrame>()
+            override suspend fun start() {}
+            override suspend fun stop() {}
+            override fun endpoints(): Set<com.ridervoice.mesh.link.MeshEndpoint> = emptySet()
+            override fun send(endpoint: com.ridervoice.mesh.link.MeshEndpoint, payload: ByteArray) = true
+            override fun noteAuthenticatedEndpoint(endpoint: com.ridervoice.mesh.link.MeshEndpoint) {
+                notedEndpoints.add(endpoint)
+            }
+        }
+        val senderEngine = com.ridervoice.mesh.forwarding.ForwardingEngine(
+            selfId = idSender,
+            selfName = "Sender",
+            sessionManager = senderMgr,
+            graphRepository = senderGraph,
+            routingTable = com.ridervoice.mesh.routing.RoutingTable(),
+            ttlPolicy = com.ridervoice.mesh.forwarding.TtlPolicy(clock = clock, monotonicClock = clock),
+            link = senderLink,
+            clock = clock,
+            monotonicClock = clock,
+            onLocalVoicePacket = {}
+        )
+        val recvEngine = com.ridervoice.mesh.forwarding.ForwardingEngine(
+            selfId = idRecv,
+            selfName = "Receiver",
+            sessionManager = recvMgr,
+            graphRepository = recvGraph,
+            routingTable = com.ridervoice.mesh.routing.RoutingTable(),
+            ttlPolicy = com.ridervoice.mesh.forwarding.TtlPolicy(clock = clock, monotonicClock = clock),
+            link = recvLink,
+            clock = clock,
+            monotonicClock = clock,
+            onLocalVoicePacket = {}
+        )
+        senderEngine.originateHello(listOf(com.ridervoice.mesh.link.MeshEndpoint("ble://0001", 1)))
+        val helloBytes = sentFrames.single().second
+
+        val bleEp = com.ridervoice.mesh.link.MeshEndpoint("ble://0001", 1)
+        val awareEp = com.ridervoice.mesh.link.MeshEndpoint("fe80::1%aware_data0", 45123)
+        recvEngine.onIncomingFrame(com.ridervoice.mesh.link.MeshFrame(bleEp, helloBytes))
+        recvEngine.onIncomingFrame(com.ridervoice.mesh.link.MeshFrame(awareEp, helloBytes))
+
+        assertTrue("Aware endpoint must be authenticated even when BLE delivered same HELLO seq first", awareEp in notedEndpoints)
+    }
 }

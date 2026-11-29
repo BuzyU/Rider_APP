@@ -162,6 +162,7 @@ class VoiceSessionCoordinator(
         val lk = liveKitTransport as? LiveKitVoiceTransport
         val priorMicWanted = lk?.hadMicWantedBeforeLoss() ?: (liveKitTransport.micState.value == MicState.ON)
         val priorVoxActive = lk?.hadVoxActiveBeforeLoss() ?: false
+        val priorUserMuted = lk?.hadUserMutedBeforeLoss() ?: false
         val priorDeafened = lk?.deafened?.value == true
         var committed = false
         try {
@@ -186,12 +187,13 @@ class VoiceSessionCoordinator(
                     mesh.setCadence(MeshCadence.ACTIVE)
                 }
             }
-            if (priorDeafened) {
-                runCatchingCancellable { meshTransport.setDeafened(true) }
-            }
-            if (priorMicWanted) runCatchingCancellable { meshTransport.setMicrophoneEnabled(true) }
+            runCatchingCancellable { meshTransport.setDeafened(priorDeafened) }
+            mesh.micController?.setUserMuted(priorUserMuted)
             if (priorVoxActive) {
                 mesh.micController?.setVoxEnabled(true)
+                mesh.micController?.setMicToggled(false)
+            } else if (priorMicWanted) {
+                runCatchingCancellable { meshTransport.setMicrophoneEnabled(true) }
             }
             committed = true
             true
@@ -261,11 +263,28 @@ class VoiceSessionCoordinator(
         if (liveKitTransport.state.value != VoiceTransportState.CONNECTED) return@withLock false
         val mesh = meshTransport as? MeshControl ?: return@withLock false
         val meshMicCtrl = mesh.micController
-        val meshMicWanted = meshMicCtrl != null && (meshMicCtrl.micToggleOn.value || meshMicCtrl.pttHeld.value)
+        val meshUserMuted = meshMicCtrl?.userMuted?.value == true
+        val meshVoxEnabled = meshMicCtrl?.voxEnabled?.value == true
+        val meshMicWanted = meshMicCtrl != null &&
+            (meshMicCtrl.micToggleOn.value || meshMicCtrl.pttHeld.value || (meshVoxEnabled && !meshUserMuted))
+        val meshDeafened = (meshTransport as? OfflineMeshVoiceTransport)?.deafened?.value
         var committed = false
         try {
             mesh.pauseCaptureOnly()
             if (!audioOwnershipArbiter.claimLiveKit(onStopOfflineFirst = { mesh.pauseCaptureOnly() })) return@withLock false
+            if (meshMicCtrl != null && meshDeafened != null) {
+                (liveKitTransport as? LiveKitVoiceTransport)?.overrideResumeState(
+                    userMuted = !meshMicWanted,
+                    deafened = meshDeafened
+                )
+            } else if (meshDeafened != null) {
+                (liveKitTransport as? LiveKitVoiceTransport)?.let { lk ->
+                    lk.overrideResumeState(
+                        userMuted = lk.hadUserMutedBeforeLoss(),
+                        deafened = meshDeafened
+                    )
+                }
+            }
             liveKitTransport.resume()
             val confirmed = withTimeoutOrNull(RECOVERY_CONFIRM_TIMEOUT_MS) {
                 liveKitTransport.state.first { it == VoiceTransportState.CONNECTED }
@@ -274,6 +293,9 @@ class VoiceSessionCoordinator(
             withContext(NonCancellable) { mesh.disableAudio() }
             if (meshMicCtrl != null) {
                 runCatchingCancellable { liveKitTransport.setMicrophoneEnabled(meshMicWanted) }
+            }
+            if (meshDeafened != null) {
+                runCatchingCancellable { liveKitTransport.setDeafened(meshDeafened) }
             }
             mesh.setCadence(MeshCadence.STANDBY)
             _activeKind.value = PeerTransportKind.ONLINE_LIVEKIT

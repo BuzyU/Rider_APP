@@ -53,7 +53,8 @@ class ActiveRideRepository @Inject constructor(
         val voiceServiceError: String? = null,
         val convoyMembershipSnapshot: com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot? = null,
         val route: ConvoyRoute? = null,
-        val hostUserId: String? = null
+        val hostUserId: String? = null,
+        val offlineBackupCode: String? = null
     )
 
     fun setMeshConfig(config: com.ridervoice.mesh.RoomMeshConfig) {
@@ -121,7 +122,8 @@ class ActiveRideRepository @Inject constructor(
                 voiceServiceError = if (sameRoom) current?.voiceServiceError else _voiceServiceError.value,
                 convoyMembershipSnapshot = if (sameRoom) current?.convoyMembershipSnapshot else null,
                 route = mergedRoute,
-                hostUserId = effectiveHostUserId
+                hostUserId = effectiveHostUserId,
+                offlineBackupCode = if (sameRoom) current?.offlineBackupCode else null
             )
             persist(ride)
             ride
@@ -155,7 +157,8 @@ class ActiveRideRepository @Inject constructor(
                 token = p.token,
                 tokenExpEpochSec = p.expiresAtEpochSec ?: current.tokenExpEpochSec,
                 diagnosticsEnabled = p.diagnosticsEnabled,
-                testNumber = p.testNumber ?: current.testNumber
+                testNumber = p.testNumber ?: current.testNumber,
+                offlineBackupCode = p.offlineBackupCode ?: current.offlineBackupCode
             )
             persist(updated)
             updated
@@ -288,6 +291,7 @@ class ActiveRideRepository @Inject constructor(
         }
         _state.update { null }
         _voiceServiceError.value = null
+        prefs?.saveString("active_ride_offline_backup_code", "")
         prefs?.saveString("active_ride_route_json", "")
         prefs?.clearActiveRide()
     }
@@ -484,7 +488,9 @@ class ActiveRideRepository @Inject constructor(
                         meshConfig = effectiveConfig,
                         route = mergedRoute,
                         hostUserId = status.host?.id?.takeIf { it.isNotBlank() }
-                            ?: prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() }
+                            ?: prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() },
+                        offlineBackupCode = status.offlineBackupCode?.takeIf { it.isNotBlank() }
+                            ?: prefs?.getString("active_ride_offline_backup_code", "")?.takeIf { it.isNotBlank() }
                     )
                     persist(activeRide)
                     _state.update { activeRide }
@@ -500,7 +506,8 @@ class ActiveRideRepository @Inject constructor(
                     phase = phase,
                     lkRoomName = savedLkRoom,
                     meshConfig = restoredConfig,
-                    hostUserId = prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() }
+                    hostUserId = prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() },
+                    offlineBackupCode = prefs?.getString("active_ride_offline_backup_code", "")?.takeIf { it.isNotBlank() }
                 )
             }
         }
@@ -546,6 +553,7 @@ class ActiveRideRepository @Inject constructor(
         val cfg = loadPersistedMeshConfig()
         val route = loadPersistedRoute()
         val savedHostUserId = prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() }
+        val savedBackupCode = prefs?.getString("active_ride_offline_backup_code", "")?.takeIf { it.isNotBlank() }
         return ActiveRide(
             roomId = savedRoomId,
             displayName = savedDisplayName,
@@ -554,7 +562,8 @@ class ActiveRideRepository @Inject constructor(
             lkRoomName = savedLkRoom,
             meshConfig = cfg,
             route = route,
-            hostUserId = savedHostUserId
+            hostUserId = savedHostUserId,
+            offlineBackupCode = savedBackupCode
         )
     }
 
@@ -609,6 +618,7 @@ class ActiveRideRepository @Inject constructor(
         prefs?.saveString("active_ride_display_name", ride.displayName)
         prefs?.saveString("active_ride_phase", ride.phase.name)
         prefs?.saveString("active_ride_host_user_id", ride.hostUserId ?: "")
+        prefs?.saveString("active_ride_offline_backup_code", ride.offlineBackupCode ?: "")
         val cfg = ride.meshConfig
         if (cfg != null) {
             prefs?.saveBoolean("active_ride_mesh_present", true)

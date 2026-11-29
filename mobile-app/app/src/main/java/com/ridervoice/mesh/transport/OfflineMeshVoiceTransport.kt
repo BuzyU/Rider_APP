@@ -166,6 +166,16 @@ class OfflineMeshVoiceTransport(
     override val micController: MicController = MicControllerImpl(
         audioEnabled = { audioPlayback != null },
         applyCapture = { syncMicCaptureLocked() },
+        voxDetector = com.ridervoice.audio.VoxDetector(
+            cfg = com.ridervoice.audio.VoxConfig(
+                initialFloor = 200f,
+                minFloor = 70f,
+                openRatio = 2.6f,
+                closeRatio = 1.6f,
+                attackMs = 40,
+                holdMs = 950
+            )
+        ),
         scope = scope
     )
 
@@ -176,7 +186,8 @@ class OfflineMeshVoiceTransport(
                 micToggleOn = micController.micToggleOn.value,
                 pttHeld = micController.pttHeld.value,
                 voxEnabled = micController.voxEnabled.value,
-                voxArmed = micController.voxArmed.value
+                voxArmed = micController.voxArmed.value,
+                userMuted = micController.userMuted.value
             )
         )
         applyCaptureLocked(effectiveWant)
@@ -673,7 +684,10 @@ class OfflineMeshVoiceTransport(
             locksHeld = true
         }
         routeController?.acquireCommunicationMode()
-        routeController?.activeRoute?.value?.let { _audioRoute.value = it }
+        routeController?.activeRoute?.value?.let { route ->
+            _audioRoute.value = route
+            micController.setOpenRatio(openRatioForRoute(route))
+        }
 
         val txProcessor = com.ridervoice.mesh.audio.VoiceAudioProcessor(
             enableHighPass = true,
@@ -729,13 +743,13 @@ class OfflineMeshVoiceTransport(
             }
         }
         aCapture.frameGate = { pcm: ByteArray ->
+            updateAmplitudeFromPcm(pcm)
             val transmit = micController.shouldTransmitPcmFrame(pcm)
             if (transmit) {
                 txProcessor.processFrame(pcm, inPlace = true)
             } else {
                 txProcessor.reset()
             }
-            updateAmplitudeFromPcm(pcm)
             transmit
         }
         micController.onPreRollFrames = { preRoll ->
@@ -749,7 +763,16 @@ class OfflineMeshVoiceTransport(
                 }
             }
         }
-        val wantCapture = micWanted || micController.micToggleOn.value || micController.pttHeld.value || micController.voxEnabled.value
+        val wantCapture = MicRules.captureWanted(
+            MicInputs(
+                audioEnabled = true,
+                micToggleOn = micController.micToggleOn.value,
+                pttHeld = micController.pttHeld.value,
+                voxEnabled = micController.voxEnabled.value,
+                voxArmed = micController.voxArmed.value,
+                userMuted = micController.userMuted.value
+            )
+        )
         audioCapture = aCapture
         aCapture.setMicEnabled(wantCapture)
 
@@ -810,7 +833,16 @@ class OfflineMeshVoiceTransport(
             if (audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH) {
                 val cap = audioCapture
                 if (cap != null) {
-                    val wantCapture = micWanted || micController.micToggleOn.value || micController.pttHeld.value || micController.voxEnabled.value
+                    val wantCapture = MicRules.captureWanted(
+                        MicInputs(
+                            audioEnabled = true,
+                            micToggleOn = micController.micToggleOn.value,
+                            pttHeld = micController.pttHeld.value,
+                            voxEnabled = micController.voxEnabled.value,
+                            voxArmed = micController.voxArmed.value,
+                            userMuted = micController.userMuted.value
+                        )
+                    )
                     if (wantCapture) {
                         _micState.value = MicState.STARTING
                         val res = cap.start()
@@ -956,7 +988,14 @@ class OfflineMeshVoiceTransport(
     override suspend fun setMicrophoneEnabled(enabled: Boolean) = startMutex.withLock {
         micController.setMicToggled(enabled)
         val want = MicRules.captureWanted(
-            MicInputs(audioPlayback != null, enabled, micController.pttHeld.value, micController.voxEnabled.value, micController.voxArmed.value)
+            MicInputs(
+                audioEnabled = audioPlayback != null,
+                micToggleOn = enabled,
+                pttHeld = micController.pttHeld.value,
+                voxEnabled = micController.voxEnabled.value,
+                voxArmed = micController.voxArmed.value,
+                userMuted = micController.userMuted.value
+            )
         )
         applyCaptureLocked(want)
     }
@@ -966,9 +1005,17 @@ class OfflineMeshVoiceTransport(
         audioPlayback?.setDeafened(deafened)
     }
 
+    private fun openRatioForRoute(route: AudioRoute): Float = when (route) {
+        AudioRoute.BLUETOOTH -> 2.4f
+        AudioRoute.WIRED -> 2.3f
+        AudioRoute.EARPIECE -> 2.5f
+        AudioRoute.SPEAKER -> 2.9f
+    }
+
     override suspend fun setAudioRoute(route: AudioRoute) {
         _audioRoute.value = route
         routeController?.setRoute(route)
+        micController.setOpenRatio(openRatioForRoute(route))
         onAudioRouteChanged(route)
     }
 

@@ -139,6 +139,19 @@ class LiveKitVoiceTransport(
             explicitUserMicEnabled == true ||
             (micToggleWasOnWhileConnected && !liveKitPort.isUserMuted.value && explicitUserMicEnabled != false)
 
+    fun hadUserMutedBeforeLoss(): Boolean =
+        if (pausedByCoordinator) {
+            explicitMicOverrideWhilePaused?.let { !it } ?: savedUserMutedBeforePause
+        } else {
+            explicitUserMicEnabled?.let { !it } ?: liveKitPort.isUserMuted.value
+        }
+
+    fun overrideResumeState(userMuted: Boolean, deafened: Boolean) {
+        savedUserMutedBeforePause = userMuted
+        explicitMicOverrideWhilePaused = !userMuted
+        savedDeafenedBeforePause = deafened
+    }
+
     fun hadVoxActiveBeforeLoss(): Boolean =
         isVoxRunning ||
             savedVoxRunningBeforePause ||
@@ -341,12 +354,20 @@ class LiveKitVoiceTransport(
     }
 
     fun resetCoordinatorPauseOnRideEnd() {
+        val wasPaused = pausedByCoordinator
+        val restoreMuted = savedUserMutedBeforePause
+        val restoreDeafened = savedDeafenedBeforePause
         pausedByCoordinator = false
         savedVoxRunningBeforePause = false
         voxWasActiveWhileConnected = false
         micToggleWasOnWhileConnected = false
         explicitMicOverrideWhilePaused = null
         explicitUserMicEnabled = null
+        if (wasPaused) {
+            liveKitPort.setSilentProbeMode(false)
+            liveKitPort.setDeafened(restoreDeafened)
+            liveKitPort.setUserMuted(restoreMuted)
+        }
     }
 
     fun close() {

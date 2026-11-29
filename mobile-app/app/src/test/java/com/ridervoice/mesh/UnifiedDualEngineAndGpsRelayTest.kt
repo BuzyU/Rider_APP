@@ -291,7 +291,14 @@ class UnifiedDualEngineAndGpsRelayTest {
         assertEquals(19.085, updatedLoc.lat, 1e-4)
         assertEquals(8.0f, updatedLoc.speed!!, 0.05f)
 
-        // Mic toggle & PTT route to mesh micController while offline
+        // Mic toggle & PTT route to mesh micController while offline:
+        // With VOX enabled and unmuted, mic button shows active ("MIC ON") and toggleMute() mutes VOX cleanly;
+        // when VOX is disabled (PTT/hot-mic mode), toggleMute() toggles micToggleOn and idle shows muted until hot-mic.
+        assertTrue(vm.isMicEnabled.value)
+        vm.toggleMute()
+        verify(atLeast = 1) { micController.setUserMuted(true) }
+        voxEnabledFlow.value = false
+        assertFalse(vm.isMicEnabled.value)
         vm.toggleMute()
         verify(atLeast = 1) { micController.setMicToggled(true) }
         vm.onPttPressed(true)

@@ -596,8 +596,19 @@ class ForwardingEngine(
         }
 
         val dedupKind = dedupKind(typeCode, hop)
-        // Non-mutating replay check before expensive operations
+        // Non-mutating replay check before expensive operations; for direct hop-0 HELLO arriving
+        // over a secondary link (e.g. Aware UDP right after BLE L2CAP), still verify AEAD tag so
+        // CompositeMeshLink marks the Aware endpoint authenticated before dropping the duplicate.
         if (replayWindow.isDuplicateOrOld(srcShort, epoch, dedupKind, seq)) {
+            if (hop == 0 && type == MeshPacketType.HELLO) {
+                val dupCipher = frame.data.copyOfRange(MeshPacketV4.HEADER_LEN, frame.data.size)
+                val dupKey = PayloadCrypto.sourceKeySpecV4(payloadKey, srcShort, epoch)
+                val dupNonce = PayloadCrypto.nonceV4(typeCode, seq, epoch)
+                val dupAad = PayloadCrypto.aadV4(vtf.toByte(), srcShort, epoch, seq)
+                if (PayloadCrypto.openV4(dupKey, dupNonce, dupAad, dupCipher) != null) {
+                    link.noteAuthenticatedEndpoint(frame.from)
+                }
+            }
             droppedDup.incrementAndGet()
             return ReceiveOutcome.Dropped(ReceiveOutcome.DropReason.DUPLICATE)
         }

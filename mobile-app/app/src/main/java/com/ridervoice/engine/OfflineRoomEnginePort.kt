@@ -2,6 +2,7 @@ package com.ridervoice.engine
 
 import android.location.Location
 import com.ridervoice.models.RiderLocation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -36,6 +37,10 @@ interface OfflineRoomEnginePort {
     val pttHeld: StateFlow<Boolean>
     val voxEnabled: StateFlow<Boolean>
     val voxArmed: StateFlow<Boolean>
+    val userMuted: StateFlow<Boolean>
+        get() = DEFAULT_FALSE
+    val noiseFloor: StateFlow<Float>
+        get() = DEFAULT_FLOOR
     val deafened: StateFlow<Boolean>
     val audioRoute: StateFlow<OfflineAudioRouteChoice>
     val currentAmplitude: StateFlow<Float>
@@ -47,6 +52,14 @@ interface OfflineRoomEnginePort {
     fun setMicToggled(enabled: Boolean)
     fun setPttPressed(pressed: Boolean)
     fun setVoxEnabled(enabled: Boolean)
+    fun setUserMuted(muted: Boolean) {}
+    fun setVoxSensitivity(sensitivity: Float) {}
+    fun setSpeedKmh(kmh: Float) {}
     suspend fun setDeafened(deafened: Boolean)
     suspend fun setAudioRoute(route: OfflineAudioRouteChoice)
+
+    companion object {
+        internal val DEFAULT_FALSE = MutableStateFlow(false)
+        internal val DEFAULT_FLOOR = MutableStateFlow(200f)
+    }
 }

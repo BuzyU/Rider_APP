@@ -117,7 +117,7 @@ class OfflineAudioPlayback(
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(maxOf(minBuf, MeshConfig.BYTES_PER_FRAME * 4))
+                    .setBufferSizeInBytes(maxOf(minBuf * 2, MeshConfig.BYTES_PER_FRAME * 6))
                     .setTransferMode(AudioTrack.MODE_STREAM)
 
                 if (android.os.Build.VERSION.SDK_INT >= 26) {
@@ -141,7 +141,7 @@ class OfflineAudioPlayback(
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         playbackScope = scope
         val frameNs = MeshConfig.FRAME_MS.toLong() * 1_000_000L
-        val maxDriftNs = frameNs * 3L
+        val maxDriftNs = frameNs * 4L
 
         playJob = scope.launch {
             try {

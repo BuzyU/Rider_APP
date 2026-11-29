@@ -1044,7 +1044,11 @@
     <string name="mesh_aware_status_forming">Aware + BLE चेन पर नज़दीकी राइडर्स खोजे जा रहे हैं…</string>
     <string name="mesh_ble_chain_status_ready">BLE L2CAP चेन सक्रिय (%1$d लिंक)</string>
     <string name="mesh_ble_chain_status_forming">BLE L2CAP चेन पर नज़दीकी राइडर्स खोजे जा रहे हैं…</string>
-    <string name="mesh_chain_radios_off">ऑफ़लाइन चेन मेश के लिए Wi-Fi या Bluetooth चालू करें</string>
+    <string name="mesh_chain_radios_off">ऑफ़लाइन चेन मेश के लिए Bluetooth या Wi-Fi चालू करें</string>
+    <string name="mesh_chain_bt_off">Bluetooth बंद है — ऑफ़लाइन चेन मेश से जुड़ने के लिए Bluetooth चालू करें</string>
+    <string name="mesh_ble_bridge_recommend_bt">Bluetooth बंद है — बिना Wi-Fi Aware वाले राइडर्स को जोड़ने के लिए Bluetooth चालू करें</string>
+    <string name="mesh_turn_on_bluetooth">Bluetooth चालू करें</string>
+    <string name="mesh_turn_on_wifi">Wi-Fi चालू करें</string>
     <string name="mesh_chain_permissions_needed">ऑफ़लाइन चेन के लिए आस-पास के Wi-Fi और Bluetooth की अनुमति दें</string>
     <string name="mesh_aware_status_fallback_p2p">BLE L2CAP चेन ब्रिज उपयोग हो रहा है</string>
     <string name="mesh_diag_link_level">लिंक स्तर</string>

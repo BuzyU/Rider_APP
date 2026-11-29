@@ -1,10 +1,12 @@
 package com.ridervoice.ui.screens
 
+import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1089,7 +1091,11 @@ fun OfflineConfigCard(
                         checkedThumbColor = PaperOnPop,
                         checkedTrackColor = Pop,
                         uncheckedThumbColor = InkSecondary,
-                        uncheckedTrackColor = PaperSunken
+                        uncheckedTrackColor = PaperSunken,
+                        disabledCheckedThumbColor = PaperOnPop,
+                        disabledCheckedTrackColor = Pop.copy(alpha = 0.55f),
+                        disabledUncheckedThumbColor = InkSecondary.copy(alpha = 0.5f),
+                        disabledUncheckedTrackColor = PaperSunken.copy(alpha = 0.5f)
                     )
                 )
             }
@@ -1184,25 +1190,35 @@ fun OfflineConfigCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                val cardContext = LocalContext.current
+                val btEnableLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult()
+                ) {
+                    onRetryStep(com.ridervoice.mesh.offline.OfflineConfigStep.TRANSPORT_READY)
+                }
                 val totalChainLinks = wifiAwarePeerCount + blePeerCount
                 val (statusText, statusColor) = when (activeOfflineTransportMode) {
                     ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN -> when {
                         totalChainLinks > 0 -> stringResource(R.string.mesh_hybrid_chain_status_ready, totalChainLinks) to MaterialTheme.colorScheme.primary
                         else -> stringResource(R.string.mesh_aware_status_forming) to MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    ActiveOfflineTransportMode.WIFI_AWARE_CHAIN -> when (wifiAwareStatus) {
-                        WifiAwareStatus.ACTIVE_CHAIN -> stringResource(R.string.mesh_aware_status_ready, wifiAwarePeerCount) to MaterialTheme.colorScheme.primary
-                        WifiAwareStatus.DISABLED_WIFI_OFF -> stringResource(R.string.mesh_chain_radios_off) to Brick
-                        WifiAwareStatus.MISSING_PERMISSION -> stringResource(R.string.mesh_chain_permissions_needed) to Brick
+                    ActiveOfflineTransportMode.WIFI_AWARE_CHAIN -> when {
+                        wifiAwareStatus == WifiAwareStatus.ACTIVE_CHAIN -> stringResource(R.string.mesh_aware_status_ready, wifiAwarePeerCount) to MaterialTheme.colorScheme.primary
+                        wifiAwareStatus == WifiAwareStatus.DISABLED_WIFI_OFF -> stringResource(R.string.mesh_chain_radios_off) to Brick
+                        wifiAwareStatus == WifiAwareStatus.MISSING_PERMISSION -> stringResource(R.string.mesh_chain_permissions_needed) to Brick
                         else -> stringResource(R.string.mesh_aware_status_forming) to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     ActiveOfflineTransportMode.BLE_L2CAP_CHAIN -> when (bleChainStatus) {
                         BleChainStatus.ACTIVE_CHAIN -> stringResource(R.string.mesh_ble_chain_status_ready, blePeerCount) to MaterialTheme.colorScheme.primary
-                        BleChainStatus.DISABLED_BT_OFF -> stringResource(R.string.mesh_chain_radios_off) to Brick
+                        BleChainStatus.DISABLED_BT_OFF -> stringResource(R.string.mesh_chain_bt_off) to Brick
                         BleChainStatus.MISSING_PERMISSION -> stringResource(R.string.mesh_chain_permissions_needed) to Brick
                         else -> stringResource(R.string.mesh_ble_chain_status_forming) to MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    ActiveOfflineTransportMode.DISABLED_RADIOS_OFF -> stringResource(R.string.mesh_chain_radios_off) to Brick
+                    ActiveOfflineTransportMode.DISABLED_RADIOS_OFF -> when {
+                        bleChainStatus == BleChainStatus.DISABLED_BT_OFF && !meshConfig.wifiAwareSupported ->
+                            stringResource(R.string.mesh_chain_bt_off) to Brick
+                        else -> stringResource(R.string.mesh_chain_radios_off) to Brick
+                    }
                     ActiveOfflineTransportMode.MANUAL_OR_NONE -> stringResource(R.string.mesh_convoy_unavailable) to MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Text(
@@ -1210,6 +1226,50 @@ fun OfflineConfigCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = statusColor
                 )
+
+                val btNeedsEnable = bleChainStatus == BleChainStatus.DISABLED_BT_OFF &&
+                    meshConfig.linkLevel != RiderLinkLevel.INELIGIBLE
+                val wifiNeedsEnable = wifiAwareStatus == WifiAwareStatus.DISABLED_WIFI_OFF &&
+                    activeOfflineTransportMode == ActiveOfflineTransportMode.DISABLED_RADIOS_OFF &&
+                    meshConfig.wifiAwareSupported
+                if (btNeedsEnable) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (activeOfflineTransportMode == ActiveOfflineTransportMode.WIFI_AWARE_CHAIN) {
+                        Text(
+                            text = stringResource(R.string.mesh_ble_bridge_recommend_bt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Brick
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val opened = runCatching {
+                                btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                            }.isSuccess
+                            if (!opened) {
+                                runCatching {
+                                    cardContext.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.mesh_turn_on_bluetooth))
+                    }
+                } else if (wifiNeedsEnable) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                cardContext.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.mesh_turn_on_wifi))
+                    }
+                }
 
                 // Rider opt out / in control
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1246,7 +1306,9 @@ fun OfflineConfigCard(
                 )
             }
 
-            if (meshConfig?.configCompleted == true && meshConfig.offlineMeshEnabled && !meshConfig.optOut) {
+            val radiosReadyForOffline = activeOfflineTransportMode != ActiveOfflineTransportMode.DISABLED_RADIOS_OFF &&
+                activeOfflineTransportMode != ActiveOfflineTransportMode.MANUAL_OR_NONE
+            if (meshConfig?.configCompleted == true && meshConfig.offlineMeshEnabled && !meshConfig.optOut && radiosReadyForOffline) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = stringResource(R.string.lobby_offline_status_ready),

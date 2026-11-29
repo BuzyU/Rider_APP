@@ -199,23 +199,19 @@ class LobbyViewModel @Inject constructor(
             )
             _activeOfflineTransportMode.value = mode
 
-            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.DISABLED_RADIOS_OFF ||
-                mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.MANUAL_OR_NONE
-            ) {
-                wifiAwareLinkController.stop()
-                bleChainLinkController.stop()
-                return
-            }
-
             val participants = if (snap != null && !snap.isMeshCapExceeded) {
                 snap.meshParticipants
             } else {
                 listOf(localUid)
             }
 
-            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN ||
-                mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.WIFI_AWARE_CHAIN
-            ) {
+            val keepAwareAlive = (cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_BLE_CHAIN ||
+                cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_CHAIN) &&
+                awareSt !in setOf(
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.UNSUPPORTED,
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.MISSING_PERMISSION
+                )
+            if (keepAwareAlive) {
                 wifiAwareLinkController.ensureActive(
                     session = session,
                     runtimeContext = com.ridervoice.mesh.link.aware.AwareRuntimeContext(
@@ -231,9 +227,15 @@ class LobbyViewModel @Inject constructor(
                 wifiAwareLinkController.pauseForFallback()
             }
 
-            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN ||
-                mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.BLE_L2CAP_CHAIN
-            ) {
+            val bleSt = bleChainLinkController.status.value
+            val keepBleAlive = (cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_BLE_CHAIN ||
+                cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_BLE_CHAIN) &&
+                bleSupported &&
+                bleSt !in setOf(
+                    com.ridervoice.mesh.link.ble.BleChainStatus.UNSUPPORTED,
+                    com.ridervoice.mesh.link.ble.BleChainStatus.MISSING_PERMISSION
+                )
+            if (keepBleAlive) {
                 bleChainLinkController.ensureActive(
                     session = session,
                     runtimeContext = com.ridervoice.mesh.link.ble.BleRuntimeContext(

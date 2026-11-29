@@ -261,7 +261,8 @@ class MeshAutoSwitchManager(
         ) || lt in setOf(
             LocalTransportState.STARTING_OFFLINE,
             LocalTransportState.OFFLINE_ACTIVE,
-            LocalTransportState.STARTING_ONLINE
+            LocalTransportState.STARTING_ONLINE,
+            LocalTransportState.RECOVERY_FAILED
         )
     }.stateIn(scope, SharingStarted.Eagerly, false)
 
@@ -605,7 +606,11 @@ class MeshAutoSwitchManager(
                                         _localTransportState.value = LocalTransportState.OFFLINE_ACTIVE
                                         _lastTransitionReason.value = "Convoy fallback gen=${cmd.decision.generation}"
                                     } else {
-                                        _localTransportState.value = LocalTransportState.FALLBACK_UNAVAILABLE
+                                        _localTransportState.value = if (executor.hasExhaustedRetries()) {
+                                            LocalTransportState.FALLBACK_UNAVAILABLE
+                                        } else {
+                                            LocalTransportState.STARTING_OFFLINE
+                                        }
                                         _lastTransitionReason.value = "Convoy fallback failed gen=${cmd.decision.generation}"
                                     }
                                 }
@@ -960,6 +965,7 @@ class MeshAutoSwitchManager(
         convoyCoord.isGenerationUnknown() -> LocalTransportState.GENERATION_UNKNOWN
         convoyCoord.isGenerationExhausted() -> LocalTransportState.GENERATION_EXHAUSTED
         owner == AudioOwner.OFFLINE_MESH -> LocalTransportState.OFFLINE_ACTIVE
+        convoyCoord.currentAcceptedDecision()?.mode == TransportMode.OFFLINE -> LocalTransportState.STARTING_OFFLINE
         fallbackUnavailable -> LocalTransportState.FALLBACK_UNAVAILABLE
         owner == AudioOwner.LIVEKIT && localNetLost -> LocalTransportState.ONLINE_SUSPECT
         owner == AudioOwner.LIVEKIT -> LocalTransportState.ONLINE_ACTIVE
@@ -1124,14 +1130,6 @@ class MeshAutoSwitchManager(
         )
         _activeOfflineTransportMode.value = mode
 
-        if (mode == ActiveOfflineTransportMode.DISABLED_RADIOS_OFF ||
-            mode == ActiveOfflineTransportMode.MANUAL_OR_NONE
-        ) {
-            wifiAwareLinkController.stop()
-            bleChainLinkController.stop()
-            return
-        }
-
         val effectiveLocalId = localId?.takeIf { it.isNotBlank() } ?: "local"
         val effectiveParticipants = if (membership != null && membership.isMeshParticipant(effectiveLocalId)) {
             membership.meshParticipants
@@ -1159,9 +1157,10 @@ class MeshAutoSwitchManager(
         val expectUdp = meshTransport.state.value == VoiceTransportState.CONNECTED &&
             runCatching { meshTransport.isLinkAlive.value }.getOrDefault(false)
 
-        if (mode == ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN ||
-            mode == ActiveOfflineTransportMode.WIFI_AWARE_CHAIN
-        ) {
+        val keepAwareAlive = (localLinkLevel == RiderLinkLevel.AUTO_AWARE_BLE_CHAIN ||
+            localLinkLevel == RiderLinkLevel.AUTO_AWARE_CHAIN) &&
+            awareStatusNow !in setOf(WifiAwareStatus.UNSUPPORTED, WifiAwareStatus.MISSING_PERMISSION)
+        if (keepAwareAlive) {
             wifiAwareLinkController.ensureActive(
                 session = backup,
                 runtimeContext = AwareRuntimeContext(
@@ -1183,9 +1182,11 @@ class MeshAutoSwitchManager(
             wifiAwareLinkController.pauseForFallback()
         }
 
-        if (mode == ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN ||
-            mode == ActiveOfflineTransportMode.BLE_L2CAP_CHAIN
-        ) {
+        val keepBleAlive = (localLinkLevel == RiderLinkLevel.AUTO_AWARE_BLE_CHAIN ||
+            localLinkLevel == RiderLinkLevel.AUTO_BLE_CHAIN) &&
+            bleSupported &&
+            bleStatusNow !in setOf(BleChainStatus.UNSUPPORTED, BleChainStatus.MISSING_PERMISSION)
+        if (keepBleAlive) {
             bleChainLinkController.ensureActive(
                 session = backup,
                 runtimeContext = BleRuntimeContext(

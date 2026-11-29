@@ -220,6 +220,8 @@ class AndroidWifiAwareLinkController(
     @Volatile private var subscribeSession: SubscribeDiscoverySession? = null
     @Volatile private var attachInFlight = false
     @Volatile private var attachedAtMs = 0L
+    @Volatile private var lastAttachFailedMs = 0L
+    @Volatile private var instantCommFailed = false
     @Volatile private var unavailableSinceMs = 0L
     private var plannerJob: Job? = null
 
@@ -353,10 +355,15 @@ class AndroidWifiAwareLinkController(
                 (publishSession == null || subscribeSession == null) &&
                 (clock() - attachedAtMs) > SESSION_HEALTH_GRACE_MS
 
-            if (sessionChanged || brokenDiscovery) {
+            if (sessionChanged) {
+                instantCommFailed = false
+                lastAttachFailedMs = 0L
                 teardownAwareSessionsLocked()
                 attachIfNeededLocked()
-            } else if (awareSession == null && !attachInFlight) {
+            } else if (brokenDiscovery) {
+                teardownAwareSessionsLocked()
+                attachIfNeededLocked()
+            } else if (awareSession == null && !attachInFlight && (clock() - lastAttachFailedMs) >= 3_000L) {
                 attachIfNeededLocked()
             }
 
@@ -563,7 +570,7 @@ class AndroidWifiAwareLinkController(
             .setServiceName(serviceName)
             .setServiceSpecificInfo(beaconBytes)
             .setPublishType(PublishConfig.PUBLISH_TYPE_UNSOLICITED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+        if (!instantCommFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
             val instantSupported = runCatching {
                 awareManager?.characteristics?.isInstantCommunicationModeSupported == true
             }.getOrDefault(false)
@@ -581,7 +588,7 @@ class AndroidWifiAwareLinkController(
         val builder = SubscribeConfig.Builder()
             .setServiceName(serviceName)
             .setSubscribeType(SubscribeConfig.SUBSCRIBE_TYPE_PASSIVE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+        if (!instantCommFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
             val instantSupported = runCatching {
                 awareManager?.characteristics?.isInstantCommunicationModeSupported == true
             }.getOrDefault(false)
@@ -625,6 +632,7 @@ class AndroidWifiAwareLinkController(
                     synchronized(stateLock) {
                         attachInFlight = false
                         awareSession = null
+                        lastAttachFailedMs = clock()
                         _lastErrorDetail.value = "ATTACH_FAILED"
                         _status.value = WifiAwareStatus.FAILED
                     }
@@ -632,6 +640,7 @@ class AndroidWifiAwareLinkController(
             }, handler)
         } catch (e: Exception) {
             attachInFlight = false
+            lastAttachFailedMs = clock()
             _lastErrorDetail.value = "${e.javaClass.simpleName}: ${e.message?.take(60)}"
             MeshLog.w(TAG, "Wi-Fi Aware attach failed: ${e.javaClass.simpleName}: ${e.message}")
             _status.value = WifiAwareStatus.FAILED
@@ -666,6 +675,7 @@ class AndroidWifiAwareLinkController(
                     synchronized(stateLock) {
                         if (awareSession !== sessionObj) return
                         publishSession = null
+                        instantCommFailed = true
                         _lastErrorDetail.value = "PUB_CONFIG_FAILED"
                         _status.value = WifiAwareStatus.FAILED
                     }
@@ -721,6 +731,7 @@ class AndroidWifiAwareLinkController(
                     synchronized(stateLock) {
                         if (awareSession !== sessionObj) return
                         subscribeSession = null
+                        instantCommFailed = true
                         _lastErrorDetail.value = "SUB_CONFIG_FAILED"
                         _status.value = WifiAwareStatus.FAILED
                     }
@@ -908,14 +919,14 @@ class AndroidWifiAwareLinkController(
                 if (awareSession == null && !attachInFlight) {
                     val availNow = runCatching { awareManager?.isAvailable == true }.getOrDefault(false)
                     _isAwareAvailable.value = availNow
-                    if (availNow) {
+                    if (availNow && (now - lastAttachFailedMs) >= 3_000L) {
                         synchronized(stateLock) {
                             unavailableSinceMs = 0L
                             _lastErrorDetail.value = null
                             updateHardwareCharacteristics()
                             attachIfNeededLocked()
                         }
-                    } else if (unavailableSinceMs > 0L && (now - unavailableSinceMs) >= UNAVAILABLE_GRACE_MS) {
+                    } else if (!availNow && unavailableSinceMs > 0L && (now - unavailableSinceMs) >= UNAVAILABLE_GRACE_MS) {
                         _lastErrorDetail.value = "AWARE_UNAVAILABLE"
                         _status.value = WifiAwareStatus.UNAVAILABLE
                     }

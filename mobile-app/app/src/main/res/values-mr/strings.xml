@@ -1044,7 +1044,11 @@
     <string name="mesh_aware_status_forming">Aware + BLE साखळीवर जवळचे रायडर्स शोधत आहे…</string>
     <string name="mesh_ble_chain_status_ready">BLE L2CAP साखळी सक्रिय (%1$d लिंक)</string>
     <string name="mesh_ble_chain_status_forming">BLE L2CAP साखळीवर जवळचे रायडर्स शोधत आहे…</string>
-    <string name="mesh_chain_radios_off">ऑफलाइन साखळी मेशसाठी Wi-Fi किंवा Bluetooth सुरू करा</string>
+    <string name="mesh_chain_radios_off">ऑफलाइन साखळी मेशसाठी Bluetooth किंवा Wi-Fi सुरू करा</string>
+    <string name="mesh_chain_bt_off">Bluetooth बंद आहे — ऑफलाइन साखळी मेशमध्ये सामील होण्यासाठी Bluetooth सुरू करा</string>
+    <string name="mesh_ble_bridge_recommend_bt">Bluetooth बंद आहे — Wi-Fi Aware नसलेल्या रायडर्सना जोडण्यासाठी Bluetooth सुरू करा</string>
+    <string name="mesh_turn_on_bluetooth">Bluetooth सुरू करा</string>
+    <string name="mesh_turn_on_wifi">Wi-Fi सुरू करा</string>
     <string name="mesh_chain_permissions_needed">ऑफलाइन साखळीसाठी जवळच्या Wi-Fi आणि Bluetooth परवानग्या द्या</string>
     <string name="mesh_aware_status_fallback_p2p">BLE L2CAP साखळी पूल वापरत आहे</string>
     <string name="mesh_diag_link_level">लिंक पातळी</string>

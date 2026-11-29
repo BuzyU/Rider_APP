@@ -120,6 +120,24 @@ class CompositeMeshLink(
         }
     }
 
+    /**
+     * Rebinds only [primaryLink] (LAN/hotspot UDP) on Wi-Fi interface changes without
+     * tearing down active Wi-Fi Aware or BLE L2CAP peer channels or frame forwarders.
+     */
+    suspend fun restartPrimaryOnly() {
+        try {
+            primaryLink.stop()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+        }
+        try {
+            primaryLink.start()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+        }
+        refreshAggregateState()
+    }
+
     override suspend fun stop() {
         primaryForwardJob?.cancel()
         primaryForwardJob = null

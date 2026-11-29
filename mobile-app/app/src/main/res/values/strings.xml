@@ -1044,7 +1044,11 @@
     <string name="mesh_aware_status_forming">Searching nearby riders over Aware + BLE chain…</string>
     <string name="mesh_ble_chain_status_ready">BLE L2CAP chain active (%1$d links)</string>
     <string name="mesh_ble_chain_status_forming">Searching nearby riders over BLE L2CAP chain…</string>
-    <string name="mesh_chain_radios_off">Turn on Wi-Fi or Bluetooth for offline chain mesh</string>
+    <string name="mesh_chain_radios_off">Turn on Bluetooth or Wi-Fi for offline chain mesh</string>
+    <string name="mesh_chain_bt_off">Bluetooth is off — turn on Bluetooth to join the offline chain mesh</string>
+    <string name="mesh_ble_bridge_recommend_bt">Bluetooth is off — turn on Bluetooth to bridge riders without Wi-Fi Aware</string>
+    <string name="mesh_turn_on_bluetooth">Turn on Bluetooth</string>
+    <string name="mesh_turn_on_wifi">Turn on Wi-Fi</string>
     <string name="mesh_chain_permissions_needed">Allow Nearby Wi-Fi and Bluetooth permissions for offline chain</string>
     <string name="mesh_aware_status_fallback_p2p">Using BLE L2CAP chain bridge</string>
     <string name="mesh_diag_link_level">Link Level</string>

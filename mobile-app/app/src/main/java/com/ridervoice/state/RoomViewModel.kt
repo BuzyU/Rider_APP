@@ -148,11 +148,20 @@ class RoomViewModel private constructor(
     val latestSelfMetric: StateFlow<com.ridervoice.diagnostics.models.SelfMetricSample?> = networkDiagnosticsCollector.latestSelfMetric
     val diagSampleCount: StateFlow<Int> = networkDiagnosticsCollector.sampleCount
 
+    private var hasConnectedOnceInRide = false
     val connectionState: StateFlow<ConnectionState> = if (offlinePort == null) {
         liveKitManager.connectionState
     } else {
         combine(liveKitManager.connectionState, isOfflineEngineActive) { lkConn, offline ->
-            if (offline) ConnectionState.DISCONNECTED else lkConn
+            if (lkConn == ConnectionState.CONNECTED) {
+                hasConnectedOnceInRide = true
+            }
+            when {
+                offline -> ConnectionState.DISCONNECTED
+                hasConnectedOnceInRide && (lkConn == ConnectionState.FAILED || lkConn == ConnectionState.CONNECTING) ->
+                    ConnectionState.RECONNECTING
+                else -> lkConn
+            }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, liveKitManager.connectionState.value)
     }
 

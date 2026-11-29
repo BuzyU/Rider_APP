@@ -130,6 +130,24 @@ class LiveKitManager @Inject constructor(
 
     fun setSilentProbeMode(enabled: Boolean) {
         silentProbeMode = enabled
+        if (enabled) {
+            // Release hardware mic/routing ownership immediately while preserving the room session for recovery.
+            deviceJob?.cancel()
+            deviceJob = null
+            republishJob?.cancel()
+            republishJob = null
+            voxEngine.stop()
+            audioDeviceRouter.stop()
+            localAudioTrack?.let { old ->
+                scope.launch {
+                    runCatching { room?.localParticipant?.unpublishTrack(old) }
+                }
+                runCatching { old.stop() }
+            }
+            localAudioTrack = null
+            lastOptions = null
+            _isMicEnabled.value = false
+        }
     }
 
     fun promoteFromSilentProbeToAudio() {

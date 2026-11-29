@@ -432,11 +432,15 @@ class OfflineMeshVoiceTransport(
                 @OptIn(kotlinx.coroutines.FlowPreview::class)
                 wifiWatcher.wifiEvents.debounce(500L).collect { event ->
                     if (_state.value == VoiceTransportState.CONNECTED) {
-                        MeshLog.d("MeshTransport", "Wi-Fi change ($event): restarting link to rebind socket")
+                        MeshLog.d("MeshTransport", "Wi-Fi change ($event): rebinding primary UDP link")
                         linkRestartMutex.withLock {
                             try {
-                                uLink.stop()
-                                uLink.start()
+                                if (uLink is com.ridervoice.mesh.link.CompositeMeshLink) {
+                                    uLink.restartPrimaryOnly()
+                                } else {
+                                    uLink.stop()
+                                    uLink.start()
+                                }
                                 _isLinkAlive.value = (uLink.state.value == MeshLinkState.RUNNING)
                                 cachedLocalIp = UdpMeshLink.getLocalIpAddress() ?: ""
                                 cachedBroadcastAddr = UdpMeshLink.getLocalBroadcastAddress()
@@ -711,13 +715,20 @@ class OfflineMeshVoiceTransport(
                 }
             }
         }
-        audioCapture = aCapture
-        aCapture.setMicEnabled(micWanted)
-
         val wantCapture = micWanted || micController.micToggleOn.value || micController.pttHeld.value || micController.voxEnabled.value
+        audioCapture = aCapture
+        aCapture.setMicEnabled(wantCapture)
+
         if (wantCapture) {
             _micState.value = MicState.STARTING
-            val res = aCapture.start()
+            var res = aCapture.start()
+            if (res == CaptureStart.HardwareFailed) {
+                for (attempt in 1..2) {
+                    delay(120L)
+                    res = aCapture.start()
+                    if (res != CaptureStart.HardwareFailed) break
+                }
+            }
             _micState.value = res.toMicState()
             when (res) {
                 CaptureStart.GateClosed -> return failEnable(EnableAudioResult.Failure.GateClosed)

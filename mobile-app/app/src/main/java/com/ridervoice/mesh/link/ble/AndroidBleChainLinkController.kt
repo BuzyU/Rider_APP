@@ -80,9 +80,8 @@ class AndroidBleChainLinkController(
         private const val TAG = "BleChainLink"
         private const val PEER_STALE_MS = 18_000L
         private const val PLANNER_TICK_MS = 1_200L
-        private const val CONNECT_COOLDOWN_MS = 4_000L
+        private const val CONNECT_COOLDOWN_MS = 3_000L
         private const val POST_CONNECT_HCI_SETTLE_MS = 300L
-        private const val SERVICE_UUID_MASK = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
     }
 
     private data class DiscoveredBlePeer(
@@ -396,7 +395,11 @@ class AndroidBleChainLinkController(
         memberTag: ByteArray
     ) {
         val adapter = btManager?.adapter ?: return
-        val adv = adapter.bluetoothLeAdvertiser ?: return
+        val adv = adapter.bluetoothLeAdvertiser ?: run {
+            _lastErrorDetail.value = "BLE_ADV_UNSUPPORTED"
+            MeshLog.w(TAG, "BLE peripheral advertising unsupported on this device")
+            return
+        }
         advertiser = adv
         val psm = serverPsm
         if (psm <= 0) return
@@ -433,6 +436,9 @@ class AndroidBleChainLinkController(
             }
 
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                if (_lastErrorDetail.value?.startsWith("BLE_ADV_") == true) {
+                    _lastErrorDetail.value = null
+                }
                 MeshLog.d(TAG, "BLE L2CAP advertise started psm=$psm")
             }
         }
@@ -442,13 +448,17 @@ class AndroidBleChainLinkController(
 
     @SuppressLint("MissingPermission")
     private fun startScanningLocked(adapter: BluetoothAdapter, expectedSessionTag: ByteArray) {
-        val sc = adapter.bluetoothLeScanner ?: return
+        val sc = adapter.bluetoothLeScanner ?: run {
+            _lastErrorDetail.value = "BLE_SCAN_UNSUPPORTED"
+            return
+        }
         scanner = sc
         scanCallback?.let { prev -> runCatching { sc.stopScan(prev) } }
 
         val parcelUuid = ParcelUuid(BleChainProtocol.SERVICE_UUID)
+        // Use explicit Service UUID without 128-bit mask for reliable hardware scan filter matching across OEM HALs.
         val filter = ScanFilter.Builder()
-            .setServiceUuid(parcelUuid, ParcelUuid.fromString(SERVICE_UUID_MASK))
+            .setServiceUuid(parcelUuid)
             .build()
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -556,24 +566,44 @@ class AndroidBleChainLinkController(
         var sock: BluetoothSocket? = null
         try {
             connectMutex.withLock {
-                val created = peer.device.createInsecureL2capChannel(peer.psm)
-                sock = created
-                withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
-                    created.connect()
+                // Pause active low-latency scanning briefly while opening the L2CAP CoC socket to avoid HCI contention.
+                synchronized(stateLock) {
+                    scanCallback?.let { cb -> runCatching { scanner?.stopScan(cb) } }
                 }
-                val hsOut = localMemberTag?.let { BleChainProtocol.buildHandshake(session, it) }
-                    ?: throw IOException("Local session unavailable")
-                created.outputStream.write(hsOut)
-                created.outputStream.flush()
+                try {
+                    val created = peer.device.createInsecureL2capChannel(peer.psm)
+                    sock = created
+                    withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
+                        created.connect()
+                    }
+                    val hsOut = localMemberTag?.let { BleChainProtocol.buildHandshake(session, it) }
+                        ?: throw IOException("Local session unavailable")
+                    created.outputStream.write(hsOut)
+                    created.outputStream.flush()
 
-                val hsInBytes = ByteArray(BleChainProtocol.HANDSHAKE_SIZE_BYTES)
-                withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
-                    DataInputStream(created.inputStream).readFully(hsInBytes)
+                    val hsInBytes = ByteArray(BleChainProtocol.HANDSHAKE_SIZE_BYTES)
+                    withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
+                        DataInputStream(created.inputStream).readFully(hsInBytes)
+                    }
+                    val verified = BleChainProtocol.verifyHandshake(session, hsInBytes)
+                        ?: throw IOException("BLE L2CAP handshake auth failed")
+                    admitSocket(session, created, verified.memberTagHex, peer.psm)
+                    delay(POST_CONNECT_HCI_SETTLE_MS)
+                } finally {
+                    synchronized(stateLock) {
+                        val adapter = btManager?.adapter
+                        val sessTag = localSessionTag
+                        if (activeSession?.sessionId == session.sessionId &&
+                            adapter != null &&
+                            sessTag != null &&
+                            serverSocket != null &&
+                            isBluetoothAdapterEnabled() &&
+                            hasRequiredPermissions()
+                        ) {
+                            startScanningLocked(adapter, sessTag)
+                        }
+                    }
                 }
-                val verified = BleChainProtocol.verifyHandshake(session, hsInBytes)
-                    ?: throw IOException("BLE L2CAP handshake auth failed")
-                admitSocket(session, created, verified.memberTagHex, peer.psm)
-                delay(POST_CONNECT_HCI_SETTLE_MS)
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e

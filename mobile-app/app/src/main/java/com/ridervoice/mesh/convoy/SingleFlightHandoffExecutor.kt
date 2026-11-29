@@ -51,6 +51,7 @@ class SingleFlightHandoffExecutor(
     }
 
     fun isInFlight(): Boolean = inFlightDecision != null
+    fun hasExhaustedRetries(): Boolean = consecutiveFailures >= maxConsecutiveFailures
     fun currentDesiredDecision(): TransportDecision? = desiredDecision
     fun currentActualTransport(): ActualTransport = actualTransport
 

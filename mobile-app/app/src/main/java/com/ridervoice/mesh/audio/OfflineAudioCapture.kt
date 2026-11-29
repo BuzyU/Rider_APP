@@ -119,39 +119,9 @@ class OfflineAudioCapture(
             )
             if (minBuf <= 0) return CaptureStart.HardwareFailed
 
-            val rec = try {
-                if (android.os.Build.VERSION.SDK_INT >= 23) {
-                    AudioRecord.Builder()
-                        .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setSampleRate(MeshConfig.SAMPLE_RATE)
-                                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .build()
-                        )
-                        .setBufferSizeInBytes(calculateAudioRecordBufferSize(minBuf))
-                        .build()
-                } else {
-                    AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                        MeshConfig.SAMPLE_RATE,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        calculateAudioRecordBufferSize(minBuf)
-                    )
-                }
-            } catch (e: Exception) {
-                com.ridervoice.mesh.MeshLog.w("OfflineAudioCapture", "AudioRecord creation failed: ${e.javaClass.simpleName}")
-                onCaptureError("AudioRecord creation failed: ${e.message}")
-                return CaptureStart.HardwareFailed
-            }
-
-            if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                runCatching { rec.release() }
-                onCaptureError("AudioRecord uninitialized")
-                return CaptureStart.HardwareFailed
-            }
+            val bufSize = calculateAudioRecordBufferSize(minBuf)
+            val rec = createAudioRecordWithFallback(bufSize)
+                ?: return CaptureStart.HardwareFailed
 
             if (MeshConfig.USE_PLATFORM_EFFECTS_ON_VOICE_COMM_SOURCE) {
                 runCatching {
@@ -280,5 +250,47 @@ class OfflineAudioCapture(
         releaseEffects()
         runCatching { rec.stop() }
         runCatching { rec.release() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecordWithFallback(bufSize: Int): AudioRecord? {
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            val rec = try {
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    AudioRecord.Builder()
+                        .setAudioSource(source)
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setSampleRate(MeshConfig.SAMPLE_RATE)
+                                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(bufSize)
+                        .build()
+                } else {
+                    AudioRecord(
+                        source,
+                        MeshConfig.SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufSize
+                    )
+                }
+            } catch (e: Exception) {
+                com.ridervoice.mesh.MeshLog.w("OfflineAudioCapture", "AudioRecord source=$source failed: ${e.javaClass.simpleName}")
+                null
+            }
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec?.release() }
+        }
+        onCaptureError("AudioRecord uninitialized")
+        return null
     }
 }

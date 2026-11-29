@@ -1,3 +1,26 @@
+## RiderVoice v0.0.3.29 Release Notes
+
+RiderVoice **v0.0.3.29** transitions offline riding to a **pure-chain / daisy-hop & bus topology** over **Wi-Fi Aware NAN + universal BLE L2CAP CoC** (removing Wi-Fi Direct star-hub fallback) with hardened automatic ONLINE ↔ OFFLINE switching.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.29` |
+| **Version Code** | `3029` |
+| **Release Tag** | `v0.0.3.29` |
+| **Download APK** | `Rider_APP-v0.0.3.29.apk` |
+
+### What's new
+- **Pure Chain / Daisy-Hop Topology (Wi-Fi Aware + BLE L2CAP CoC)**: Removed legacy `WifiDirectGroupManager` / `StarGroupOwnerSelector` star-hub fallback and standardized on linear multi-hop chains (`1↔2↔3↔4↔5↔6`) via `OfflineLinkOrchestrator`, `AndroidWifiAwareLinkController`, and universal Android 10+ `AndroidBleChainLinkController` (`listenUsingInsecureL2capChannel`, 16-byte service-data discovery on `0xF4A1`, 18-byte HMAC-SHA256 `RV-BLE-HS-V1` handshake, up to `BLE_MAX_LINKS=2` per node)
+- **Wi-Fi Aware & Mixed-Chain Hardening**: Added tag-based symmetric NDP pairing (`derivePairPassphraseByTags` via `RV-AWARE-PSK-TAG-V1`), GPS quantization (`AWARE_GPS_QUANT_E6=150`), responder arm yield (`300 ms`), L2 signaling retries, `BLE_MAX_FRAME_BYTES=1400`, strict `ble-` vs Wi-Fi Aware IPv6 vs UDP routing in `CompositeMeshLink`, and cross-transport mixed Aware ↔ BLE relay (`MixedAwareBleDaisyHopChainTest`)
+- **Auto-Switching & Permission Recovery Fixes**: Fixed `MeshAutoSwitchManager` runtime gate reload (`OfflineMeshGate.settingsFlow` in `distinctUntilChangedBy`), added `SingleFlightHandoffExecutor.resetAfterSoloRecovery()` to prevent post-recovery bounce-back to offline, updated `VoiceSessionCoordinator` to recover from `FAILED` warm-standby discovery before/during `fallbackToMesh()`, and retried `OfflineConfigStep.PERMISSIONS` from `LobbyViewModel.retryChainLink()` after runtime permission grants
+- **Verification**: Raised unit & integration test census to `1064` passing tests (`.github/test-census-floor`), verified `mesh-commit-guard`, `mesh-invariants`, `verify-release-apk`, `lintDebug`, and `assembleDebug`
+
+### Compatibility & hardware notes
+- Because Wi-Fi Aware NDP key derivation switched from ID-based (`v0.0.3.28`) to tag-based (`v0.0.3.29`) and Wi-Fi Direct was removed in favor of BLE L2CAP, all convoy phones must update to **v0.0.3.29**
+- Live RF validation across two physical Android phones (hardware Wi-Fi Aware NAN + BLE L2CAP CoC + headset audio handoff) should be verified on device after installing `Rider_APP-v0.0.3.29.apk`
+
+---
+
 ## RiderVoice v0.0.3.28 Release Notes
 
 RiderVoice **v0.0.3.28** unifies Online and Offline voice into a single **One Screen, Two Engines** riding UI with live mesh GPS relay, a minimal `ONLINE` / `OFFLINE` status pill, and real-device fixes for Wi-Fi Aware Chain, Wi-Fi Direct Star fallback, Hotspot/LAN discovery, and monotonic-clock route computation.

@@ -107,6 +107,8 @@ class ActiveRideRepository @Inject constructor(
                 testNumber = if (sameRoom) current?.testNumber else null,
                 joinCode = joinCode ?: if (sameRoom) current?.joinCode else null,
                 meshConfig = if (sameRoom) current?.meshConfig else null,
+                voiceServiceError = if (sameRoom) current?.voiceServiceError else _voiceServiceError.value,
+                convoyMembershipSnapshot = if (sameRoom) current?.convoyMembershipSnapshot else null,
                 route = mergedRoute,
                 hostUserId = effectiveHostUserId
             )
@@ -349,11 +351,11 @@ class ActiveRideRepository @Inject constructor(
         }.getOrDefault(com.ridervoice.mesh.offline.OfflineConfigStatus.NOT_STARTED)
         val linkLevelName = p.getString(
             "active_ride_mesh_link_level",
-            com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_P2P.name
+            com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_BLE_CHAIN.name
         )
         val linkLevel = runCatching {
             com.ridervoice.mesh.offline.RiderLinkLevel.valueOf(linkLevelName)
-        }.getOrDefault(com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_P2P)
+        }.getOrDefault(com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_BLE_CHAIN)
         return com.ridervoice.mesh.RoomMeshConfig(
             offlineMeshEnabled = p.getBoolean("active_ride_mesh_enabled", true),
             automaticFallbackEnabled = p.getBoolean("active_ride_mesh_auto", true),
@@ -361,7 +363,9 @@ class ActiveRideRepository @Inject constructor(
             configCompleted = p.getBoolean("active_ride_mesh_completed", false),
             status = status,
             optOut = p.getBoolean("active_ride_mesh_opt_out", false),
-            linkLevel = linkLevel
+            linkLevel = linkLevel,
+            wifiAwareSupported = p.getBoolean("active_ride_mesh_wifi_aware", false),
+            bleChainSupported = p.getBoolean("active_ride_mesh_ble_chain", false)
         )
     }
 
@@ -418,6 +422,8 @@ class ActiveRideRepository @Inject constructor(
             prefs?.saveBoolean("active_ride_mesh_opt_out", cfg.optOut)
             prefs?.saveString("active_ride_mesh_status", cfg.status.name)
             prefs?.saveString("active_ride_mesh_link_level", cfg.linkLevel.name)
+            prefs?.saveBoolean("active_ride_mesh_wifi_aware", cfg.wifiAwareSupported)
+            prefs?.saveBoolean("active_ride_mesh_ble_chain", cfg.bleChainSupported)
         } else {
             prefs?.saveBoolean("active_ride_mesh_present", false)
         }

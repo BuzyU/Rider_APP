@@ -35,23 +35,18 @@ class LobbyViewModel @Inject constructor(
     private val activeRideRepository: com.ridervoice.state.ActiveRideRepository,
     private val sessionHolder: com.ridervoice.mesh.session.OfflineSessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(),
     private val configCoordinator: com.ridervoice.mesh.offline.OfflineConfigCoordinator = com.ridervoice.mesh.offline.OfflineConfigCoordinator(sessionHolder = sessionHolder),
-    private val wifiDirectGroupController: com.ridervoice.mesh.link.WifiDirectGroupController = com.ridervoice.mesh.link.NoOpWifiDirectGroupController,
-    private val wifiAwareLinkController: com.ridervoice.mesh.link.aware.WifiAwareLinkController = com.ridervoice.mesh.link.aware.NoOpWifiAwareLinkController
+    private val wifiAwareLinkController: com.ridervoice.mesh.link.aware.WifiAwareLinkController = com.ridervoice.mesh.link.aware.NoOpWifiAwareLinkController,
+    private val bleChainLinkController: com.ridervoice.mesh.link.ble.BleChainLinkController = com.ridervoice.mesh.link.ble.NoOpBleChainLinkController
 ) : ViewModel() {
 
     val offlineConfigState = configCoordinator.state
-    val wifiDirectStatus: StateFlow<com.ridervoice.mesh.link.WifiDirectStatus> = wifiDirectGroupController.status
     val wifiAwareStatus: StateFlow<com.ridervoice.mesh.link.aware.WifiAwareStatus> = wifiAwareLinkController.status
     val wifiAwareActivePeerCount: StateFlow<Int> = wifiAwareLinkController.activePeerCount
+    val bleChainStatus: StateFlow<com.ridervoice.mesh.link.ble.BleChainStatus> = bleChainLinkController.status
+    val bleActivePeerCount: StateFlow<Int> = bleChainLinkController.activePeerCount
     private val _activeOfflineTransportMode = MutableStateFlow(com.ridervoice.mesh.link.ActiveOfflineTransportMode.MANUAL_OR_NONE)
     val activeOfflineTransportMode: StateFlow<com.ridervoice.mesh.link.ActiveOfflineTransportMode> = _activeOfflineTransportMode.asStateFlow()
-    private val _selectedGoId = MutableStateFlow<String?>(null)
-    val selectedGoId: StateFlow<String?> = _selectedGoId.asStateFlow()
     private var lastKnownBackupCode: String? = null
-    private var lobbyAwareEmptySinceMs: Long? = null
-    private var lobbyAwareFallbackLatched: Boolean = false
-    private var lastLobbyAwareStatusForLatch: com.ridervoice.mesh.link.aware.WifiAwareStatus =
-        com.ridervoice.mesh.link.aware.WifiAwareStatus.IDLE
 
     private val _loadState = MutableStateFlow<LobbyLoadState>(LobbyLoadState.Loading)
     val loadState: StateFlow<LobbyLoadState> = _loadState.asStateFlow()
@@ -123,10 +118,13 @@ class LobbyViewModel @Inject constructor(
                 val uid = inv.invitee.id
                 if (uid.isNotBlank() && seen.add(uid)) {
                     val isSelf = localUserId != null && uid == localUserId
+                    val localReady = isSelf &&
+                        !localOptOut &&
+                        configCoordinator.state.value.status == com.ridervoice.mesh.offline.OfflineConfigStatus.READY
                     val isReady = if (isSelf && localOptOut) {
                         false
                     } else {
-                        inv.offlineConfigStatus == "READY"
+                        localReady || inv.offlineConfigStatus == "READY"
                     }
                     val role = if (roomOfflineEnabled && isReady) {
                         com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
@@ -162,11 +160,9 @@ class LobbyViewModel @Inject constructor(
         )
     }
 
-    private fun syncWifiDirectForLobby(
+    private fun syncChainForLobby(
         offlineEnabled: Boolean = _lobbyStatus.value?.offlineMeshEnabled
-            ?: (activeRideRepository.state.value?.meshConfig?.offlineMeshEnabled != false),
-        isHost: Boolean = _lobbyStatus.value?.isHost
-            ?: (activeRideRepository.state.value?.isHost == true)
+            ?: (activeRideRepository.state.value?.meshConfig?.offlineMeshEnabled != false)
     ) {
         val ride = activeRideRepository.state.value
         val optOut = ride?.meshConfig?.optOut == true
@@ -180,139 +176,87 @@ class LobbyViewModel @Inject constructor(
             session != null
         ) {
             val snap = ride?.convoyMembershipSnapshot ?: buildConvoyMembershipSnapshot(_lobbyStatus.value)
-            val localUid = fallbackUserIdProvider()?.takeIf { it.isNotBlank() }
-            val nowMs = System.currentTimeMillis()
+            val localUid = fallbackUserIdProvider()?.takeIf { it.isNotBlank() } ?: "local"
             val awareSt = wifiAwareLinkController.status.value
             val awareDisc = wifiAwareLinkController.discoveredPeerCount.value
             val awareAct = wifiAwareLinkController.activePeerCount.value
-            val transitioningFromOutage = lastLobbyAwareStatusForLatch in setOf(
-                com.ridervoice.mesh.link.aware.WifiAwareStatus.DISABLED_WIFI_OFF,
-                com.ridervoice.mesh.link.aware.WifiAwareStatus.UNAVAILABLE,
-                com.ridervoice.mesh.link.aware.WifiAwareStatus.FAILED,
-                com.ridervoice.mesh.link.aware.WifiAwareStatus.MISSING_PERMISSION
-            )
-            lastLobbyAwareStatusForLatch = awareSt
-            val starFailedRetryChain = cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_CHAIN &&
-                lobbyAwareFallbackLatched &&
-                wifiDirectGroupController.status.value == com.ridervoice.mesh.link.WifiDirectStatus.FAILED &&
-                awareSt !in setOf(
-                    com.ridervoice.mesh.link.aware.WifiAwareStatus.UNSUPPORTED,
-                    com.ridervoice.mesh.link.aware.WifiAwareStatus.DISABLED_WIFI_OFF,
-                    com.ridervoice.mesh.link.aware.WifiAwareStatus.MISSING_PERMISSION
+            val bleSupported = cfgState.bleChainSupported ||
+                bleChainLinkController.isBleSupported.value ||
+                bleChainLinkController.status.value !in setOf(
+                    com.ridervoice.mesh.link.ble.BleChainStatus.UNSUPPORTED,
+                    com.ridervoice.mesh.link.ble.BleChainStatus.MISSING_PERMISSION
                 )
-            if (awareSt == com.ridervoice.mesh.link.aware.WifiAwareStatus.ACTIVE_CHAIN ||
-                starFailedRetryChain ||
-                (transitioningFromOutage && awareSt in setOf(
-                    com.ridervoice.mesh.link.aware.WifiAwareStatus.ATTACHING,
-                    com.ridervoice.mesh.link.aware.WifiAwareStatus.DISCOVERING
-                ))
-            ) {
-                lobbyAwareFallbackLatched = false
-                lobbyAwareEmptySinceMs = null
-                if (starFailedRetryChain) {
-                    wifiDirectGroupController.resetFailureCooldown()
-                }
-            }
-
-            if (cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_CHAIN &&
-                awareSt in setOf(
-                    com.ridervoice.mesh.link.aware.WifiAwareStatus.ATTACHING,
-                    com.ridervoice.mesh.link.aware.WifiAwareStatus.DISCOVERING
-                ) &&
-                awareDisc == 0 && awareAct == 0 && !lobbyAwareFallbackLatched
-            ) {
-                if (lobbyAwareEmptySinceMs == null) lobbyAwareEmptySinceMs = nowMs
-            } else {
-                lobbyAwareEmptySinceMs = null
-            }
 
             val mode = com.ridervoice.mesh.link.OfflineLinkOrchestrator.decide(
                 com.ridervoice.mesh.link.OfflineLinkOrchestrator.Input(
                     linkLevel = cfgState.linkLevel,
                     awareStatus = awareSt,
+                    bleSupported = bleSupported,
+                    bleAdapterEnabled = bleChainLinkController.isBluetoothAdapterEnabled(),
                     awareActivePeers = awareAct,
-                    awareDiscoveredPeers = awareDisc,
-                    awareEmptyDurationMs = lobbyAwareEmptySinceMs?.let { nowMs - it } ?: 0L,
-                    expectedParticipantCount = snap?.meshParticipants?.size ?: 1,
-                    isLiveOfflineVoice = false,
-                    p2pSupported = wifiDirectGroupController.status.value != com.ridervoice.mesh.link.WifiDirectStatus.UNSUPPORTED,
-                    awareFallbackLatched = lobbyAwareFallbackLatched
+                    awareDiscoveredPeers = awareDisc
                 )
             )
             _activeOfflineTransportMode.value = mode
 
-            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.DISABLED_WIFI_OFF) {
-                _selectedGoId.value = null
-                wifiDirectGroupController.stop()
-                wifiAwareLinkController.pauseForFallback()
-                return
-            }
-
-            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.WIFI_AWARE_CHAIN) {
-                wifiDirectGroupController.stop()
-                _selectedGoId.value = null
-                if (localUid != null && snap != null && !snap.isMeshCapExceeded) {
-                    wifiAwareLinkController.ensureActive(
-                        session = session,
-                        runtimeContext = com.ridervoice.mesh.link.aware.AwareRuntimeContext(
-                            localMemberId = localUid,
-                            meshParticipants = snap.meshParticipants,
-                            plannedChain = snap.meshParticipants,
-                            isLiveOfflineVoice = false,
-                            p2pFallbackReady = true,
-                            expectUdpTraffic = false
-                        )
-                    )
-                }
-                return
-            }
-
-            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.WIFI_DIRECT_STAR) {
-                if (cfgState.linkLevel == com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_AWARE_CHAIN) {
-                    lobbyAwareFallbackLatched = true
-                    lobbyAwareEmptySinceMs = null
-                }
-                wifiAwareLinkController.pauseForFallback()
-                val hostUid = _lobbyStatus.value?.host?.id?.takeIf { it.isNotBlank() }
-                    ?: ride?.hostUserId?.takeIf { it.isNotBlank() }
-                    ?: if (isHost) localUid else null
-                val electedGoId = if (snap != null && !snap.isMeshCapExceeded) {
-                    com.ridervoice.mesh.link.StarGroupOwnerSelector.selectGoId(
-                        com.ridervoice.mesh.link.StarGroupOwnerSelector.Input(
-                            meshParticipants = snap.meshParticipants,
-                            hostUserId = hostUid,
-                            previousGoId = _selectedGoId.value,
-                            isP2pConnected = wifiDirectGroupController.isGroupConnected.value
-                        )
-                    )
-                } else {
-                    hostUid
-                }
-                _selectedGoId.value = electedGoId
-                val effectiveIsGo = if (localUid != null && electedGoId != null) {
-                    localUid == electedGoId
-                } else {
-                    isHost
-                }
-                wifiDirectGroupController.ensureActive(session = session, isHost = effectiveIsGo)
-            } else {
-                _selectedGoId.value = null
-                wifiDirectGroupController.stop()
+            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.DISABLED_RADIOS_OFF ||
+                mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.MANUAL_OR_NONE
+            ) {
                 wifiAwareLinkController.stop()
+                bleChainLinkController.stop()
+                return
+            }
+
+            val participants = if (snap != null && !snap.isMeshCapExceeded) {
+                snap.meshParticipants
+            } else {
+                listOf(localUid)
+            }
+
+            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN ||
+                mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.WIFI_AWARE_CHAIN
+            ) {
+                wifiAwareLinkController.ensureActive(
+                    session = session,
+                    runtimeContext = com.ridervoice.mesh.link.aware.AwareRuntimeContext(
+                        localMemberId = localUid,
+                        meshParticipants = participants,
+                        plannedChain = participants,
+                        isLiveOfflineVoice = false,
+                        p2pFallbackReady = false,
+                        expectUdpTraffic = false
+                    )
+                )
+            } else {
+                wifiAwareLinkController.pauseForFallback()
+            }
+
+            if (mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN ||
+                mode == com.ridervoice.mesh.link.ActiveOfflineTransportMode.BLE_L2CAP_CHAIN
+            ) {
+                bleChainLinkController.ensureActive(
+                    session = session,
+                    runtimeContext = com.ridervoice.mesh.link.ble.BleRuntimeContext(
+                        localMemberId = localUid,
+                        meshParticipants = participants,
+                        plannedChain = participants,
+                        isWifiAwareSupported = cfgState.wifiAwareSupported || wifiAwareLinkController.isAwareAvailable.value,
+                        activeAwarePeerTags = wifiAwareLinkController.activePeerMemberTags.value,
+                        isLiveOfflineVoice = false
+                    )
+                )
+            } else {
+                bleChainLinkController.stop()
             }
         } else if (!offlineEnabled || optOut || !autoSupported) {
-            _selectedGoId.value = null
             _activeOfflineTransportMode.value = com.ridervoice.mesh.link.ActiveOfflineTransportMode.MANUAL_OR_NONE
-            lobbyAwareEmptySinceMs = null
-            lobbyAwareFallbackLatched = false
-            lastLobbyAwareStatusForLatch = com.ridervoice.mesh.link.aware.WifiAwareStatus.IDLE
-            wifiDirectGroupController.stop()
             wifiAwareLinkController.stop()
+            bleChainLinkController.stop()
         }
     }
 
-    fun retryWifiDirect() {
-        syncWifiDirectForLobby()
+    fun retryChainLink() {
+        syncChainForLobby()
     }
 
     private fun computeBackoff(attempt: Int): Long {
@@ -328,9 +272,6 @@ class LobbyViewModel @Inject constructor(
         val currentRide = activeRideRepository.state.value
         if (currentRide != null && currentRide.roomId != roomName) {
             // Room switch: purge prior room's offline session per WP-129 / FX-04
-            lobbyAwareEmptySinceMs = null
-            lobbyAwareFallbackLatched = false
-            lastLobbyAwareStatusForLatch = com.ridervoice.mesh.link.aware.WifiAwareStatus.IDLE
             sessionHolder.clearAll()
             configCoordinator.reset()
             activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.LEFT)
@@ -342,18 +283,11 @@ class LobbyViewModel @Inject constructor(
             kotlinx.coroutines.flow.combine(
                 wifiAwareLinkController.status,
                 wifiAwareLinkController.activePeerCount,
-                wifiDirectGroupController.status
-            ) { awareSt, activeCnt, p2pSt -> Triple(awareSt, activeCnt, p2pSt) }.collect { (awareSt, _, _) ->
-                if (awareSt == com.ridervoice.mesh.link.aware.WifiAwareStatus.DISCOVERING ||
-                    awareSt == com.ridervoice.mesh.link.aware.WifiAwareStatus.ATTACHING ||
-                    awareSt == com.ridervoice.mesh.link.aware.WifiAwareStatus.ACTIVE_CHAIN
-                ) {
-                    // Handled transitionally inside syncWifiDirectForLobby() without clearing timer on P2P ticks
-                } else {
-                    lobbyAwareEmptySinceMs = null
-                }
+                bleChainLinkController.status,
+                bleChainLinkController.activePeerCount
+            ) { aSt, aCnt, bSt, bCnt -> listOf(aSt, aCnt, bSt, bCnt) }.collect {
                 if (_lobbyStatus.value != null || activeRideRepository.state.value != null) {
-                    syncWifiDirectForLobby()
+                    syncChainForLobby()
                 }
             }
         }
@@ -368,15 +302,16 @@ class LobbyViewModel @Inject constructor(
                         stepResults = cfgState.stepResults,
                         optOut = cfgState.optOut,
                         linkLevel = cfgState.linkLevel,
-                        wifiAwareSupported = cfgState.wifiAwareSupported
+                        wifiAwareSupported = cfgState.wifiAwareSupported,
+                        bleChainSupported = cfgState.bleChainSupported
                     )
                 )
                 syncConvoyMembershipSnapshot(_lobbyStatus.value)
                 if (!cfgState.optOut) {
-                    syncWifiDirectForLobby()
+                    syncChainForLobby()
                 } else {
-                    wifiDirectGroupController.stop()
                     wifiAwareLinkController.stop()
+                    bleChainLinkController.stop()
                 }
 
                 val wireStatus = cfgState.status.wireName
@@ -459,10 +394,7 @@ class LobbyViewModel @Inject constructor(
                             hostUserId = body.host?.id
                         )
                         syncConvoyMembershipSnapshot(body)
-                        syncWifiDirectForLobby(
-                            offlineEnabled = hostMeshEnabled,
-                            isHost = body.isHost ?: false
-                        )
+                        syncChainForLobby(offlineEnabled = hostMeshEnabled)
 
                         if (body.isRideStarted == true) {
                             activeRideRepository.goLive()
@@ -501,8 +433,8 @@ class LobbyViewModel @Inject constructor(
                         val code = response.code()
                         when (code) {
                             410 -> {
-                                wifiDirectGroupController.stop()
                                 wifiAwareLinkController.stop()
+                                bleChainLinkController.stop()
                                 activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.ENDED_BY_HOST)
                                 _terminal.value = Terminal.ENDED
                                 _loadState.value = LobbyLoadState.Terminal(Terminal.ENDED)
@@ -512,8 +444,8 @@ class LobbyViewModel @Inject constructor(
                                 break
                             }
                             403 -> {
-                                wifiDirectGroupController.stop()
                                 wifiAwareLinkController.stop()
+                                bleChainLinkController.stop()
                                 activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.REMOVED)
                                 _terminal.value = Terminal.REMOVED
                                 _loadState.value = LobbyLoadState.Terminal(Terminal.REMOVED)
@@ -523,8 +455,8 @@ class LobbyViewModel @Inject constructor(
                                 break
                             }
                             404 -> {
-                                wifiDirectGroupController.stop()
                                 wifiAwareLinkController.stop()
+                                bleChainLinkController.stop()
                                 activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.NOT_FOUND)
                                 _terminal.value = Terminal.NOT_FOUND
                                 _loadState.value = LobbyLoadState.Terminal(Terminal.NOT_FOUND)
@@ -680,8 +612,8 @@ class LobbyViewModel @Inject constructor(
     fun endRide(roomName: String, onEnded: () -> Unit) {
         viewModelScope.launch {
             try {
-                wifiDirectGroupController.stop()
                 wifiAwareLinkController.stop()
+                bleChainLinkController.stop()
                 sessionHolder.clearAll()
                 configCoordinator.reset()
                 apiService.endRideForEveryone(roomName)
@@ -722,16 +654,16 @@ class LobbyViewModel @Inject constructor(
             )
             configCoordinator.optIn(viewModelScope, lastKnownBackupCode)
         } else {
-            wifiDirectGroupController.stop()
             wifiAwareLinkController.stop()
+            bleChainLinkController.stop()
             activeRideRepository.setMeshConfig(com.ridervoice.mesh.RoomMeshConfig.DISABLED)
             configCoordinator.optOut()
         }
     }
 
     fun optOutOfOfflineMesh() {
-        wifiDirectGroupController.stop()
         wifiAwareLinkController.stop()
+        bleChainLinkController.stop()
         val current = activeRideRepository.state.value?.meshConfig ?: com.ridervoice.mesh.RoomMeshConfig.DEFAULT
         activeRideRepository.setMeshConfig(
             current.copy(
@@ -806,7 +738,7 @@ class LobbyViewModel @Inject constructor(
                     syncConvoyMembershipSnapshot(_lobbyStatus.value)
                     activeRideRepository.goLive()
                     syncLiveMeshGateMirror()
-                    syncWifiDirectForLobby(offlineEnabled = true, isHost = true)
+                    syncChainForLobby(offlineEnabled = true)
                     onStartSuccess()
                 } else {
                     val raw = try { res.errorBody()?.string() } catch (_: Exception) { null }
@@ -824,8 +756,8 @@ class LobbyViewModel @Inject constructor(
     fun leaveRoom(roomRef: String, onLeaveSuccess: () -> Unit) {
         viewModelScope.launch {
             try {
-                wifiDirectGroupController.stop()
                 wifiAwareLinkController.stop()
+                bleChainLinkController.stop()
                 sessionHolder.clearAll()
                 configCoordinator.reset()
                 apiService.leaveLobby(roomRef)

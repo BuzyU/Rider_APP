@@ -3,6 +3,9 @@ package com.ridervoice.mesh.link
 import com.ridervoice.mesh.link.aware.AwareRuntimeContext
 import com.ridervoice.mesh.link.aware.WifiAwareLinkController
 import com.ridervoice.mesh.link.aware.WifiAwareStatus
+import com.ridervoice.mesh.link.ble.BleChainLinkController
+import com.ridervoice.mesh.link.ble.BleChainStatus
+import com.ridervoice.mesh.link.ble.BleRuntimeContext
 import com.ridervoice.mesh.session.OfflineSession
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -133,6 +137,43 @@ class CompositeMeshLinkTest {
 
         aware.activePeerCount.value = 0
         assertEquals(MeshLinkState.FAILED, composite.state.value)
+
+        composite.stop()
+    }
+
+    @Test
+    fun bleEndpointPrefix_routesStrictlyToBleControllerAndNeverToPrimaryUdp() = runTest(UnconfinedTestDispatcher()) {
+        val primary = FakePrimaryLink()
+        val aware = FakeAwareController()
+        val bleSent = ArrayList<Pair<MeshEndpoint, ByteArray>>()
+        val handledBle = MeshEndpoint("ble-aabbccddeeff0011", 129)
+        val ble = object : BleChainLinkController {
+            override val status = MutableStateFlow(BleChainStatus.ACTIVE_CHAIN)
+            override val isBleSupported = MutableStateFlow(true)
+            override val activePeerCount = MutableStateFlow(1)
+            override val discoveredPeerCount = MutableStateFlow(1)
+            override val activePeerEndpoints = MutableStateFlow(listOf(handledBle))
+            override val incomingFrames = MutableSharedFlow<MeshFrame>(extraBufferCapacity = 8)
+            override fun handlesEndpoint(endpoint: MeshEndpoint): Boolean = endpoint == handledBle
+            override fun send(endpoint: MeshEndpoint, payload: ByteArray): Boolean {
+                bleSent.add(endpoint to payload)
+                return endpoint == handledBle
+            }
+            override fun ensureActive(session: OfflineSession, runtimeContext: BleRuntimeContext) {}
+            override fun stop() {}
+        }
+
+        val composite = CompositeMeshLink(primary, aware, ble, monotonicClock = { 101L }, dispatcher = UnconfinedTestDispatcher(testScheduler))
+        composite.start()
+
+        assertTrue(composite.send(handledBle, byteArrayOf(7, 7)))
+        assertEquals(1, bleSent.size)
+        assertTrue(primary.sent.isEmpty())
+
+        // Even for an unknown/stale ble- endpoint, send must stay in BLE (never trigger UDP DNS/socket)
+        val staleBle = MeshEndpoint("ble-9999999999999999", 130)
+        assertFalse(composite.send(staleBle, byteArrayOf(8, 8)))
+        assertTrue(primary.sent.isEmpty())
 
         composite.stop()
     }

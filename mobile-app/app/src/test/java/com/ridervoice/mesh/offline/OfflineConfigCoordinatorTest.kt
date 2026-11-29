@@ -203,7 +203,7 @@ class OfflineConfigCoordinatorTest {
     }
 
     @Test
-    fun apiBelow29_setsUnavailableDeviceWithManualHotspotLinkLevel() = testScope.runTest {
+    fun apiBelow29_setsUnavailableDeviceWithIneligibleLinkLevel() = testScope.runTest {
         val coordinator = OfflineConfigCoordinator(
             deviceCapabilityChecker = DefaultDeviceCapabilityChecker(sdkInt = 28) { true },
             dispatcher = testDispatcher
@@ -213,14 +213,18 @@ class OfflineConfigCoordinatorTest {
         advanceUntilIdle()
 
         assertEquals(OfflineConfigStatus.UNAVAILABLE_DEVICE, coordinator.state.value.status)
-        assertEquals(RiderLinkLevel.MANUAL_HOTSPOT, coordinator.state.value.linkLevel)
+        assertEquals(RiderLinkLevel.INELIGIBLE, coordinator.state.value.linkLevel)
         assertFalse(coordinator.state.value.isReady)
     }
 
     @Test
-    fun deniedP2pPermission_setsNeedsPermissionWithIneligibleLinkLevel() = testScope.runTest {
+    fun deniedChainPermissions_setsNeedsPermissionWithIneligibleLinkLevel() = testScope.runTest {
         val coordinator = OfflineConfigCoordinator(
-            permissionChecker = DefaultPermissionChecker(checkAudio = { true }, checkP2p = { false }),
+            permissionChecker = DefaultPermissionChecker(
+                checkAudio = { true },
+                checkWifiAware = { false },
+                checkBleChain = { false }
+            ),
             dispatcher = testDispatcher
         )
 
@@ -233,12 +237,12 @@ class OfflineConfigCoordinatorTest {
     }
 
     @Test
-    fun wifiAwareCapablePhone_selectsAutoAwareChainByDefaultAndRecordsFlag() = testScope.runTest {
+    fun wifiAwareAndBleCapablePhone_selectsHybridAwareBleChainAndRecordsFlags() = testScope.runTest {
         val coordinator = OfflineConfigCoordinator(
             deviceCapabilityChecker = DefaultDeviceCapabilityChecker(
                 sdkInt = 33,
-                hasWifiDirectFeature = { true },
-                hasWifiAwareFeature = { true }
+                hasWifiAwareFeature = { true },
+                hasBleChainFeature = { true }
             ),
             dispatcher = testDispatcher
         )
@@ -247,8 +251,30 @@ class OfflineConfigCoordinatorTest {
         advanceUntilIdle()
 
         assertEquals(OfflineConfigStatus.READY, coordinator.state.value.status)
-        assertEquals(RiderLinkLevel.AUTO_AWARE_CHAIN, coordinator.state.value.linkLevel)
+        assertEquals(RiderLinkLevel.AUTO_AWARE_BLE_CHAIN, coordinator.state.value.linkLevel)
         assertTrue(coordinator.state.value.wifiAwareSupported)
+        assertTrue(coordinator.state.value.bleChainSupported)
+    }
+
+    @Test
+    fun bleOnlyCapablePhone_api29Plus_selectsAutoBleChainAndReachesReady() = testScope.runTest {
+        val coordinator = OfflineConfigCoordinator(
+            deviceCapabilityChecker = DefaultDeviceCapabilityChecker(
+                sdkInt = 29,
+                hasWifiAwareFeature = { false },
+                hasBleChainFeature = { true }
+            ),
+            dispatcher = testDispatcher
+        )
+
+        coordinator.startConfig(this, validCode, isHostMeshEnabled = true)
+        advanceUntilIdle()
+
+        assertEquals(OfflineConfigStatus.READY, coordinator.state.value.status)
+        assertEquals(RiderLinkLevel.AUTO_BLE_CHAIN, coordinator.state.value.linkLevel)
+        assertFalse(coordinator.state.value.wifiAwareSupported)
+        assertTrue(coordinator.state.value.bleChainSupported)
+        assertTrue(coordinator.state.value.isReady)
     }
 }
 

@@ -2,6 +2,12 @@ package com.ridervoice.mesh.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ridervoice.mesh.link.aware.AwareRuntimeContext
+import com.ridervoice.mesh.link.aware.NoOpWifiAwareLinkController
+import com.ridervoice.mesh.link.aware.WifiAwareLinkController
+import com.ridervoice.mesh.link.ble.BleChainLinkController
+import com.ridervoice.mesh.link.ble.BleRuntimeContext
+import com.ridervoice.mesh.link.ble.NoOpBleChainLinkController
 import com.ridervoice.mesh.session.OfflineSession
 import com.ridervoice.mesh.session.OfflineSessionHolder
 import com.ridervoice.mesh.transport.AudioOwner
@@ -30,8 +36,24 @@ class OfflineMeshViewModel @Inject constructor(
     val transport: OfflineMeshVoiceTransport,
     val arbiter: AudioOwnershipArbiter,
     val holder: OfflineSessionHolder,
-    @MeshApplicationScope private val appScope: CoroutineScope
+    @MeshApplicationScope private val appScope: CoroutineScope,
+    private val wifiAwareLinkController: WifiAwareLinkController,
+    private val bleChainLinkController: BleChainLinkController
 ) : ViewModel() {
+
+    constructor(
+        transport: OfflineMeshVoiceTransport,
+        arbiter: AudioOwnershipArbiter,
+        holder: OfflineSessionHolder,
+        appScope: CoroutineScope
+    ) : this(
+        transport = transport,
+        arbiter = arbiter,
+        holder = holder,
+        appScope = appScope,
+        wifiAwareLinkController = NoOpWifiAwareLinkController,
+        bleChainLinkController = NoOpBleChainLinkController
+    )
 
     private val _liveKitConflictError = MutableStateFlow(false)
     val liveKitConflictError: StateFlow<Boolean> = _liveKitConflictError.asStateFlow()
@@ -151,11 +173,35 @@ class OfflineMeshViewModel @Inject constructor(
         startedStandaloneSession = true
         holder.setCurrent(session)
         transport.start(VoiceSession.Offline(session))
+        val localId = transport.currentIdentity.deviceId.takeIf { it.isNotBlank() } ?: session.sessionId.take(8)
+        wifiAwareLinkController.ensureActive(
+            session = session,
+            runtimeContext = AwareRuntimeContext(
+                localMemberId = localId,
+                meshParticipants = listOf(localId),
+                plannedChain = emptyList(),
+                isLiveOfflineVoice = true,
+                expectUdpTraffic = true
+            )
+        )
+        bleChainLinkController.ensureActive(
+            session = session,
+            runtimeContext = BleRuntimeContext(
+                localMemberId = localId,
+                meshParticipants = listOf(localId),
+                plannedChain = emptyList(),
+                isWifiAwareSupported = wifiAwareLinkController.isAwareAvailable.value,
+                activeAwarePeerTags = wifiAwareLinkController.activePeerMemberTags.value,
+                isLiveOfflineVoice = true
+            )
+        )
     }
 
     fun stopSession() {
         startedStandaloneSession = false
         holder.clearCurrent()
+        wifiAwareLinkController.stop()
+        bleChainLinkController.stop()
         appScope.launch {
             transport.stop()
             arbiter.release(AudioOwner.OFFLINE_MESH)
@@ -165,6 +211,8 @@ class OfflineMeshViewModel @Inject constructor(
     fun leave() {
         startedStandaloneSession = false
         holder.clearCurrent()
+        wifiAwareLinkController.stop()
+        bleChainLinkController.stop()
         appScope.launch {
             transport.stop()
             arbiter.release(AudioOwner.OFFLINE_MESH)

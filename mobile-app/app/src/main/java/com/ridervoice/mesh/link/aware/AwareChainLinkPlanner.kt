@@ -32,7 +32,8 @@ object AwareChainLinkPlanner {
         val distanceM: Double?,
         val discoveredAtMs: Long,
         val lastBeaconMs: Long,
-        val rejectedUntilMs: Long = 0L
+        val rejectedUntilMs: Long = 0L,
+        val isLost: Boolean = false
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -45,7 +46,8 @@ object AwareChainLinkPlanner {
                 distanceM == other.distanceM &&
                 discoveredAtMs == other.discoveredAtMs &&
                 lastBeaconMs == other.lastBeaconMs &&
-                rejectedUntilMs == other.rejectedUntilMs
+                rejectedUntilMs == other.rejectedUntilMs &&
+                isLost == other.isLost
         }
 
         override fun hashCode(): Int {
@@ -58,6 +60,7 @@ object AwareChainLinkPlanner {
             r = 31 * r + discoveredAtMs.hashCode()
             r = 31 * r + lastBeaconMs.hashCode()
             r = 31 * r + rejectedUntilMs.hashCode()
+            r = 31 * r + isLost.hashCode()
             return r
         }
     }
@@ -83,7 +86,11 @@ object AwareChainLinkPlanner {
         val nowMs: Long,
         val directTimeoutMs: Long = MeshConfig.ACTIVE_NEIGHBOR_TIMEOUT_MS,
         val isLiveOfflineVoice: Boolean = false,
-        val expectUdpTraffic: Boolean = true
+        val expectUdpTraffic: Boolean = true,
+        val useEdgeTriggeredPresence: Boolean = false,
+        val isInitiatorFn: (String, String) -> Boolean = { local, peer ->
+            WifiAwareCredentials.isInitiator(local, peer)
+        }
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -100,7 +107,8 @@ object AwareChainLinkPlanner {
                 nowMs == other.nowMs &&
                 directTimeoutMs == other.directTimeoutMs &&
                 isLiveOfflineVoice == other.isLiveOfflineVoice &&
-                expectUdpTraffic == other.expectUdpTraffic
+                expectUdpTraffic == other.expectUdpTraffic &&
+                useEdgeTriggeredPresence == other.useEdgeTriggeredPresence
         }
 
         override fun hashCode(): Int {
@@ -117,6 +125,7 @@ object AwareChainLinkPlanner {
             r = 31 * r + directTimeoutMs.hashCode()
             r = 31 * r + isLiveOfflineVoice.hashCode()
             r = 31 * r + expectUdpTraffic.hashCode()
+            r = 31 * r + useEdgeTriggeredPresence.hashCode()
             return r
         }
     }
@@ -277,12 +286,13 @@ object AwareChainLinkPlanner {
         val survivingLinks = LinkedHashMap<String, ActiveAwareLink>()
 
         // 1. Evict stuck CONNECTING links and zombie ACTIVE links (only when UDP traffic is expected)
+        val zombieGraceMs = maxOf(input.directTimeoutMs * 2L, MeshConfig.AWARE_ZOMBIE_GRACE_MS)
         for ((peerId, link) in input.activeLinks) {
             val isStuckConnect = link.state == AwareLinkState.CONNECTING &&
                 (input.nowMs - link.establishedAtMs) >= MeshConfig.AWARE_CONNECT_TIMEOUT_MS
             val isZombieActive = input.expectUdpTraffic &&
                 link.state == AwareLinkState.ACTIVE &&
-                (input.nowMs - link.establishedAtMs) >= MeshConfig.AWARE_ZOMBIE_GRACE_MS &&
+                (input.nowMs - link.establishedAtMs) >= zombieGraceMs &&
                 (input.nowMs - maxOf(link.establishedAtMs, link.lastUdpAliveMs)) > input.directTimeoutMs
             if (isStuckConnect || isZombieActive) {
                 evictSet.add(peerId)
@@ -318,9 +328,14 @@ object AwareChainLinkPlanner {
         // 3. Rank missing discovered peers (fresh beacons, not currently connected, not in reject cooldown)
         val candidates = input.discoveredPeers.values
             .filter { peer ->
+                val presenceOk = if (input.useEdgeTriggeredPresence) {
+                    !peer.isLost
+                } else {
+                    !peer.isLost && (input.nowMs - peer.lastBeaconMs) <= MeshConfig.AWARE_BEACON_TTL_MS
+                }
                 peer.memberId != input.localMemberId &&
                     peer.memberId !in input.activeLinks.keys &&
-                    (input.nowMs - peer.lastBeaconMs) <= MeshConfig.AWARE_BEACON_TTL_MS &&
+                    presenceOk &&
                     input.nowMs >= peer.rejectedUntilMs
             }
             .sortedWith { a, b -> compareCandidateOrder(a, b, idealNeighbors, input) }
@@ -354,7 +369,7 @@ object AwareChainLinkPlanner {
             }
 
             if (freeSlotAvailable) {
-                if (WifiAwareCredentials.isInitiator(input.localMemberId, candidate.memberId)) {
+                if (input.isInitiatorFn(input.localMemberId, candidate.memberId)) {
                     toInitiate.add(candidate.memberId)
                 } else {
                     toNudge.add(candidate.memberId)

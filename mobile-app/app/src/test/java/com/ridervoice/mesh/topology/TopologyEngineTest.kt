@@ -61,9 +61,9 @@ class TopologyEngineTest {
     }
 
     @Test
-    fun spreadBelowThresholdOrNoDualP2p_fallsBackToStarHub() {
+    fun compactConvoyAndMissingDualCapability_alwaysFormPureLinearChain() {
         val participants = listOf("r1", "r2", "r3")
-        // Compact pack (~11m apart <= 50m threshold) -> Star mode
+        // Compact pack (~11m apart) -> still pure Chain mode (no Star hub fallback)
         val compactPositions = mapOf(
             "r1" to PositionFix("r1", 100, 18_520_000, 73_850_000, 50),
             "r2" to PositionFix("r2", 100, 18_520_100, 73_850_000, 50),
@@ -72,21 +72,25 @@ class TopologyEngineTest {
         val compactPlan = TopologyEngine.computePlan(
             participants, compactPositions, setOf("r1", "r2", "r3"), currentHostId = "r1"
         )
-        assertFalse(compactPlan.isChainMode)
-        assertEquals("r2", compactPlan.starGoId) // most central rider in Star mode
-        assertEquals(TopologyRole.STAR_GO, compactPlan.roles["r2"])
+        assertTrue(compactPlan.isChainMode)
+        assertEquals(null, compactPlan.starGoId)
+        assertEquals(listOf("r1", "r2", "r3"), compactPlan.orderedChain)
+        assertEquals(TopologyRole.CHAIN_BRIDGE, compactPlan.roles["r2"])
 
-        // Wide convoy (> 50m), but middle node r2 lacks dual-P2P -> collapses to Star
+        // Wide convoy without GPS or empty capability set -> deterministic chain across all nodes
         val widePositions = mapOf(
             "r1" to PositionFix("r1", 100, 18_520_000, 73_850_000, 50),
             "r2" to PositionFix("r2", 100, 18_521_000, 73_850_000, 50),
             "r3" to PositionFix("r3", 100, 18_522_000, 73_850_000, 50)
         )
-        val noBridgePlan = TopologyEngine.computePlan(
+        val chainPlan = TopologyEngine.computePlan(
             participants, widePositions, dualP2pCapableIds = emptySet(), currentHostId = "r1"
         )
-        assertFalse(noBridgePlan.isChainMode)
-        assertEquals(TopologyRole.STAR_GO, noBridgePlan.roles[noBridgePlan.starGoId])
+        assertTrue(chainPlan.isChainMode)
+        assertEquals(null, chainPlan.starGoId)
+        assertEquals(TopologyRole.CHAIN_LEAF, chainPlan.roles["r1"])
+        assertEquals(TopologyRole.CHAIN_BRIDGE, chainPlan.roles["r2"])
+        assertEquals(TopologyRole.CHAIN_LEAF, chainPlan.roles["r3"])
     }
 
     @Test

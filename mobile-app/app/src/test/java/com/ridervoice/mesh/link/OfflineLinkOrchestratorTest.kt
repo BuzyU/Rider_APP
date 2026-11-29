@@ -8,92 +8,75 @@ import org.junit.Test
 class OfflineLinkOrchestratorTest {
 
     @Test
-    fun awareCapablePhone_defaultsToWifiAwareChain() {
+    fun hybridAwareAndBlePhone_selectsHybridAwareBleChain() {
         val mode = OfflineLinkOrchestrator.decide(
             OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
+                linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
                 awareStatus = WifiAwareStatus.DISCOVERING,
+                bleSupported = true,
+                bleAdapterEnabled = true,
                 awareActivePeers = 1,
-                awareDiscoveredPeers = 2,
-                awareEmptyDurationMs = 0L,
-                expectedParticipantCount = 4,
-                isLiveOfflineVoice = false
+                awareDiscoveredPeers = 2
+            )
+        )
+        assertEquals(ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN, mode)
+    }
+
+    @Test
+    fun awareOnlyOrBluetoothOff_selectsWifiAwareChain() {
+        val mode = OfflineLinkOrchestrator.decide(
+            OfflineLinkOrchestrator.Input(
+                linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+                awareStatus = WifiAwareStatus.ACTIVE_CHAIN,
+                bleSupported = true,
+                bleAdapterEnabled = false
             )
         )
         assertEquals(ActiveOfflineTransportMode.WIFI_AWARE_CHAIN, mode)
+
+        val awareOnlyLevel = OfflineLinkOrchestrator.decide(
+            OfflineLinkOrchestrator.Input(
+                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
+                awareStatus = WifiAwareStatus.DISCOVERING,
+                bleSupported = false
+            )
+        )
+        assertEquals(ActiveOfflineTransportMode.WIFI_AWARE_CHAIN, awareOnlyLevel)
     }
 
     @Test
-    fun awareEmptyForFallbackWindowInMultiRiderLobby_autoFallsBackToWifiDirectStar() {
-        val beforeWindow = OfflineLinkOrchestrator.decide(
-            OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
-                awareStatus = WifiAwareStatus.DISCOVERING,
-                awareActivePeers = 0,
-                awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 20_000L,
-                expectedParticipantCount = 3,
-                isLiveOfflineVoice = false
-            )
-        )
-        assertEquals(ActiveOfflineTransportMode.WIFI_AWARE_CHAIN, beforeWindow)
-
-        val mode = OfflineLinkOrchestrator.decide(
-            OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
-                awareStatus = WifiAwareStatus.DISCOVERING,
-                awareActivePeers = 0,
-                awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 30_500L,
-                expectedParticipantCount = 3,
-                isLiveOfflineVoice = false
-            )
-        )
-        assertEquals(ActiveOfflineTransportMode.WIFI_DIRECT_STAR, mode)
-    }
-
-    @Test
-    fun liveOfflineVoiceNeverDropsAwareOnZeroIdleTimeout_andHardFailuresFallbackToP2p() {
-        val duringLiveVoice = OfflineLinkOrchestrator.decide(
-            OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
-                awareStatus = WifiAwareStatus.DISCOVERING,
-                awareActivePeers = 0,
-                awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 30_000L,
-                expectedParticipantCount = 3,
-                isLiveOfflineVoice = true
-            )
-        )
-        assertEquals(ActiveOfflineTransportMode.WIFI_AWARE_CHAIN, duringLiveVoice)
-
+    fun awareUnavailableOrWifiOffWithBleReady_selectsBleL2capChain() {
         val onAwareUnavailable = OfflineLinkOrchestrator.decide(
             OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
+                linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
                 awareStatus = WifiAwareStatus.UNAVAILABLE,
-                awareActivePeers = 0,
-                awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 0L,
-                expectedParticipantCount = 3,
-                isLiveOfflineVoice = false
+                bleSupported = true,
+                bleAdapterEnabled = true
             )
         )
-        assertEquals(ActiveOfflineTransportMode.WIFI_DIRECT_STAR, onAwareUnavailable)
+        assertEquals(ActiveOfflineTransportMode.BLE_L2CAP_CHAIN, onAwareUnavailable)
+
+        val onWifiOff = OfflineLinkOrchestrator.decide(
+            OfflineLinkOrchestrator.Input(
+                linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+                awareStatus = WifiAwareStatus.DISABLED_WIFI_OFF,
+                bleSupported = true,
+                bleAdapterEnabled = true
+            )
+        )
+        assertEquals(ActiveOfflineTransportMode.BLE_L2CAP_CHAIN, onWifiOff)
     }
 
     @Test
-    fun wifiOffAndManualLevelsHandledCleanly() {
+    fun bothRadiosOffAndIneligibleHandledCleanly() {
         assertEquals(
-            ActiveOfflineTransportMode.DISABLED_WIFI_OFF,
+            ActiveOfflineTransportMode.DISABLED_RADIOS_OFF,
             OfflineLinkOrchestrator.decide(
                 OfflineLinkOrchestrator.Input(
-                    linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
+                    linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
                     awareStatus = WifiAwareStatus.DISABLED_WIFI_OFF,
-                    awareActivePeers = 0,
-                    awareDiscoveredPeers = 0,
-                    awareEmptyDurationMs = 0L,
-                    expectedParticipantCount = 3,
-                    isLiveOfflineVoice = false
+                    bleSupported = true,
+                    bleAdapterEnabled = false
                 )
             )
         )
@@ -101,32 +84,53 @@ class OfflineLinkOrchestratorTest {
             ActiveOfflineTransportMode.MANUAL_OR_NONE,
             OfflineLinkOrchestrator.decide(
                 OfflineLinkOrchestrator.Input(
-                    linkLevel = RiderLinkLevel.MANUAL_HOTSPOT,
+                    linkLevel = RiderLinkLevel.INELIGIBLE,
                     awareStatus = WifiAwareStatus.IDLE,
-                    awareActivePeers = 0,
-                    awareDiscoveredPeers = 0,
-                    awareEmptyDurationMs = 0L,
-                    expectedParticipantCount = 3,
-                    isLiveOfflineVoice = false
+                    bleSupported = true,
+                    bleAdapterEnabled = true
                 )
             )
         )
     }
 
     @Test
-    fun awareFallbackLatched_holdsWifiDirectStarWithoutPingPongOnIdleAware() {
-        val mode = OfflineLinkOrchestrator.decide(
-            OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
-                awareStatus = WifiAwareStatus.IDLE,
-                awareActivePeers = 0,
-                awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 0L,
-                expectedParticipantCount = 3,
-                isLiveOfflineVoice = false,
-                awareFallbackLatched = true
+    fun awareFailedOrMissingPermissionWithBleReady_usesBleL2capChainWithoutStarFallback() {
+        assertEquals(
+            ActiveOfflineTransportMode.BLE_L2CAP_CHAIN,
+            OfflineLinkOrchestrator.decide(
+                OfflineLinkOrchestrator.Input(
+                    linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+                    awareStatus = WifiAwareStatus.FAILED,
+                    bleSupported = true,
+                    bleAdapterEnabled = true
+                )
             )
         )
-        assertEquals(ActiveOfflineTransportMode.WIFI_DIRECT_STAR, mode)
+        assertEquals(
+            ActiveOfflineTransportMode.BLE_L2CAP_CHAIN,
+            OfflineLinkOrchestrator.decide(
+                OfflineLinkOrchestrator.Input(
+                    linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+                    awareStatus = WifiAwareStatus.MISSING_PERMISSION,
+                    bleSupported = true,
+                    bleAdapterEnabled = true
+                )
+            )
+        )
+    }
+
+    @Test
+    fun bleOnlyLinkLevelWithAdapterOff_reportsDisabledRadiosOff() {
+        assertEquals(
+            ActiveOfflineTransportMode.DISABLED_RADIOS_OFF,
+            OfflineLinkOrchestrator.decide(
+                OfflineLinkOrchestrator.Input(
+                    linkLevel = RiderLinkLevel.AUTO_BLE_CHAIN,
+                    awareStatus = WifiAwareStatus.UNSUPPORTED,
+                    bleSupported = true,
+                    bleAdapterEnabled = false
+                )
+            )
+        )
     }
 }

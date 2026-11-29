@@ -1,8 +1,6 @@
 package com.ridervoice.mesh.topology
 
 enum class TopologyRole {
-    STAR_GO,
-    STAR_CLIENT,
     CHAIN_BRIDGE,
     CHAIN_LEAF
 }

@@ -49,6 +49,7 @@ class LocalHealthSignalsProvider(
         watcherJob = watcherScope.launch {
             validatedSource?.validatedFlow?.collect {
                 lastInterfaceChangeMs = clock.nowMs()
+                lastProbeTimeMs = 0L
             }
         }
     }
@@ -97,9 +98,30 @@ class LocalHealthSignalsProvider(
         // - In fastProbeMode (ONLINE_SUSPECT / STARTING_OFFLINE), run follow-up probes asynchronously
         //   on watcherScope guarded by probeInFlight so 200ms ticks never stall behind blackholes.
         val probeOk: Boolean = if (validatedInternet && isLkConnected) {
-            wasHealthyWhenLastSampled = true
-            lastProbeResult = true
-            true
+            if (wasHealthyWhenLastSampled) {
+                if (now - lastProbeTimeMs >= MeshConfig.HEALTHY_BACKGROUND_PROBE_INTERVAL_MS &&
+                    probeInFlight.compareAndSet(false, true)
+                ) {
+                    lastProbeTimeMs = now
+                    watcherScope.launch {
+                        try {
+                            lastProbeResult = healthProbe?.invoke() ?: executeActiveProbe()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            lastProbeResult = false
+                        } finally {
+                            probeInFlight.set(false)
+                        }
+                    }
+                }
+                lastProbeResult
+            } else {
+                wasHealthyWhenLastSampled = true
+                lastProbeTimeMs = now
+                lastProbeResult = true
+                true
+            }
         } else {
             if (wasHealthyWhenLastSampled) {
                 wasHealthyWhenLastSampled = false
@@ -181,7 +203,9 @@ class LocalHealthSignalsProvider(
         ): AutomaticSwitchStateMachine = AutomaticSwitchStateMachine(
             config = config,
             clock = clock,
-            onHandoffToOffline = { coordinator.fallbackToMesh() },
+            onHandoffToOffline = {
+                coordinator.fallbackToMesh(requireValidRoute = !config.allowOfflineWithoutRoute)
+            },
             onHandoffToOnline = { coordinator.recoverToLiveKit() },
             onEmitTransitionDiagnostic = onEmitTransitionDiagnostic,
             onProbeMesh = onProbeMesh

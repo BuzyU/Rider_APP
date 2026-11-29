@@ -43,6 +43,7 @@ interface WifiAwareLinkController {
     val discoveredPeerCount: StateFlow<Int>
     val maxNdpSessions: StateFlow<Int>
     val activePeerEndpoints: StateFlow<List<MeshEndpoint>>
+    val activePeerMemberTags: StateFlow<Set<String>> get() = DEFAULT_EMPTY_TAGS
     val incomingFrames: Flow<MeshFrame>
     val lastErrorDetail: StateFlow<String?> get() = DEFAULT_EMPTY_ERROR
     var onEndpointReady: (() -> Unit)?
@@ -60,6 +61,7 @@ interface WifiAwareLinkController {
 
     companion object {
         private val DEFAULT_EMPTY_ERROR: StateFlow<String?> = MutableStateFlow(null)
+        private val DEFAULT_EMPTY_TAGS: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     }
 }
 
@@ -70,6 +72,7 @@ object NoOpWifiAwareLinkController : WifiAwareLinkController {
     override val discoveredPeerCount: StateFlow<Int> = MutableStateFlow(0)
     override val maxNdpSessions: StateFlow<Int> = MutableStateFlow(0)
     override val activePeerEndpoints: StateFlow<List<MeshEndpoint>> = MutableStateFlow(emptyList())
+    override val activePeerMemberTags: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     override val incomingFrames: Flow<MeshFrame> = emptyFlow()
 
     override fun send(endpoint: MeshEndpoint, payload: ByteArray): Boolean = false

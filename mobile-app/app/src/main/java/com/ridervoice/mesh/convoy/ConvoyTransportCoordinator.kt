@@ -105,6 +105,23 @@ class ConvoyTransportCoordinator(
         generationUnknown = unknown
     }
 
+    /**
+     * Resets in-memory convoy offline decision state back to ONLINE after a solo device (with zero
+     * reachable mesh peers) recovers LiveKit on its own, preserving monotonic [generationHighWater].
+     */
+    fun resetToOnlineAfterSoloRecovery(nowMs: Long = clock.nowMs()) {
+        acceptedDecision = null
+        liveProposals.clear()
+        ownActiveProposalIdHex = null
+        ownCurrentAckFor = null
+        proposedInCurrentLossEpisode = false
+        wasTotalLossConfirmed = false
+        abandonedProposalsCount = 0
+        decisionConflictActive = false
+        recordActualAudioTransition(nowMs)
+        emitDiag("SOLO_ONLINE_RECOVERY", "genHighWater=$generationHighWater", nowMs)
+    }
+
     fun currentAcceptedDecision(): TransportDecision? = acceptedDecision
     fun currentGenerationHighWater(): Long = generationHighWater
     fun isGenerationUnknown(): Boolean = generationUnknown

@@ -18,8 +18,9 @@ data class RoomMeshConfig(
     val status: OfflineConfigStatus = OfflineConfigStatus.NOT_STARTED,
     val stepResults: Map<OfflineConfigStep, StepResult> = emptyMap(),
     val optOut: Boolean = false,
-    val linkLevel: RiderLinkLevel = RiderLinkLevel.AUTO_P2P,
-    val wifiAwareSupported: Boolean = false
+    val linkLevel: RiderLinkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+    val wifiAwareSupported: Boolean = false,
+    val bleChainSupported: Boolean = false
 ) {
     companion object {
         /** Default: offline disabled for this room */
@@ -41,7 +42,8 @@ data class RoomMeshConfig(
             configCompleted = false,
             status = OfflineConfigStatus.NOT_STARTED,
             optOut = false,
-            linkLevel = RiderLinkLevel.AUTO_P2P
+            linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+            bleChainSupported = true
         )
     }
 }

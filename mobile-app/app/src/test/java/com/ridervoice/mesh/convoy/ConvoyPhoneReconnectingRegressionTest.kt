@@ -187,7 +187,7 @@ class ConvoyPhoneReconnectingRegressionTest {
         val coordinator = mockk<VoiceSessionCoordinator>(relaxed = true)
         every { coordinator.audioOwnershipArbiter } returns arbiter
         every { coordinator.offlineAvailability } returns MutableStateFlow(OfflineAvailability.AVAILABLE)
-        coEvery { coordinator.fallbackToMesh() } coAnswers {
+        coEvery { coordinator.fallbackToMesh(any()) } coAnswers {
             arbiter.handoffLiveKitToOfflineMesh { }
         }
 
@@ -240,7 +240,7 @@ class ConvoyPhoneReconnectingRegressionTest {
                 runCurrent()
             }
 
-            coVerify(exactly = 1) { coordinator.fallbackToMesh() }
+            coVerify(exactly = 1) { coordinator.fallbackToMesh(any()) }
             assertEquals(LocalTransportState.OFFLINE_ACTIVE, manager.localTransportState.value)
             assertEquals(ConvoyModeState.OFFLINE, manager.convoyModeState.value)
         } finally {
@@ -249,7 +249,7 @@ class ConvoyPhoneReconnectingRegressionTest {
     }
 
     @Test
-    fun convoyFallback_whenNoMeshRouteYet_exposesFallbackUnavailableAndMapsReason() = runTest(timeout = 5.seconds) {
+    fun convoyFallback_whenNoMeshRouteYet_switchesImmediatelyToOfflineActiveToSearchPeers() = runTest(timeout = 5.seconds) {
         val settings = InMemorySettings(initialEnabled = true)
         OfflineMeshGate.install(settings)
 
@@ -286,6 +286,11 @@ class ConvoyPhoneReconnectingRegressionTest {
         val coordinator = mockk<VoiceSessionCoordinator>(relaxed = true)
         every { coordinator.audioOwnershipArbiter } returns arbiter
         every { coordinator.offlineAvailability } returns MutableStateFlow(OfflineAvailability.AVAILABLE)
+        coEvery { coordinator.fallbackToMesh(any()) } coAnswers {
+            arbiter.release(AudioOwner.LIVEKIT)
+            arbiter.tryClaimOfflineMesh()
+            true
+        }
 
         val meshTransport = mockk<OfflineMeshVoiceTransport>(relaxed = true)
         every { meshTransport.state } returns MutableStateFlow(VoiceTransportState.CONNECTED)
@@ -332,11 +337,8 @@ class ConvoyPhoneReconnectingRegressionTest {
                 runCurrent()
             }
 
-            assertEquals(LocalTransportState.FALLBACK_UNAVAILABLE, manager.localTransportState.value)
-            assertEquals(
-                FallbackReason.NO_RIDERS_NEARBY,
-                mapTransitionReasonToFallbackReason(manager.lastTransitionReason.value, OfflineAvailability.AVAILABLE)
-            )
+            assertEquals(LocalTransportState.OFFLINE_ACTIVE, manager.localTransportState.value)
+            coVerify(exactly = 1) { coordinator.fallbackToMesh(requireValidRoute = false) }
         } finally {
             manager.close()
         }
@@ -381,7 +383,7 @@ class ConvoyPhoneReconnectingRegressionTest {
         val coordinator = mockk<VoiceSessionCoordinator>(relaxed = true)
         every { coordinator.audioOwnershipArbiter } returns arbiter
         every { coordinator.offlineAvailability } returns MutableStateFlow(OfflineAvailability.AVAILABLE)
-        coEvery { coordinator.fallbackToMesh() } coAnswers {
+        coEvery { coordinator.fallbackToMesh(any()) } coAnswers {
             arbiter.release(AudioOwner.LIVEKIT)
             arbiter.tryClaimOfflineMesh()
             true
@@ -432,7 +434,7 @@ class ConvoyPhoneReconnectingRegressionTest {
                 runCurrent()
             }
 
-            coVerify(exactly = 1) { coordinator.fallbackToMesh() }
+            coVerify(exactly = 1) { coordinator.fallbackToMesh(any()) }
             assertEquals(LocalTransportState.OFFLINE_ACTIVE, manager.localTransportState.value)
         } finally {
             manager.close()

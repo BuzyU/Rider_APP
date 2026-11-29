@@ -1,5 +1,6 @@
 package com.ridervoice.mesh.switching
 
+import com.ridervoice.mesh.MeshConfig
 import com.ridervoice.mesh.transport.PeerTransportKind
 import com.ridervoice.mesh.transport.UnifiedVoicePeer
 
@@ -126,5 +127,7 @@ data class AntiFlappingConfig(
     val minDwellMs: Long = 20_000L,
     val maxTransitionsPerWindow: Int = 3,
     val windowMs: Long = 120_000L,
-    val offlineRetryBaseMs: Long = 10_000L
+    val offlineRetryBaseMs: Long = 10_000L,
+    val allowOfflineWithoutRoute: Boolean = false,
+    val soloOfflineRecoveryDwellMs: Long = MeshConfig.SOLO_OFFLINE_RECOVERY_DWELL_MS
 )

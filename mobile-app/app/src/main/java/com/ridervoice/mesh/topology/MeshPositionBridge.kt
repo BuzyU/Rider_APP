@@ -67,7 +67,7 @@ class AndroidPositionSource(context: Context) : PositionSource {
 
 /**
  * Coordinates throttled `0x81` / `0x84` GNSS position sharing and fresher peer position snapshots
- * for [TopologyEngine], [com.ridervoice.mesh.link.StarGroupOwnerSelector], [com.ridervoice.state.RoomViewModel],
+ * for [TopologyEngine], [com.ridervoice.state.RoomViewModel],
  * and [com.ridervoice.ui.screens.map.ConvoyMapViewModel].
  */
 class MeshPositionBridge(

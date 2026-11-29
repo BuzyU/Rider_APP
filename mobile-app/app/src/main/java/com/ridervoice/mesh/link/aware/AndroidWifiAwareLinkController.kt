@@ -9,9 +9,11 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.net.wifi.aware.AttachCallback
 import android.net.wifi.aware.DiscoverySession
@@ -28,6 +30,7 @@ import android.net.wifi.aware.WifiAwareSession
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.system.OsConstants
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
@@ -43,6 +46,7 @@ import java.net.DatagramSocket
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -76,19 +80,23 @@ class AndroidWifiAwareLinkController(
     private val context: Context,
     private val gateOpen: () -> Boolean = { OfflineMeshGate.isBuildGateOpen() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val clock: () -> Long = {
+        runCatching { SystemClock.elapsedRealtime() }.getOrNull()?.takeIf { it != 0L }
+            ?: (System.nanoTime() / 1_000_000L)
+    },
     private val sdkInt: Int = Build.VERSION.SDK_INT
 ) : WifiAwareLinkController {
 
     companion object {
         private const val TAG = "WifiAwareLink"
-        private const val BEACON_UPDATE_MIN_INTERVAL_MS = 1_500L
+        private const val BEACON_UPDATE_MIN_INTERVAL_MS = MeshConfig.AWARE_BEACON_UPDATE_MIN_INTERVAL_MS
         private const val PLANNER_TICK_MS = 1_000L
+        private const val CONNECT_REQ_RETRY_MS = 3_500L
         private const val DEFAULT_MAX_NDPS = 2
         private const val SESSION_HEALTH_GRACE_MS = 5_000L
         private const val UNAVAILABLE_GRACE_MS = 5_000L
         private const val HAL_TEARDOWN_SETTLE_MS = 250L
-        private const val RESPONDER_ARM_YIELD_MS = 50L
+        private const val RESPONDER_ARM_YIELD_MS = MeshConfig.AWARE_RESPONDER_ARM_YIELD_MS
         private val TERMINAL_PRESERVED_STATUSES = setOf(
             WifiAwareStatus.UNSUPPORTED,
             WifiAwareStatus.DISABLED_WIFI_OFF,
@@ -112,12 +120,14 @@ class AndroidWifiAwareLinkController(
         val discoveredAtMs: Long,
         @Volatile var lastBeaconMs: Long,
         @Volatile var rejectedUntilMs: Long = 0L,
+        @Volatile var isLost: Boolean = false,
         var peerIpv6: InetAddress? = null,
         var peerUdpPort: Int = 0
     )
 
     private class NdpChannel(
         val peerId: String,
+        val peerTagHex: String,
         val peerHandle: PeerHandle,
         val isInitiator: Boolean,
         val epoch: Int,
@@ -125,11 +135,13 @@ class AndroidWifiAwareLinkController(
         var socket: DatagramSocket? = null,
         var localPort: Int = 0,
         var network: Network? = null,
+        @Volatile var ifaceName: String? = null,
         @Volatile var networkCallback: ConnectivityManager.NetworkCallback? = null,
         val unregistered: AtomicBoolean = AtomicBoolean(false),
         var receiveJob: Job? = null,
         @Volatile var peerIpv6: InetAddress? = null,
         @Volatile var peerUdpPort: Int = 0,
+        @Volatile var lastConnectReqSentMs: Long = establishedAtMs,
         @Volatile private var _lastUdpAliveMs: Long = 0L,
         @Volatile var activeEndpoint: MeshEndpoint? = null,
         @Volatile var state: AwareChainLinkPlanner.AwareLinkState = AwareChainLinkPlanner.AwareLinkState.CONNECTING
@@ -138,6 +150,16 @@ class AndroidWifiAwareLinkController(
             get() = _lastUdpAliveMs
             set(value) { _lastUdpAliveMs = value }
     }
+
+    private data class PendingL2Send(
+        val usePublishSession: Boolean,
+        val peerHandle: PeerHandle,
+        val bytes: ByteArray,
+        val attempt: Int,
+        val peerId: String?,
+        val isConnectReq: Boolean,
+        val channelEpoch: Int
+    )
 
     private val appContext = context.applicationContext ?: context
     private val awareManager = runCatching {
@@ -169,6 +191,9 @@ class AndroidWifiAwareLinkController(
 
     private val _activePeerEndpoints = MutableStateFlow<List<MeshEndpoint>>(emptyList())
     override val activePeerEndpoints: StateFlow<List<MeshEndpoint>> = _activePeerEndpoints.asStateFlow()
+
+    private val _activePeerMemberTags = MutableStateFlow<Set<String>>(emptySet())
+    override val activePeerMemberTags: StateFlow<Set<String>> = _activePeerMemberTags.asStateFlow()
 
     private val _incomingFrames = MutableSharedFlow<MeshFrame>(extraBufferCapacity = 256)
     override val incomingFrames: Flow<MeshFrame> = _incomingFrames.asSharedFlow()
@@ -203,6 +228,8 @@ class AndroidWifiAwareLinkController(
     private val channelsByPeerId = ConcurrentHashMap<String, NdpChannel>()
     private val channelByEndpoint = ConcurrentHashMap<MeshEndpoint, NdpChannel>()
     private val pendingAcceptPeers = ConcurrentHashMap.newKeySet<String>()
+    private val pendingL2Sends = ConcurrentHashMap<Int, PendingL2Send>()
+    @Volatile private var idleSubscribeSinceMs = 0L
 
     private val messageIdSeq = AtomicInteger(1)
     private val ndpEpochSeq = AtomicInteger(1)
@@ -355,6 +382,7 @@ class AndroidWifiAwareLinkController(
         _activePeerCount.value = 0
         _discoveredPeerCount.value = 0
         _activePeerEndpoints.value = emptyList()
+        _activePeerMemberTags.value = emptySet()
     }
 
     override fun stop() {
@@ -378,6 +406,7 @@ class AndroidWifiAwareLinkController(
         _activePeerCount.value = 0
         _discoveredPeerCount.value = 0
         _activePeerEndpoints.value = emptyList()
+        _activePeerMemberTags.value = emptySet()
     }
 
     override fun handlesEndpoint(endpoint: MeshEndpoint): Boolean {
@@ -528,12 +557,41 @@ class AndroidWifiAwareLinkController(
         return Handler(thread.looper).also { callbackHandler = it }
     }
 
+    @SuppressLint("NewApi")
     private fun buildPublishConfig(serviceName: String, beaconBytes: ByteArray): PublishConfig {
-        return PublishConfig.Builder()
+        val builder = PublishConfig.Builder()
             .setServiceName(serviceName)
             .setServiceSpecificInfo(beaconBytes)
             .setPublishType(PublishConfig.PUBLISH_TYPE_UNSOLICITED)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            val instantSupported = runCatching {
+                awareManager?.characteristics?.isInstantCommunicationModeSupported == true
+            }.getOrDefault(false)
+            if (instantSupported) {
+                runCatching {
+                    builder.setInstantCommunicationModeEnabled(true, ScanResult.WIFI_BAND_24_GHZ)
+                }
+            }
+        }
+        return builder.build()
+    }
+
+    @SuppressLint("NewApi")
+    private fun buildSubscribeConfig(serviceName: String): SubscribeConfig {
+        val builder = SubscribeConfig.Builder()
+            .setServiceName(serviceName)
+            .setSubscribeType(SubscribeConfig.SUBSCRIBE_TYPE_PASSIVE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            val instantSupported = runCatching {
+                awareManager?.characteristics?.isInstantCommunicationModeSupported == true
+            }.getOrDefault(false)
+            if (instantSupported) {
+                runCatching {
+                    builder.setInstantCommunicationModeEnabled(true, ScanResult.WIFI_BAND_24_GHZ)
+                }
+            }
+        }
+        return builder.build()
     }
 
     @SuppressLint("MissingPermission")
@@ -624,13 +682,28 @@ class AndroidWifiAwareLinkController(
                 override fun onMessageReceived(peerHandle: PeerHandle, message: ByteArray) {
                     handleL2Message(peerHandle, message, viaPublish = true)
                 }
+
+                override fun onMessageSendSucceeded(messageId: Int) {
+                    pendingL2Sends.remove(messageId)
+                }
+
+                override fun onMessageSendFailed(messageId: Int) {
+                    handleL2SendFailure(messageId)
+                }
             }, handler)
         }
 
-        val subConfig = SubscribeConfig.Builder()
-            .setServiceName(serviceName)
-            .setSubscribeType(SubscribeConfig.SUBSCRIBE_TYPE_PASSIVE)
-            .build()
+        idleSubscribeSinceMs = clock()
+        startSubscribeLocked(sessionObj, serviceName, handler)
+    }
+
+    @SuppressLint("MissingPermission", "NewApi")
+    private fun startSubscribeLocked(
+        sessionObj: WifiAwareSession,
+        serviceName: String,
+        handler: Handler
+    ) {
+        val subConfig = buildSubscribeConfig(serviceName)
         runCatching {
             sessionObj.subscribe(subConfig, object : DiscoverySessionCallback() {
                 override fun onSubscribeStarted(session: SubscribeDiscoverySession) {
@@ -674,7 +747,8 @@ class AndroidWifiAwareLinkController(
                 override fun onServiceLost(peerHandle: PeerHandle, reason: Int) {
                     val now = clock()
                     peersByMemberId.values.firstOrNull { it.subPeerHandle == peerHandle }?.let { rec ->
-                        rec.lastBeaconMs = minOf(rec.lastBeaconMs, now - MeshConfig.AWARE_BEACON_TTL_MS - 1L)
+                        rec.isLost = true
+                        rec.lastBeaconMs = minOf(rec.lastBeaconMs, now)
                     }
                     pruneAndUpdateDiscoveredCount(now)
                 }
@@ -682,27 +756,39 @@ class AndroidWifiAwareLinkController(
                 override fun onMessageReceived(peerHandle: PeerHandle, message: ByteArray) {
                     handleL2Message(peerHandle, message, viaPublish = false)
                 }
+
+                override fun onMessageSendSucceeded(messageId: Int) {
+                    pendingL2Sends.remove(messageId)
+                }
+
+                override fun onMessageSendFailed(messageId: Int) {
+                    handleL2SendFailure(messageId)
+                }
             }, handler)
         }
     }
 
     private fun pruneAndUpdateDiscoveredCount(nowMs: Long) {
         val hardExpireMs = MeshConfig.AWARE_BEACON_TTL_MS * 2L
-        peersByMemberId.entries.removeIf { nowMs - it.value.lastBeaconMs > hardExpireMs }
-        _discoveredPeerCount.value = peersByMemberId.values.count {
-            (nowMs - it.lastBeaconMs) <= MeshConfig.AWARE_BEACON_TTL_MS
-        }
+        peersByMemberId.entries.removeIf { it.value.isLost && (nowMs - it.value.lastBeaconMs) > hardExpireMs }
+        _discoveredPeerCount.value = peersByMemberId.values.count { !it.isLost }
     }
 
     private fun handleDiscoveredBeacon(peerHandle: PeerHandle, rawBeacon: ByteArray) {
         val beacon = AwareDiscoveryBeacon.decode(rawBeacon) ?: return
         val session = activeSession ?: return
         val ctx = latestContext ?: return
-        val memberId = resolveMemberId(session.sessionId, ctx.meshParticipants, beacon.memberTag) ?: return
+        val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
+        if (beacon.memberTag.contentEquals(myTag)) return
+        val memberId = resolveMemberId(session.sessionId, ctx.meshParticipants, beacon.memberTag)
         if (memberId == ctx.localMemberId) return
 
         val now = clock()
+        idleSubscribeSinceMs = 0L
         val hex = beacon.memberTag.toHex()
+        if (!memberId.startsWith("tag:")) {
+            peersByMemberId.remove("tag:$hex")
+        }
         memberIdByTagHex[hex] = memberId
         val existing = peersByMemberId[memberId]
         if (existing == null) {
@@ -718,7 +804,8 @@ class AndroidWifiAwareLinkController(
                 lonE6 = beacon.lonE6,
                 hasValidGps = beacon.hasValidGps,
                 discoveredAtMs = now,
-                lastBeaconMs = now
+                lastBeaconMs = now,
+                isLost = false
             )
         } else {
             peersByMemberId[memberId] = existing.copy(
@@ -730,7 +817,8 @@ class AndroidWifiAwareLinkController(
                 latE6 = beacon.latE6,
                 lonE6 = beacon.lonE6,
                 hasValidGps = beacon.hasValidGps,
-                lastBeaconMs = now
+                lastBeaconMs = now,
+                isLost = false
             )
         }
         pruneAndUpdateDiscoveredCount(now)
@@ -740,10 +828,12 @@ class AndroidWifiAwareLinkController(
         val decoded = AwareSignalingMessage.decode(message) ?: return
         val session = activeSession ?: return
         val ctx = latestContext ?: return
-        val senderId = memberIdByTagHex[decoded.senderMemberTag.toHex()]
-            ?: resolveMemberId(session.sessionId, ctx.meshParticipants, decoded.senderMemberTag)
-            ?: return
+        val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
+        if (decoded.senderMemberTag.contentEquals(myTag)) return
+        val hex = decoded.senderMemberTag.toHex()
+        val senderId = resolveMemberId(session.sessionId, ctx.meshParticipants, decoded.senderMemberTag)
         if (senderId == ctx.localMemberId) return
+        memberIdByTagHex[hex] = senderId
 
         when (decoded) {
             is AwareSignalingMessage.ConnectReq -> {
@@ -754,7 +844,7 @@ class AndroidWifiAwareLinkController(
                 )
                 when (decision) {
                     is AwareChainLinkPlanner.IncomingDecision.Accept -> {
-                        acceptIncomingNdp(session, ctx, senderId, peerHandle, decoded.udpPort, decoded.epoch)
+                        acceptIncomingNdp(session, ctx, senderId, decoded.senderMemberTag, peerHandle, decoded.udpPort, decoded.epoch)
                     }
                     is AwareChainLinkPlanner.IncomingDecision.AcceptAfterEvict -> {
                         if (!pendingAcceptPeers.add(senderId)) return
@@ -765,7 +855,7 @@ class AndroidWifiAwareLinkController(
                                 val curSess = activeSession
                                 val curCtx = latestContext
                                 if (curSess != null && curSess.sessionId == session.sessionId && curCtx != null) {
-                                    acceptIncomingNdp(curSess, curCtx, senderId, peerHandle, decoded.udpPort, decoded.epoch)
+                                    acceptIncomingNdp(curSess, curCtx, senderId, decoded.senderMemberTag, peerHandle, decoded.udpPort, decoded.epoch)
                                 }
                             } finally {
                                 pendingAcceptPeers.remove(senderId)
@@ -773,26 +863,28 @@ class AndroidWifiAwareLinkController(
                         }
                     }
                     is AwareChainLinkPlanner.IncomingDecision.RejectFull -> {
-                        sendL2ToPeer(publishSession, peerHandle, buildRejectBytes(session.sessionId, ctx.localMemberId, AwareSignalingMessage.REASON_FULL))
+                        sendL2ToPeer(publishSession, true, peerHandle, buildRejectBytes(session.sessionId, ctx.localMemberId, AwareSignalingMessage.REASON_FULL))
                     }
                     is AwareChainLinkPlanner.IncomingDecision.RejectNotNeeded -> {
-                        sendL2ToPeer(publishSession, peerHandle, buildRejectBytes(session.sessionId, ctx.localMemberId, AwareSignalingMessage.REASON_NOT_NEEDED))
+                        sendL2ToPeer(publishSession, true, peerHandle, buildRejectBytes(session.sessionId, ctx.localMemberId, AwareSignalingMessage.REASON_NOT_NEEDED))
                     }
                 }
             }
             is AwareSignalingMessage.ConnectAck -> {
                 if (viaPublish) return
-                val ch = synchronized(channelLock) { channelsByPeerId[senderId] } ?: return
+                val ch = synchronized(channelLock) {
+                    channelsByPeerId[senderId] ?: channelsByPeerId.values.firstOrNull { it.peerTagHex == hex }
+                } ?: return
                 if (ch.epoch != decoded.epoch || !ch.isInitiator) return
                 ch.peerUdpPort = decoded.udpPort
-                startInitiatorNdp(session, ctx, senderId, peerHandle, ch)
+                startInitiatorNdp(session, ctx, ch.peerId, decoded.senderMemberTag, peerHandle, ch)
             }
             is AwareSignalingMessage.ConnectReject -> {
                 peersByMemberId[senderId]?.let { it.rejectedUntilMs = clock() + MeshConfig.AWARE_REJECT_COOLDOWN_MS }
                 evictChannel(senderId, sendTeardown = false, reasonCode = decoded.reasonCode)
             }
             is AwareSignalingMessage.LinkNudge -> {
-                if (viaPublish && WifiAwareCredentials.isInitiator(ctx.localMemberId, senderId)) {
+                if (viaPublish && WifiAwareCredentials.isInitiatorByTags(myTag, decoded.senderMemberTag)) {
                     initiateNdpIfEligible(session, ctx, senderId)
                 }
             }
@@ -840,8 +932,58 @@ class AndroidWifiAwareLinkController(
                     continue
                 }
 
+                val hasAnyLivePeer = peersByMemberId.values.any { !it.isLost }
+                val hasChannels = synchronized(channelLock) { channelsByPeerId.isNotEmpty() }
+                if (!hasAnyLivePeer && !hasChannels && subscribeSession != null) {
+                    if (idleSubscribeSinceMs == 0L) {
+                        idleSubscribeSinceMs = now
+                    } else if ((now - idleSubscribeSinceMs) >= MeshConfig.AWARE_RESUBSCRIBE_IDLE_MS) {
+                        idleSubscribeSinceMs = now
+                        val sessObj = awareSession
+                        if (sessObj != null) {
+                            synchronized(stateLock) {
+                                runCatching { subscribeSession?.close() }
+                                subscribeSession = null
+                                startSubscribeLocked(sessObj, svcName, getOrCreateHandlerLocked())
+                            }
+                        }
+                    }
+                } else {
+                    idleSubscribeSinceMs = 0L
+                }
+
+                // Retry unacknowledged ConnectReq on initiator CONNECTING channels every 3.5s
+                val connectReqRetries = synchronized(channelLock) {
+                    channelsByPeerId.values.filter {
+                        it.isInitiator &&
+                            it.state == AwareChainLinkPlanner.AwareLinkState.CONNECTING &&
+                            it.networkCallback == null &&
+                            !it.unregistered.get() &&
+                            (now - it.lastConnectReqSentMs) >= CONNECT_REQ_RETRY_MS &&
+                            (now - it.establishedAtMs) < MeshConfig.AWARE_CONNECT_TIMEOUT_MS
+                    }.toList()
+                }
+                for (ch in connectReqRetries) {
+                    val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
+                    val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
+                    val reqBytes = AwareSignalingMessage.ConnectReq(myTag, myIdx, ch.localPort, ch.epoch).encode()
+                    ch.lastConnectReqSentMs = now
+                    sendL2ToPeer(
+                        session = subscribeSession,
+                        usePublishSession = false,
+                        peerHandle = ch.peerHandle,
+                        bytes = reqBytes,
+                        peerId = ch.peerId,
+                        isConnectReq = true,
+                        channelEpoch = ch.epoch
+                    )
+                }
+
+                val hasConnecting = synchronized(channelLock) {
+                    channelsByPeerId.values.any { it.state == AwareChainLinkPlanner.AwareLinkState.CONNECTING }
+                }
                 val pub = publishSession
-                if (pub != null && (now - lastBeaconSentMs) >= BEACON_UPDATE_MIN_INTERVAL_MS) {
+                if (pub != null && !hasConnecting && (now - lastBeaconSentMs) >= BEACON_UPDATE_MIN_INTERVAL_MS) {
                     val newBeacon = buildLocalBeaconBytes()
                     if (lastBeaconBytes == null || !newBeacon.contentEquals(lastBeaconBytes)) {
                         val updated = runCatching {
@@ -864,8 +1006,8 @@ class AndroidWifiAwareLinkController(
                 for (nudgeId in decision.peersToNudge) {
                     val peer = peersByMemberId[nudgeId] ?: continue
                     val idx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
-                    val myTag = ConvoyHash.computeProposerTag(ConvoyHash.stableSessionUuid(session.sessionId), ctx.localMemberId)
-                    sendL2ToPeer(subscribeSession, peer.subPeerHandle, AwareSignalingMessage.LinkNudge(myTag, idx).encode())
+                    val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
+                    sendL2ToPeer(subscribeSession, false, peer.subPeerHandle, AwareSignalingMessage.LinkNudge(myTag, idx).encode())
                 }
 
                 pruneAndUpdateDiscoveredCount(now)
@@ -897,8 +1039,10 @@ class AndroidWifiAwareLinkController(
         }
 
         val epoch = ndpEpochSeq.incrementAndGet()
+        val peerTagHex = peer.memberTag.toHex()
         val channel = NdpChannel(
             peerId = peerId,
+            peerTagHex = peerTagHex,
             peerHandle = peer.subPeerHandle,
             isInitiator = true,
             epoch = epoch,
@@ -910,7 +1054,8 @@ class AndroidWifiAwareLinkController(
         val maxNdps = _maxNdpSessions.value.let { if (it > 0) it else DEFAULT_MAX_NDPS }.coerceIn(1, 3)
         val inserted = synchronized(channelLock) {
             val reserved = pendingAcceptPeers.count { it != peerId && !channelsByPeerId.containsKey(it) }
-            if (channelsByPeerId.containsKey(peerId) || (channelsByPeerId.size + reserved) >= maxNdps) {
+            val dupTag = channelsByPeerId.values.any { it.peerTagHex == peerTagHex }
+            if (channelsByPeerId.containsKey(peerId) || dupTag || (channelsByPeerId.size + reserved) >= maxNdps) {
                 false
             } else {
                 channelsByPeerId[peerId] = channel
@@ -923,9 +1068,9 @@ class AndroidWifiAwareLinkController(
         }
 
         val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
-        val myTag = ConvoyHash.computeProposerTag(ConvoyHash.stableSessionUuid(session.sessionId), ctx.localMemberId)
+        val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
         val reqBytes = AwareSignalingMessage.ConnectReq(myTag, myIdx, socket.localPort, epoch).encode()
-        if (!sendL2ToPeer(sub, peer.subPeerHandle, reqBytes)) {
+        if (!sendL2ToPeer(sub, false, peer.subPeerHandle, reqBytes, peerId = peerId, isConnectReq = true, channelEpoch = epoch)) {
             evictChannel(peerId, sendTeardown = false, reasonCode = AwareSignalingMessage.REASON_ZOMBIE)
         }
     }
@@ -935,13 +1080,16 @@ class AndroidWifiAwareLinkController(
         session: OfflineSession,
         ctx: AwareRuntimeContext,
         peerId: String,
+        peerTag: ByteArray,
         peerHandle: PeerHandle,
         channel: NdpChannel
     ) {
         if (sdkInt < Build.VERSION_CODES.Q) return
+        if (channel.networkCallback != null) return
         val sub = subscribeSession ?: return
         val cm = connectivityManager ?: return
-        val psk = WifiAwareCredentials.derivePairPassphrase(session, ctx.localMemberId, peerId) ?: return
+        val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
+        val psk = WifiAwareCredentials.derivePairPassphraseByTags(session, myTag, peerTag) ?: return
 
         val spec = WifiAwareNetworkSpecifier.Builder(sub, peerHandle)
             .setPskPassphrase(psk)
@@ -967,6 +1115,7 @@ class AndroidWifiAwareLinkController(
         session: OfflineSession,
         ctx: AwareRuntimeContext,
         peerId: String,
+        peerTag: ByteArray,
         peerHandle: PeerHandle,
         remoteUdpPort: Int,
         epoch: Int
@@ -974,7 +1123,8 @@ class AndroidWifiAwareLinkController(
         if (sdkInt < Build.VERSION_CODES.Q) return
         val pub = publishSession ?: return
         val cm = connectivityManager ?: return
-        val psk = WifiAwareCredentials.derivePairPassphrase(session, ctx.localMemberId, peerId) ?: return
+        val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
+        val psk = WifiAwareCredentials.derivePairPassphraseByTags(session, myTag, peerTag) ?: return
 
         val existing = synchronized(channelLock) { channelsByPeerId[peerId] }
         if (existing != null) {
@@ -994,8 +1144,10 @@ class AndroidWifiAwareLinkController(
             return
         }
 
+        val peerTagHex = peerTag.toHex()
         val channel = NdpChannel(
             peerId = peerId,
+            peerTagHex = peerTagHex,
             peerHandle = peerHandle,
             isInitiator = false,
             epoch = epoch,
@@ -1017,7 +1169,7 @@ class AndroidWifiAwareLinkController(
         }
         if (!accepted) {
             runCatching { socket.close() }
-            sendL2ToPeer(pub, peerHandle, buildRejectBytes(session.sessionId, ctx.localMemberId, AwareSignalingMessage.REASON_FULL))
+            sendL2ToPeer(pub, true, peerHandle, buildRejectBytes(session.sessionId, ctx.localMemberId, AwareSignalingMessage.REASON_FULL))
             return
         }
 
@@ -1036,16 +1188,15 @@ class AndroidWifiAwareLinkController(
         try {
             cm.requestNetwork(req, cb, handler, MeshConfig.AWARE_CONNECT_TIMEOUT_MS.toInt())
             val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
-            val myTag = ConvoyHash.computeProposerTag(ConvoyHash.stableSessionUuid(session.sessionId), ctx.localMemberId)
             val ackBytes = AwareSignalingMessage.ConnectAck(myTag, myIdx, socket.localPort, epoch).encode()
-            // Brief yield so ConnectivityService finishes arming Responder's pending NDP before Initiator transmits NDP_INITIATE
+            // Wait RESPONDER_ARM_YIELD_MS so ConnectivityService finishes arming Responder's pending NDP before Initiator calls requestNetwork
             scope.launch {
                 delay(RESPONDER_ARM_YIELD_MS)
                 val stillValid = synchronized(channelLock) {
                     !channel.unregistered.get() && channelsByPeerId[peerId] === channel
                 }
                 if (stillValid) {
-                    sendL2ToPeer(publishSession, peerHandle, ackBytes)
+                    sendL2ToPeer(publishSession, true, peerHandle, ackBytes, peerId = peerId)
                 }
             }
         } catch (e: Exception) {
@@ -1074,6 +1225,11 @@ class AndroidWifiAwareLinkController(
                     evictChannel(peerId, AwareSignalingMessage.REASON_ZOMBIE, sendTeardown = true)
                     return
                 }
+                runCatching { connectivityManager?.getLinkProperties(network)?.interfaceName }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { channel.ifaceName = it }
+
                 val hasReadyEndpoint = synchronized(channelLock) {
                     if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
                     channel.state = AwareChainLinkPlanner.AwareLinkState.ACTIVE
@@ -1085,39 +1241,46 @@ class AndroidWifiAwareLinkController(
                 if (hasReadyEndpoint) {
                     onEndpointReady?.invoke()
                 }
+                runCatching { connectivityManager?.getNetworkCapabilities(network) }
+                    .getOrNull()
+                    ?.let { caps -> updatePeerEndpointFromCapabilities(peerId, channel, caps) }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                val iface = linkProperties.interfaceName?.takeIf { it.isNotBlank() } ?: return
+                var endpointChanged = false
+                var readyPort = 0
+                synchronized(channelLock) {
+                    if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
+                    if (channel.ifaceName != iface) {
+                        channel.ifaceName = iface
+                        val curAddr = channel.peerIpv6
+                        if (curAddr is Inet6Address && curAddr.isLinkLocalAddress && curAddr.scopeId == 0) {
+                            val scoped = scopeIpv6Address(curAddr, iface)
+                            if (scoped !== curAddr) {
+                                channel.peerIpv6 = scoped
+                                val port = if (channel.peerUdpPort > 0) channel.peerUdpPort else channel.localPort
+                                val host = scoped.hostAddress
+                                if (host != null && port > 0) {
+                                    val ep = MeshEndpoint(host, port)
+                                    channel.activeEndpoint?.let { channelByEndpoint.remove(it) }
+                                    channel.activeEndpoint = ep
+                                    channelByEndpoint[ep] = channel
+                                    endpointChanged = true
+                                    readyPort = port
+                                }
+                            }
+                        }
+                    }
+                }
+                if (endpointChanged) {
+                    publishEndpointMetrics()
+                    if (readyPort > 0) onEndpointReady?.invoke()
+                }
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (sdkInt < Build.VERSION_CODES.Q) return
-                val info = caps.transportInfo as? WifiAwareNetworkInfo ?: return
-                val addr: Inet6Address? = runCatching { info.peerIpv6Addr }.getOrNull()
-                if (addr != null) {
-                    var isNewEp = false
-                    var effectivePort = 0
-                    synchronized(channelLock) {
-                        if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
-                        channel.peerIpv6 = addr
-                        val portFromInfo = runCatching { info.port }.getOrDefault(0)
-                        if (portFromInfo > 0 && (channel.isInitiator || channel.peerUdpPort <= 0)) {
-                            channel.peerUdpPort = portFromInfo
-                        }
-                        effectivePort = if (channel.peerUdpPort > 0) channel.peerUdpPort else channel.localPort
-                        val host = addr.hostAddress ?: return
-                        val ep = MeshEndpoint(host, effectivePort)
-                        isNewEp = channel.activeEndpoint == null
-                        channel.activeEndpoint?.let { old -> channelByEndpoint.remove(old) }
-                        channel.activeEndpoint = ep
-                        channelByEndpoint[ep] = channel
-                        peersByMemberId[peerId]?.let { rec ->
-                            rec.peerIpv6 = addr
-                            rec.peerUdpPort = effectivePort
-                        }
-                    }
-                    publishEndpointMetrics()
-                    if (isNewEp && effectivePort > 0) {
-                        onEndpointReady?.invoke()
-                    }
-                }
+                updatePeerEndpointFromCapabilities(peerId, channel, caps)
             }
 
             override fun onLost(network: Network) {
@@ -1138,6 +1301,54 @@ class AndroidWifiAwareLinkController(
                 }
             }
         }
+    }
+
+    @SuppressLint("NewApi")
+    private fun updatePeerEndpointFromCapabilities(
+        peerId: String,
+        channel: NdpChannel,
+        caps: NetworkCapabilities
+    ) {
+        if (sdkInt < Build.VERSION_CODES.Q) return
+        val info = caps.transportInfo as? WifiAwareNetworkInfo ?: return
+        val rawAddr: Inet6Address = runCatching { info.peerIpv6Addr }.getOrNull() ?: return
+        var isNewEp = false
+        var effectivePort = 0
+        synchronized(channelLock) {
+            if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
+            val iface = channel.ifaceName
+                ?: runCatching { channel.network?.let { connectivityManager?.getLinkProperties(it)?.interfaceName } }.getOrNull()
+                    ?.also { channel.ifaceName = it }
+            val scopedAddr = scopeIpv6Address(rawAddr, iface)
+            channel.peerIpv6 = scopedAddr
+            val portFromInfo = runCatching { info.port }.getOrDefault(0)
+            if (portFromInfo > 0 && (channel.isInitiator || channel.peerUdpPort <= 0)) {
+                channel.peerUdpPort = portFromInfo
+            }
+            effectivePort = if (channel.peerUdpPort > 0) channel.peerUdpPort else channel.localPort
+            val host = scopedAddr.hostAddress ?: return
+            val ep = MeshEndpoint(host, effectivePort)
+            isNewEp = channel.activeEndpoint == null || channel.activeEndpoint != ep
+            channel.activeEndpoint?.let { old -> channelByEndpoint.remove(old) }
+            channel.activeEndpoint = ep
+            channelByEndpoint[ep] = channel
+            peersByMemberId[peerId]?.let { rec ->
+                rec.peerIpv6 = scopedAddr
+                rec.peerUdpPort = effectivePort
+            }
+        }
+        publishEndpointMetrics()
+        if (isNewEp && effectivePort > 0) {
+            onEndpointReady?.invoke()
+        }
+    }
+
+    private fun scopeIpv6Address(addr: Inet6Address, ifaceName: String?): Inet6Address {
+        if (!addr.isLinkLocalAddress || addr.scopeId != 0 || ifaceName.isNullOrBlank()) return addr
+        return runCatching {
+            val nif = NetworkInterface.getByName(ifaceName) ?: return addr
+            Inet6Address.getByAddress(null, addr.address, nif)
+        }.getOrDefault(addr)
     }
 
     private fun startReceiveLoop(channel: NdpChannel) {
@@ -1194,9 +1405,9 @@ class AndroidWifiAwareLinkController(
             val session = activeSession
             val ctx = latestContext
             if (session != null && ctx != null) {
-                val myTag = ConvoyHash.computeProposerTag(ConvoyHash.stableSessionUuid(session.sessionId), ctx.localMemberId)
+                val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
                 val discSession: DiscoverySession? = if (ch.isInitiator) subscribeSession else publishSession
-                sendL2ToPeer(discSession, ch.peerHandle, AwareSignalingMessage.LinkTeardown(myTag, reasonCode).encode())
+                sendL2ToPeer(discSession, !ch.isInitiator, ch.peerHandle, AwareSignalingMessage.LinkTeardown(myTag, reasonCode).encode())
             }
         }
         ch.receiveJob?.cancel()
@@ -1212,14 +1423,16 @@ class AndroidWifiAwareLinkController(
 
     private fun publishEndpointMetrics() {
         val eps: List<MeshEndpoint>
+        val tags: Set<String>
         val activeCount: Int
         synchronized(channelLock) {
-            eps = channelsByPeerId.values
-                .filter { it.state == AwareChainLinkPlanner.AwareLinkState.ACTIVE }
-                .mapNotNull { it.activeEndpoint }
-            activeCount = channelsByPeerId.values.count { it.state == AwareChainLinkPlanner.AwareLinkState.ACTIVE }
+            val active = channelsByPeerId.values.filter { it.state == AwareChainLinkPlanner.AwareLinkState.ACTIVE }
+            eps = active.mapNotNull { it.activeEndpoint }
+            tags = active.map { it.peerTagHex }.toSet()
+            activeCount = active.size
         }
         _activePeerEndpoints.value = eps
+        _activePeerMemberTags.value = tags
         _activePeerCount.value = activeCount
         val curStatus = _status.value
         if (activeCount > 0) {
@@ -1239,8 +1452,10 @@ class AndroidWifiAwareLinkController(
             channelByEndpoint.clear()
         }
         pendingAcceptPeers.clear()
+        pendingL2Sends.clear()
         peersByMemberId.clear()
         memberIdByTagHex.clear()
+        idleSubscribeSinceMs = 0L
         runCatching { publishSession?.close() }
         publishSession = null
         runCatching { subscribeSession?.close() }
@@ -1315,7 +1530,8 @@ class AndroidWifiAwareLinkController(
                 distanceM = distM,
                 discoveredAtMs = rec.discoveredAtMs,
                 lastBeaconMs = rec.lastBeaconMs,
-                rejectedUntilMs = rec.rejectedUntilMs
+                rejectedUntilMs = rec.rejectedUntilMs,
+                isLost = rec.isLost
             )
         }
 
@@ -1332,7 +1548,14 @@ class AndroidWifiAwareLinkController(
             nowMs = nowMs,
             directTimeoutMs = ctx.directTimeoutMs,
             isLiveOfflineVoice = ctx.isLiveOfflineVoice,
-            expectUdpTraffic = ctx.expectUdpTraffic
+            expectUdpTraffic = ctx.expectUdpTraffic,
+            useEdgeTriggeredPresence = true,
+            isInitiatorFn = { local, peer ->
+                WifiAwareCredentials.isInitiatorByTags(
+                    memberTagBytes(sessionId, local),
+                    memberTagBytes(sessionId, peer)
+                )
+            }
         )
     }
 
@@ -1344,7 +1567,7 @@ class AndroidWifiAwareLinkController(
         }
         val uuid = ConvoyHash.stableSessionUuid(sess.sessionId)
         val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
-        val myTag = ConvoyHash.computeProposerTag(uuid, ctx.localMemberId)
+        val myTag = memberTagBytes(sess.sessionId, ctx.localMemberId)
 
         var connectedMask = 0
         val activeCountSnapshot: Int
@@ -1377,6 +1600,9 @@ class AndroidWifiAwareLinkController(
         }
         if (myIdx in 0..15) reachableMask = reachableMask or (1 shl myIdx)
 
+        val qLat = if (ctx.hasValidGps) WifiAwareCredentials.quantizeCoordE6(ctx.localLatE6, MeshConfig.AWARE_GPS_QUANT_E6) else 0
+        val qLon = if (ctx.hasValidGps) WifiAwareCredentials.quantizeCoordE6(ctx.localLonE6, MeshConfig.AWARE_GPS_QUANT_E6) else 0
+
         return AwareDiscoveryBeacon(
             rosterIdx = myIdx,
             flags = flags,
@@ -1384,8 +1610,8 @@ class AndroidWifiAwareLinkController(
             maxNdpSessions = _maxNdpSessions.value.coerceIn(1, 15),
             memberTag = myTag,
             componentRootTag = compRoot,
-            latE6 = if (ctx.hasValidGps) ctx.localLatE6 else 0,
-            lonE6 = if (ctx.hasValidGps) ctx.localLonE6 else 0,
+            latE6 = qLat,
+            lonE6 = qLon,
             connectedMask = connectedMask,
             reachableMask = reachableMask
         ).encode()
@@ -1398,7 +1624,8 @@ class AndroidWifiAwareLinkController(
     ): ByteArray {
         var best = ConvoyHash.computeProposerTag(sessionUuid, localMemberId)
         for (id in reachableIds) {
-            val tag = ConvoyHash.computeProposerTag(sessionUuid, id)
+            val tag = if (id.startsWith("tag:")) hexToBytes8(id.removePrefix("tag:")) ?: continue
+            else ConvoyHash.computeProposerTag(sessionUuid, id)
             if (ConvoyHash.compareUnsignedBytes(tag, best) < 0) {
                 best = tag
             }
@@ -1410,27 +1637,100 @@ class AndroidWifiAwareLinkController(
         sessionId: String,
         participants: List<String>,
         tag8: ByteArray
-    ): String? {
+    ): String {
+        val hex = tag8.toHex()
+        val existingChannelPeer = synchronized(channelLock) {
+            channelsByPeerId.values.firstOrNull { it.peerTagHex == hex }?.peerId
+        }
+        if (existingChannelPeer != null) return existingChannelPeer
         val uuid = ConvoyHash.stableSessionUuid(sessionId)
         for (uid in participants) {
             if (ConvoyHash.computeProposerTag(uuid, uid).contentEquals(tag8)) return uid
         }
-        return null
+        return "tag:$hex"
+    }
+
+    private fun memberTagBytes(sessionId: String, memberIdOrTag: String): ByteArray {
+        if (memberIdOrTag.startsWith("tag:")) {
+            hexToBytes8(memberIdOrTag.removePrefix("tag:"))?.let { return it }
+        }
+        return ConvoyHash.computeProposerTag(ConvoyHash.stableSessionUuid(sessionId), memberIdOrTag)
+    }
+
+    private fun hexToBytes8(hex: String): ByteArray? {
+        if (hex.length != 16) return null
+        val out = ByteArray(8)
+        for (i in 0 until 8) {
+            val hi = Character.digit(hex[i * 2], 16)
+            val lo = Character.digit(hex[i * 2 + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
     }
 
     private fun buildRejectBytes(sessionId: String, localMemberId: String, reason: Int): ByteArray {
-        val tag = ConvoyHash.computeProposerTag(ConvoyHash.stableSessionUuid(sessionId), localMemberId)
+        val tag = memberTagBytes(sessionId, localMemberId)
         return AwareSignalingMessage.ConnectReject(tag, reason).encode()
     }
 
-    private fun sendL2ToPeer(session: DiscoverySession?, peerHandle: PeerHandle, bytes: ByteArray): Boolean {
+    private fun sendL2ToPeer(
+        session: DiscoverySession?,
+        usePublishSession: Boolean,
+        peerHandle: PeerHandle,
+        bytes: ByteArray,
+        attempt: Int = 1,
+        peerId: String? = null,
+        isConnectReq: Boolean = false,
+        channelEpoch: Int = 0
+    ): Boolean {
         session ?: return false
+        val msgId = messageIdSeq.incrementAndGet()
+        pendingL2Sends[msgId] = PendingL2Send(
+            usePublishSession = usePublishSession,
+            peerHandle = peerHandle,
+            bytes = bytes,
+            attempt = attempt,
+            peerId = peerId,
+            isConnectReq = isConnectReq,
+            channelEpoch = channelEpoch
+        )
         return try {
-            session.sendMessage(peerHandle, messageIdSeq.incrementAndGet(), bytes)
+            session.sendMessage(peerHandle, msgId, bytes)
             true
         } catch (e: Exception) {
+            pendingL2Sends.remove(msgId)
             MeshLog.w(TAG, "L2 sendMessage failed: ${e.javaClass.simpleName}")
             false
+        }
+    }
+
+    private fun handleL2SendFailure(messageId: Int) {
+        val pending = pendingL2Sends.remove(messageId) ?: return
+        if (pending.attempt < MeshConfig.AWARE_L2_MAX_ATTEMPTS) {
+            val backoffMs = MeshConfig.AWARE_L2_RETRY_BASE_MS shl (pending.attempt - 1)
+            scope.launch {
+                delay(backoffMs)
+                val targetSession: DiscoverySession? = if (pending.usePublishSession) publishSession else subscribeSession
+                sendL2ToPeer(
+                    session = targetSession,
+                    usePublishSession = pending.usePublishSession,
+                    peerHandle = pending.peerHandle,
+                    bytes = pending.bytes,
+                    attempt = pending.attempt + 1,
+                    peerId = pending.peerId,
+                    isConnectReq = pending.isConnectReq,
+                    channelEpoch = pending.channelEpoch
+                )
+            }
+        } else if (pending.isConnectReq && pending.peerId != null) {
+            val shouldEvict = synchronized(channelLock) {
+                val ch = channelsByPeerId[pending.peerId]
+                ch != null && ch.epoch == pending.channelEpoch && ch.state == AwareChainLinkPlanner.AwareLinkState.CONNECTING
+            }
+            if (shouldEvict) {
+                evictChannel(pending.peerId, sendTeardown = false, reasonCode = AwareSignalingMessage.REASON_ZOMBIE)
+            }
         }
     }
 

@@ -2,12 +2,11 @@ package com.ridervoice.mesh.topology
 
 import com.ridervoice.mesh.MeshConfig
 import com.ridervoice.mesh.convoy.ConvoyHash
-import com.ridervoice.mesh.link.StarGroupOwnerSelector
 import kotlin.math.cos
 import kotlin.math.hypot
 
 /**
- * Computes an orientation-independent Star or linear Bus/Chain ("daisy-hop") topology plan
+ * Computes an orientation-independent linear Bus/Chain ("daisy-hop") topology plan
  * over `n <= MAX_DEVICES` riders using local tangent-plane projection and an exact
  * minimum-length Hamiltonian path search (`n! <= 720`).
  */
@@ -16,65 +15,62 @@ object TopologyEngine {
     fun computePlan(
         meshParticipants: List<String>,
         positions: Map<String, PositionFix>,
-        dualP2pCapableIds: Set<String>,
-        currentHostId: String?,
+        dualP2pCapableIds: Set<String> = emptySet(),
+        currentHostId: String? = null,
         electionEpoch: Int = 0,
-        starRangeThresholdM: Double = MeshConfig.STAR_RANGE_THRESHOLD_M,
-        preferChainMode: Boolean = false
+        starRangeThresholdM: Double = 50.0,
+        preferChainMode: Boolean = true
     ): TopologyPlan {
-        val validPositioned = meshParticipants.filter { positions[it]?.isAccurate() == true }
-        val positionedCoords = validPositioned.associateWith {
-            val fix = positions[it]!!
-            fix.latDeg to fix.lonDeg
-        }
-        val starGoId = StarGroupOwnerSelector.selectGoId(
-            StarGroupOwnerSelector.Input(
-                meshParticipants = meshParticipants,
-                hostUserId = currentHostId,
-                positions = positionedCoords
+        if (meshParticipants.isEmpty()) {
+            return TopologyPlan(
+                isChainMode = false,
+                orderedChain = emptyList(),
+                roles = emptyMap(),
+                segments = emptyList(),
+                starGoId = null,
+                electionEpoch = electionEpoch
             )
-        )
-
-        if (validPositioned.size < 3) {
-            return starPlan(meshParticipants, starGoId, electionEpoch)
         }
 
-        val lat0 = validPositioned.map { positions[it]!!.latDeg }.average()
-        val lon0 = validPositioned.map { positions[it]!!.lonDeg }.average()
-        val cosLat0 = cos(Math.toRadians(lat0))
-        val projected = validPositioned.associateWith { id ->
-            val fix = positions[id]!!
-            val xM = (fix.lonDeg - lon0) * 111_320.0 * cosLat0
-            val yM = (fix.latDeg - lat0) * 111_132.0
-            xM to yM
+        if (meshParticipants.size == 1) {
+            val singleId = meshParticipants.first()
+            return TopologyPlan(
+                isChainMode = false,
+                orderedChain = listOf(singleId),
+                roles = mapOf(singleId to TopologyRole.CHAIN_LEAF),
+                segments = emptyList(),
+                starGoId = null,
+                electionEpoch = electionEpoch
+            )
         }
 
-        var maxSpreadM = 0.0
-        for (i in validPositioned.indices) {
-            val (x1, y1) = projected[validPositioned[i]]!!
-            for (j in i + 1 until validPositioned.size) {
-                val (x2, y2) = projected[validPositioned[j]]!!
-                val d = hypot(x2 - x1, y2 - y1)
-                if (d > maxSpreadM) maxSpreadM = d
+        val validPositioned = meshParticipants.filter { positions[it]?.isAccurate() == true }
+        val orientedPositioned: List<String> = if (validPositioned.size >= 2) {
+            val lat0 = validPositioned.map { positions[it]!!.latDeg }.average()
+            val lon0 = validPositioned.map { positions[it]!!.lonDeg }.average()
+            val cosLat0 = cos(Math.toRadians(lat0))
+            val projected = validPositioned.associateWith { id ->
+                val fix = positions[id]!!
+                val xM = (fix.lonDeg - lon0) * 111_320.0 * cosLat0
+                val yM = (fix.latDeg - lat0) * 111_132.0
+                xM to yM
             }
-        }
-        if (!preferChainMode && maxSpreadM <= starRangeThresholdM) {
-            return starPlan(meshParticipants, starGoId, electionEpoch)
-        }
-
-        val bestPath = findMinLengthHamiltonianPath(validPositioned, projected)
-        val oriented = if (compareIds(bestPath.first(), bestPath.last()) > 0) {
-            bestPath.reversed()
+            val bestPath = findMinLengthHamiltonianPath(validPositioned, projected)
+            if (compareIds(bestPath.first(), bestPath.last()) > 0) {
+                bestPath.reversed()
+            } else {
+                bestPath
+            }
         } else {
-            bestPath
+            emptyList()
         }
 
-        val interior = oriented.subList(1, oriented.size - 1)
-        if (interior.size > MeshConfig.MAX_CHAIN_HOPS || interior.any { it !in dualP2pCapableIds }) {
-            return starPlan(meshParticipants, starGoId, electionEpoch)
-        }
+        val unpositioned = meshParticipants
+            .filter { it !in orientedPositioned }
+            .sortedWith { a, b -> compareIds(a, b) }
+        val oriented = orientedPositioned + unpositioned
 
-        val roles = LinkedHashMap<String, TopologyRole>(meshParticipants.size)
+        val roles = LinkedHashMap<String, TopologyRole>(oriented.size)
         for ((idx, memberId) in oriented.withIndex()) {
             roles[memberId] = if (idx == 0 || idx == oriented.lastIndex) {
                 TopologyRole.CHAIN_LEAF
@@ -82,21 +78,18 @@ object TopologyEngine {
                 TopologyRole.CHAIN_BRIDGE
             }
         }
-        for (memberId in meshParticipants) {
-            roles.putIfAbsent(memberId, TopologyRole.STAR_CLIENT)
-        }
 
         val rosterIndexById = meshParticipants.withIndex().associate { it.value to it.index }
         val segments = ArrayList<ChainSegment>(oriented.size - 1)
         for (i in 0 until oriented.size - 1) {
-            val goId = oriented[i]
-            val clientId = oriented[i + 1]
+            val leftId = oriented[i]
+            val rightId = oriented[i + 1]
             segments.add(
                 ChainSegment(
-                    goMemberId = goId,
-                    clientMemberId = clientId,
-                    goRosterIdx = rosterIndexById[goId] ?: i,
-                    clientRosterIdx = rosterIndexById[clientId] ?: (i + 1)
+                    goMemberId = leftId,
+                    clientMemberId = rightId,
+                    goRosterIdx = rosterIndexById[leftId] ?: i,
+                    clientRosterIdx = rosterIndexById[rightId] ?: (i + 1)
                 )
             )
         }
@@ -106,25 +99,7 @@ object TopologyEngine {
             orderedChain = oriented,
             roles = roles,
             segments = segments,
-            starGoId = starGoId,
-            electionEpoch = electionEpoch
-        )
-    }
-
-    private fun starPlan(
-        meshParticipants: List<String>,
-        starGoId: String?,
-        electionEpoch: Int
-    ): TopologyPlan {
-        val roles = meshParticipants.associateWith { id ->
-            if (id == starGoId) TopologyRole.STAR_GO else TopologyRole.STAR_CLIENT
-        }
-        return TopologyPlan(
-            isChainMode = false,
-            orderedChain = emptyList(),
-            roles = roles,
-            segments = emptyList(),
-            starGoId = starGoId,
+            starGoId = null,
             electionEpoch = electionEpoch
         )
     }

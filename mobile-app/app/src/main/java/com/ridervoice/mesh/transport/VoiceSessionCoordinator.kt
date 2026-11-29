@@ -156,9 +156,9 @@ class VoiceSessionCoordinator(
      * Suspends LiveKit, verifies 400ms quiet window, claims OFFLINE_MESH, and enables mesh audio.
      * On failure: rolls back to LiveKit with retained online session.
      */
-    suspend fun fallbackToMesh(): Boolean = switchMutex.withLock {
+    suspend fun fallbackToMesh(requireValidRoute: Boolean = true): Boolean = switchMutex.withLock {
         val mesh = meshTransport as? MeshControl ?: return@withLock false
-        if (!mesh.hasValidRoute.value) return@withLock false
+        if (requireValidRoute && !mesh.hasValidRoute.value) return@withLock false
         val priorMicWanted = liveKitTransport.micState.value == MicState.ON
         val lk = liveKitTransport as? LiveKitVoiceTransport
         val priorVoxActive = lk?.isVoxRunning == true || lk?.savedVoxRunningBeforePause == true

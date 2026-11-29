@@ -1,13 +1,5 @@
 package com.ridervoice.mesh.link
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.net.wifi.WifiManager
-import android.net.wifi.p2p.WifiP2pConfig
-import android.net.wifi.p2p.WifiP2pInfo
-import android.net.wifi.p2p.WifiP2pManager
 import com.ridervoice.mesh.diagnostics.MeshDiagnosticsRepository
 import com.ridervoice.mesh.forwarding.ForwardingEngine
 import com.ridervoice.mesh.forwarding.ReceiveOutcome
@@ -24,12 +16,8 @@ import com.ridervoice.mesh.transport.MeshPeerProjector
 import io.mockk.every
 import io.mockk.mockk
 import java.io.File
-import java.net.InetAddress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,7 +28,7 @@ import org.junit.Test
 class RealDeviceNetworkingFixesTest {
 
     @Test
-    fun androidManifest_declaresChangeNetworkStateAndWifiPermissionsForAwareAndP2p() {
+    fun androidManifest_declaresChainPermissionsForWifiAwareAndBleL2cap() {
         val candidates = listOf(
             File("src/main/AndroidManifest.xml"),
             File("app/src/main/AndroidManifest.xml"),
@@ -53,6 +41,9 @@ class RealDeviceNetworkingFixesTest {
         assertTrue(xml.contains("android.permission.CHANGE_WIFI_STATE"))
         assertTrue(xml.contains("android.permission.NEARBY_WIFI_DEVICES"))
         assertTrue(xml.contains("android.permission.ACCESS_FINE_LOCATION"))
+        assertTrue(xml.contains("android.permission.BLUETOOTH_SCAN"))
+        assertTrue(xml.contains("android.permission.BLUETOOTH_CONNECT"))
+        assertTrue(xml.contains("android.permission.BLUETOOTH_ADVERTISE"))
     }
 
     @Test
@@ -102,103 +93,26 @@ class RealDeviceNetworkingFixesTest {
     }
 
     @Test
-    fun wifiDirectController_clientPollsConnectionInfoAndRecoversWhenWifiTurnsOn() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        var virtualTime = 1_000_000L
-        var wifiOn = true
-        val context = mockk<Context>(relaxed = true)
-        every { context.applicationContext } returns context
-        val p2pMgr = mockk<WifiP2pManager>(relaxed = true)
-        val channel = mockk<WifiP2pManager.Channel>(relaxed = true)
-        val wifiMgr = mockk<WifiManager>(relaxed = true)
-        every { wifiMgr.isWifiEnabled } answers { wifiOn }
-
-        var capturedReceiver: BroadcastReceiver? = null
-        var connectCalls = 0
-        var simulateFormedOnPoll = false
-
-        every { p2pMgr.connect(any(), any(), any()) } answers {
-            connectCalls++
-        }
-        every { p2pMgr.requestConnectionInfo(any(), any()) } answers {
-            val listener = secondArg<WifiP2pManager.ConnectionInfoListener>()
-            val info = WifiP2pInfo().apply {
-                groupFormed = simulateFormedOnPoll
-                isGroupOwner = false
-                groupOwnerAddress = if (simulateFormedOnPoll) InetAddress.getByName("192.168.49.1") else null
-            }
-            listener.onConnectionInfoAvailable(info)
-        }
-        every { p2pMgr.requestGroupInfo(any(), any()) } answers {
-            val listener = secondArg<WifiP2pManager.GroupInfoListener>()
-            listener.onGroupInfoAvailable(null)
-        }
-
-        val controller = AndroidWifiDirectGroupController(
-            context = context,
-            gateOpen = { true },
-            dispatcher = dispatcher,
-            clock = { virtualTime },
-            sdkInt = 33,
-            p2pManagerOverride = p2pMgr,
-            wifiManagerOverride = wifiMgr,
-            hasPermissionsOverride = { true },
-            registerReceiverOverride = { r, _ -> capturedReceiver = r },
-            unregisterReceiverOverride = { _ -> capturedReceiver = null },
-            initializeChannelOverride = { channel },
-            buildConfigOverride = { mockk<WifiP2pConfig>(relaxed = true) }
-        )
-
-        val session = OfflineSession.create(virtualTime)
-        controller.ensureActive(session, isHost = false)
-        // Exhaust 8 attempts (78s + 1.5s = 79.5s) without connection broadcast
-        advanceTimeBy(85_000L)
-        runCurrent()
-        assertEquals(WifiDirectStatus.FAILED, controller.status.value)
-        assertEquals(AndroidWifiDirectGroupController.MAX_SETUP_ATTEMPTS, connectCalls)
-
-        // Simulate Wi-Fi re-enabled broadcast clearing cooldown & client succeeding via requestConnectionInfo poll
-        wifiOn = true
-        simulateFormedOnPoll = true
-        val wifiIntent = mockk<Intent>(relaxed = true)
-        every { wifiIntent.action } returns WifiManager.WIFI_STATE_CHANGED_ACTION
-        every { wifiIntent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, any()) } returns WifiManager.WIFI_STATE_ENABLED
-        capturedReceiver?.onReceive(context, wifiIntent)
-
-        advanceTimeBy(7_000L)
-        runCurrent()
-        assertEquals(WifiDirectStatus.CONNECTED, controller.status.value)
-        assertTrue(controller.isGroupConnected.value)
-        controller.stop()
-    }
-
-    @Test
-    fun offlineLinkOrchestrator_strictlyPrefersAwareChainInside30sWindowAndFallsBackAfter() {
-        val stillChain = OfflineLinkOrchestrator.decide(
+    fun offlineLinkOrchestrator_prefersHybridAwareBleAndPureBleWhenAwareUnavailable() {
+        val hybrid = OfflineLinkOrchestrator.decide(
             OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
+                linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
                 awareStatus = WifiAwareStatus.ATTACHING,
-                awareActivePeers = 0,
-                awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 25_000L,
-                expectedParticipantCount = 4,
-                isLiveOfflineVoice = false
+                bleSupported = true,
+                bleAdapterEnabled = true
             )
         )
-        assertEquals(ActiveOfflineTransportMode.WIFI_AWARE_CHAIN, stillChain)
+        assertEquals(ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN, hybrid)
 
-        val fallback = OfflineLinkOrchestrator.decide(
+        val bleOnly = OfflineLinkOrchestrator.decide(
             OfflineLinkOrchestrator.Input(
-                linkLevel = RiderLinkLevel.AUTO_AWARE_CHAIN,
-                awareStatus = WifiAwareStatus.DISCOVERING,
-                awareActivePeers = 0,
-                awareDiscoveredPeers = 0,
-                awareEmptyDurationMs = 30_000L,
-                expectedParticipantCount = 4,
-                isLiveOfflineVoice = false
+                linkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+                awareStatus = WifiAwareStatus.UNAVAILABLE,
+                bleSupported = true,
+                bleAdapterEnabled = true
             )
         )
-        assertEquals(ActiveOfflineTransportMode.WIFI_DIRECT_STAR, fallback)
+        assertEquals(ActiveOfflineTransportMode.BLE_L2CAP_CHAIN, bleOnly)
     }
 
     @Test

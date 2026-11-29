@@ -117,7 +117,7 @@ class AutomaticSwitchStateMachine(
                         if (isFlappingSuppressed(now)) {
                             suspectStartTimeMs = now
                             backoffMultiplier = (backoffMultiplier * 2).coerceAtMost(8)
-                        } else if (signals.hasValidMeshRoute) {
+                        } else if (signals.hasValidMeshRoute || config.allowOfflineWithoutRoute) {
                             pending = beginHandoff(Direction.TO_OFFLINE, now)
                         } else {
                             transitionTo(AutoSwitchState.FALLBACK_UNAVAILABLE, "Total loss confirmed, no mesh route (reconnectAttempts=${signals.liveKitReconnectAttempts})")
@@ -139,7 +139,12 @@ class AutomaticSwitchStateMachine(
                 }
 
                 AutoSwitchState.OFFLINE_ACTIVE -> {
-                    val inDwell = (now - lastSwitchTimeMs) < config.minDwellMs
+                    val effectiveDwellMs = if (signals.hasValidMeshRoute) {
+                        config.minDwellMs
+                    } else {
+                        minOf(config.minDwellMs, config.soloOfflineRecoveryDwellMs)
+                    }
+                    val inDwell = (now - lastSwitchTimeMs) < effectiveDwellMs
                     val inBackoff = lastRecoveryAttemptMs > 0L &&
                         (now - lastRecoveryAttemptMs) < config.recoveryStabilityMs * recoveryBackoffMultiplier
                     if (!signals.isMeshTransportAlive && signals.isOnlineRecoveredAndStable()) {

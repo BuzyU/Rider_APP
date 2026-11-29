@@ -94,6 +94,7 @@ class MeshGraphRepository(
         const val MAX_ENDPOINTS_PER_NEIGHBOR = 2
 
         private fun endpointFamily(host: String): String? {
+            if (host.startsWith("ble-")) return "ble"
             if (host.contains(':')) return "ipv6"
             val parts = host.split('.')
             if (parts.size != 4) return null

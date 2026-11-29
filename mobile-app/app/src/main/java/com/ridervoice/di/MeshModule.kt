@@ -21,15 +21,15 @@ import com.ridervoice.mesh.identity.MeshIdentityRepository
 import com.ridervoice.mesh.identity.RiderNameProvider
 import com.ridervoice.mesh.identity.SharedPrefsMeshKeyValueStore
 import com.ridervoice.mesh.link.AndroidNetworkLocks
-import com.ridervoice.mesh.link.AndroidWifiDirectGroupController
 import com.ridervoice.mesh.link.AndroidWifiNetworkWatcher
 import com.ridervoice.mesh.link.CompositeMeshLink
 import com.ridervoice.mesh.link.NetworkLocks
 import com.ridervoice.mesh.link.UdpMeshLink
-import com.ridervoice.mesh.link.WifiDirectGroupController
 import com.ridervoice.mesh.link.WifiNetworkWatcher
 import com.ridervoice.mesh.link.aware.AndroidWifiAwareLinkController
 import com.ridervoice.mesh.link.aware.WifiAwareLinkController
+import com.ridervoice.mesh.link.ble.AndroidBleChainLinkController
+import com.ridervoice.mesh.link.ble.BleChainLinkController
 import com.ridervoice.mesh.notification.AndroidMeshAudioCuePlayer
 import com.ridervoice.mesh.notification.MeshAudioCuePlayer
 import com.ridervoice.mesh.notification.MeshStatusNotifier
@@ -169,22 +169,21 @@ object MeshModule {
 
     @Provides
     @Singleton
-    fun provideWifiDirectGroupController(
-        @ApplicationContext context: Context
-    ): WifiDirectGroupController = AndroidWifiDirectGroupController(context)
-
-    @Provides
-    @Singleton
     fun provideWifiAwareLinkController(
         @ApplicationContext context: Context
     ): WifiAwareLinkController = AndroidWifiAwareLinkController(context)
 
     @Provides
     @Singleton
+    fun provideBleChainLinkController(
+        @ApplicationContext context: Context
+    ): BleChainLinkController = AndroidBleChainLinkController(context)
+
+    @Provides
+    @Singleton
     fun provideWifiNetworkWatcher(
-        @ApplicationContext context: Context,
-        wifiDirectGroupController: WifiDirectGroupController
-    ): WifiNetworkWatcher = AndroidWifiNetworkWatcher(context, wifiDirectGroupController.p2pEvents)
+        @ApplicationContext context: Context
+    ): WifiNetworkWatcher = AndroidWifiNetworkWatcher(context)
 
     @Provides
     @Singleton
@@ -201,8 +200,8 @@ object MeshModule {
         wifiWatcher: WifiNetworkWatcher,
         diagnosticsRepo: MeshDiagnosticsRepository,
         @ApplicationContext context: Context,
-        wifiDirectGroupController: WifiDirectGroupController,
-        wifiAwareLinkController: WifiAwareLinkController
+        wifiAwareLinkController: WifiAwareLinkController,
+        bleChainLinkController: BleChainLinkController
     ): OfflineMeshVoiceTransport = OfflineMeshVoiceTransport(
         identityProvider = { identityRepo.get() },
         audioOwnershipArbiter = arbiter,
@@ -214,9 +213,8 @@ object MeshModule {
         broadcastProvider = {
             UdpMeshLink.discoverBroadcastEndpoints(
                 port = MeshConfig.MESH_PORT,
-                p2pGoAddress = wifiDirectGroupController.p2pOwnerAddress.value,
                 wifiGatewayAddress = resolveWifiGatewayIpv4(context)
-            ) + wifiAwareLinkController.activePeerEndpoints.value
+            ) + wifiAwareLinkController.activePeerEndpoints.value + bleChainLinkController.activePeerEndpoints.value
         },
         peerFilterPort = com.ridervoice.mesh.forwarding.PeerFilterHolder.delegating,
         linkFactory = {
@@ -224,12 +222,17 @@ object MeshModule {
                 primaryLink = UdpMeshLink(
                     bindPort = MeshConfig.MESH_PORT,
                     gateAllowed = { OfflineMeshGate.isOfflineAllowed() },
+                    monotonicClock = {
+                        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()?.takeIf { it != 0L }
+                            ?: (System.nanoTime() / 1_000_000L)
+                    },
                     networkBinder = { socket ->
                         locks.bindSocketToWifi(socket)
                     },
                     onBufferDropped = { diagnosticsRepo.recordBufferDrop() }
                 ),
-                awareController = wifiAwareLinkController
+                awareController = wifiAwareLinkController,
+                bleController = bleChainLinkController
             )
         },
         hasMicPermission = {
@@ -319,10 +322,10 @@ object MeshModule {
         sessionHolder: OfflineSessionHolder,
         runtimeSettings: com.ridervoice.mesh.MeshRuntimeSettings,
         convoyStateStore: com.ridervoice.mesh.convoy.EncryptedConvoyStateStore,
-        wifiDirectGroupController: WifiDirectGroupController,
         statusNotifier: MeshStatusNotifier,
         positionBridge: MeshPositionBridge,
-        wifiAwareLinkController: WifiAwareLinkController
+        wifiAwareLinkController: WifiAwareLinkController,
+        bleChainLinkController: BleChainLinkController
     ): MeshAutoSwitchManager = MeshAutoSwitchManager(
         activeRideRepository = activeRideRepository,
         liveKitManager = liveKitManager,
@@ -334,10 +337,10 @@ object MeshModule {
         sessionHolder = sessionHolder,
         meshRuntimeSettings = runtimeSettings,
         convoyPersistence = convoyStateStore,
-        wifiDirectGroupController = wifiDirectGroupController,
         statusNotifier = statusNotifier,
         positionBridge = positionBridge,
-        wifiAwareLinkController = wifiAwareLinkController
+        wifiAwareLinkController = wifiAwareLinkController,
+        bleChainLinkController = bleChainLinkController
     )
 
     @Provides
@@ -361,11 +364,11 @@ object MeshModule {
         sessionHolder = sessionHolder,
         deviceCapabilityChecker = com.ridervoice.mesh.offline.DefaultDeviceCapabilityChecker(
             sdkInt = Build.VERSION.SDK_INT,
-            hasWifiDirectFeature = {
-                context.packageManager?.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT) == true
-            },
             hasWifiAwareFeature = {
                 context.packageManager?.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) == true
+            },
+            hasBleChainFeature = {
+                context.packageManager?.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) == true
             }
         ),
         permissionChecker = com.ridervoice.mesh.offline.DefaultPermissionChecker(
@@ -375,21 +378,46 @@ object MeshModule {
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
             },
-            checkP2p = {
+            checkWifiAware = {
                 val hasChangeWifi = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.CHANGE_WIFI_STATE
                 ) == PackageManager.PERMISSION_GRANTED
-                val p2pPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val awarePerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     Manifest.permission.NEARBY_WIFI_DEVICES
                 } else {
                     Manifest.permission.ACCESS_FINE_LOCATION
                 }
-                val hasP2pPerm = ContextCompat.checkSelfPermission(
+                val hasAwarePerm = ContextCompat.checkSelfPermission(
                     context,
-                    p2pPerm
+                    awarePerm
                 ) == PackageManager.PERMISSION_GRANTED
-                hasChangeWifi && hasP2pPerm
+                hasChangeWifi && hasAwarePerm
+            },
+            checkBleChain = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.BLUETOOTH_SCAN
+                    ) == PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.BLUETOOTH_CONNECT
+                        ) == PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.BLUETOOTH_ADVERTISE
+                        ) == PackageManager.PERMISSION_GRANTED
+                } else {
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.BLUETOOTH
+                    ) == PackageManager.PERMISSION_GRANTED &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.BLUETOOTH_ADMIN
+                        ) == PackageManager.PERMISSION_GRANTED
+                }
             }
         ),
         batteryOptimizationChecker = com.ridervoice.mesh.offline.DefaultBatteryOptimizationChecker {

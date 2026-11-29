@@ -1,6 +1,5 @@
 package com.ridervoice.mesh.offline
 
-import com.ridervoice.R
 import com.ridervoice.mesh.session.OfflineSessionHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -18,13 +17,14 @@ import java.net.NetworkInterface
 
 interface DeviceCapabilityChecker {
     fun hasMeshNetworkingCapability(): Boolean
-    fun hasAutomaticP2pCapability(): Boolean = true
     fun hasWifiAwareCapability(): Boolean = false
+    fun hasBleChainCapability(): Boolean = hasMeshNetworkingCapability()
 }
 
 interface PermissionChecker {
     fun hasRecordAudioPermission(): Boolean
-    fun hasP2pPermissions(): Boolean = true
+    fun hasWifiAwarePermissions(): Boolean = true
+    fun hasBleChainPermissions(): Boolean = true
 }
 
 interface BatteryOptimizationChecker {
@@ -37,8 +37,8 @@ interface TransportReadinessChecker {
 
 class DefaultDeviceCapabilityChecker(
     private val sdkInt: Int = android.os.Build.VERSION.SDK_INT,
-    private val hasWifiDirectFeature: () -> Boolean = { true },
-    private val hasWifiAwareFeature: () -> Boolean = { false }
+    private val hasWifiAwareFeature: () -> Boolean = { false },
+    private val hasBleChainFeature: () -> Boolean = { true }
 ) : DeviceCapabilityChecker {
     override fun hasMeshNetworkingCapability(): Boolean {
         return try {
@@ -49,23 +49,24 @@ class DefaultDeviceCapabilityChecker(
         }
     }
 
-    override fun hasAutomaticP2pCapability(): Boolean =
-        hasMeshNetworkingCapability() &&
-            (sdkInt == 0 || sdkInt >= android.os.Build.VERSION_CODES.Q) &&
-            hasWifiDirectFeature()
-
     override fun hasWifiAwareCapability(): Boolean =
         hasMeshNetworkingCapability() &&
             (sdkInt == 0 || sdkInt >= android.os.Build.VERSION_CODES.Q) &&
             hasWifiAwareFeature()
+
+    override fun hasBleChainCapability(): Boolean =
+        (sdkInt == 0 || sdkInt >= android.os.Build.VERSION_CODES.Q) &&
+            hasBleChainFeature()
 }
 
 class DefaultPermissionChecker(
     private val checkAudio: () -> Boolean = { true },
-    private val checkP2p: () -> Boolean = { true }
+    private val checkWifiAware: () -> Boolean = { true },
+    private val checkBleChain: () -> Boolean = { true }
 ) : PermissionChecker {
     override fun hasRecordAudioPermission(): Boolean = checkAudio()
-    override fun hasP2pPermissions(): Boolean = checkP2p()
+    override fun hasWifiAwarePermissions(): Boolean = checkWifiAware()
+    override fun hasBleChainPermissions(): Boolean = checkBleChain()
 }
 
 class DefaultBatteryOptimizationChecker(private val isIgnoring: () -> Boolean = { true }) : BatteryOptimizationChecker {
@@ -144,20 +145,18 @@ class OfflineConfigCoordinator(
 
         // Step 1: DEVICE_CAPABILITY
         val hasAwareCap = deviceCapabilityChecker.hasWifiAwareCapability()
-        var step1LinkLevel = when {
-            hasAwareCap -> RiderLinkLevel.AUTO_AWARE_CHAIN
-            else -> RiderLinkLevel.AUTO_P2P
-        }
+        val hasBleCap = deviceCapabilityChecker.hasBleChainCapability()
+        var step1LinkLevel = linkLevelFor(hasAwareCap, hasBleCap)
         val capResult = executeWithStepTimeout(OfflineConfigStep.DEVICE_CAPABILITY) {
             if (!deviceCapabilityChecker.hasMeshNetworkingCapability()) {
                 step1LinkLevel = RiderLinkLevel.INELIGIBLE
                 StepResult(OfflineConfigStep.DEVICE_CAPABILITY, StepState.FAILED, "OFFLINE BACKUP UNAVAILABLE ON THIS DEVICE")
-            } else if (!hasAwareCap && !deviceCapabilityChecker.hasAutomaticP2pCapability()) {
-                step1LinkLevel = RiderLinkLevel.MANUAL_HOTSPOT
+            } else if (!hasAwareCap && !hasBleCap) {
+                step1LinkLevel = RiderLinkLevel.INELIGIBLE
                 StepResult(
                     OfflineConfigStep.DEVICE_CAPABILITY,
                     StepState.FAILED,
-                    "AUTOMATIC P2P LINK REQUIRES ANDROID 10+ WITH WI-FI DIRECT; MANUAL HOTSPOT ONLY"
+                    "AUTOMATIC CHAIN LINK REQUIRES ANDROID 10+ WITH WI-FI AWARE OR BLE L2CAP"
                 )
             } else {
                 StepResult(OfflineConfigStep.DEVICE_CAPABILITY, StepState.PASSED)
@@ -170,25 +169,31 @@ class OfflineConfigCoordinator(
                 stepResults = currentSteps,
                 failureReason = capResult.detail,
                 linkLevel = step1LinkLevel,
-                wifiAwareSupported = hasAwareCap
+                wifiAwareSupported = hasAwareCap,
+                bleChainSupported = hasBleCap
             )
             return
         }
         _state.value = _state.value.copy(
             linkLevel = step1LinkLevel,
-            wifiAwareSupported = hasAwareCap
+            wifiAwareSupported = hasAwareCap,
+            bleChainSupported = hasBleCap
         )
 
         // Step 2: PERMISSIONS
+        val hasAudio = permissionChecker.hasRecordAudioPermission()
+        val hasAwarePerm = permissionChecker.hasWifiAwarePermissions()
+        val hasBlePerm = permissionChecker.hasBleChainPermissions()
+        val effectiveAware = hasAwareCap && hasAwarePerm
+        val effectiveBle = hasBleCap && hasBlePerm
+        val effectiveLinkLevel = linkLevelFor(effectiveAware, effectiveBle)
         val permResult = executeWithStepTimeout(OfflineConfigStep.PERMISSIONS) {
-            val hasAudio = permissionChecker.hasRecordAudioPermission()
-            val hasP2p = permissionChecker.hasP2pPermissions()
             when {
                 !hasAudio -> StepResult(OfflineConfigStep.PERMISSIONS, StepState.FAILED, "RECORD_AUDIO permission required")
-                !hasP2p -> StepResult(
+                !effectiveAware && !effectiveBle -> StepResult(
                     OfflineConfigStep.PERMISSIONS,
                     StepState.FAILED,
-                    "CHANGE_WIFI_STATE and NEARBY_WIFI_DEVICES / ACCESS_FINE_LOCATION permission required"
+                    "NEARBY_WIFI_DEVICES and BLUETOOTH_SCAN / BLUETOOTH_CONNECT permissions required"
                 )
                 else -> StepResult(OfflineConfigStep.PERMISSIONS, StepState.PASSED)
             }
@@ -203,6 +208,7 @@ class OfflineConfigCoordinator(
             )
             return
         }
+        step1LinkLevel = effectiveLinkLevel
 
         // Step 3: BATTERY_OPTIMIZATION (non-fatal)
         val battResult = executeWithStepTimeout(OfflineConfigStep.BATTERY_OPTIMIZATION) {
@@ -256,15 +262,13 @@ class OfflineConfigCoordinator(
             if (transportReadinessChecker.canBindMeshTransport()) {
                 StepResult(
                     OfflineConfigStep.TRANSPORT_READY,
-                    StepState.PASSED,
-                    localizedHintRes = R.string.lobby_offline_hotspot_hint
+                    StepState.PASSED
                 )
             } else {
                 StepResult(
                     OfflineConfigStep.TRANSPORT_READY,
                     StepState.FAILED,
-                    "Unable to bind local UDP mesh link",
-                    localizedHintRes = R.string.lobby_offline_hotspot_hint
+                    "Unable to bind local chain mesh transport"
                 )
             }
         }
@@ -294,8 +298,16 @@ class OfflineConfigCoordinator(
             stepResults = currentSteps,
             failureReason = null,
             linkLevel = step1LinkLevel,
-            wifiAwareSupported = hasAwareCap
+            wifiAwareSupported = hasAwareCap,
+            bleChainSupported = hasBleCap
         )
+    }
+
+    private fun linkLevelFor(aware: Boolean, ble: Boolean): RiderLinkLevel = when {
+        aware && ble -> RiderLinkLevel.AUTO_AWARE_BLE_CHAIN
+        aware -> RiderLinkLevel.AUTO_AWARE_CHAIN
+        ble -> RiderLinkLevel.AUTO_BLE_CHAIN
+        else -> RiderLinkLevel.INELIGIBLE
     }
 
     private suspend fun executeWithStepTimeout(

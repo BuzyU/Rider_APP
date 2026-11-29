@@ -41,6 +41,15 @@ class SingleFlightHandoffExecutor(
         actualTransport = actual
     }
 
+    /** Clears desired decision back to ONLINE state after solo recovery to prevent immediate re-fallback. */
+    fun resetAfterSoloRecovery() {
+        desiredDecision = null
+        actualTransport = ActualTransport.ONLINE
+        inFlightDecision = null
+        consecutiveFailures = 0
+        nextRetryAllowedAtMs = 0L
+    }
+
     fun isInFlight(): Boolean = inFlightDecision != null
     fun currentDesiredDecision(): TransportDecision? = desiredDecision
     fun currentActualTransport(): ActualTransport = actualTransport

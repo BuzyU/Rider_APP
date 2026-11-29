@@ -46,13 +46,13 @@ enum class OfflineConfigStatus(val wireName: String) {
 }
 
 enum class RiderLinkLevel(val wireName: String) {
+    AUTO_AWARE_BLE_CHAIN("AUTO_AWARE_BLE_CHAIN"),
     AUTO_AWARE_CHAIN("AUTO_AWARE_CHAIN"),
-    AUTO_P2P("AUTO_P2P"),
-    MANUAL_HOTSPOT("MANUAL_HOTSPOT"),
+    AUTO_BLE_CHAIN("AUTO_BLE_CHAIN"),
     INELIGIBLE("INELIGIBLE");
 
     val supportsAutoLink: Boolean
-        get() = this == AUTO_AWARE_CHAIN || this == AUTO_P2P
+        get() = this != INELIGIBLE
 }
 
 data class OfflineConfigState(
@@ -60,8 +60,9 @@ data class OfflineConfigState(
     val stepResults: Map<OfflineConfigStep, StepResult> = emptyMap(),
     val optOut: Boolean = false,
     val failureReason: String? = null,
-    val linkLevel: RiderLinkLevel = RiderLinkLevel.AUTO_P2P,
-    val wifiAwareSupported: Boolean = false
+    val linkLevel: RiderLinkLevel = RiderLinkLevel.AUTO_AWARE_BLE_CHAIN,
+    val wifiAwareSupported: Boolean = false,
+    val bleChainSupported: Boolean = false
 ) {
     val isReady: Boolean get() = status == OfflineConfigStatus.READY
     val isTerminal: Boolean get() = status.isTerminal()

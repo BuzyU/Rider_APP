@@ -84,10 +84,10 @@ class DiagnosticsTelemetryProjectionTest {
 
         // Link metadata survives subsequent 500ms projector cycles and clears on reset()
         diagRepo.updateLinkMetadata(
-            linkLevel = "AUTO_P2P",
-            p2pStatus = "CONNECTED",
-            p2pGoIp = "192.168.49.77",
-            selectedGoId = "rider-1"
+            linkLevel = "AUTO_AWARE_BLE_CHAIN",
+            p2pStatus = "BLE:ACTIVE_CHAIN",
+            p2pGoIp = "",
+            selectedGoId = ""
         )
         projector.project(
             snapshot = snapshot,
@@ -103,10 +103,8 @@ class DiagnosticsTelemetryProjectionTest {
             selfIdOverride = identity.deviceId
         )
         val afterProject = diagRepo.snapshot.value
-        assertEquals("AUTO_P2P", afterProject.linkLevel)
-        assertEquals("CONNECTED", afterProject.p2pStatus)
-        assertEquals("192.168.49.77", afterProject.p2pGoIp)
-        assertEquals("rider-1", afterProject.selectedGoId)
+        assertEquals("AUTO_AWARE_BLE_CHAIN", afterProject.linkLevel)
+        assertEquals("BLE:ACTIVE_CHAIN", afterProject.p2pStatus)
 
         diagRepo.reset()
         assertEquals("", diagRepo.snapshot.value.linkLevel)

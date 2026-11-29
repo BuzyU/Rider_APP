@@ -15,8 +15,11 @@ import com.ridervoice.mesh.convoy.NetState
 import com.ridervoice.mesh.convoy.ReadinessSource
 import com.ridervoice.mesh.convoy.TransportDecision
 import com.ridervoice.mesh.convoy.TransportMode
-import com.ridervoice.mesh.link.WifiDirectGroupController
-import com.ridervoice.mesh.link.WifiDirectStatus
+import com.ridervoice.mesh.link.ActiveOfflineTransportMode
+import com.ridervoice.mesh.link.aware.WifiAwareLinkController
+import com.ridervoice.mesh.link.aware.WifiAwareStatus
+import com.ridervoice.mesh.link.ble.BleChainLinkController
+import com.ridervoice.mesh.link.ble.BleChainStatus
 import com.ridervoice.mesh.notification.MeshStatusEvent
 import com.ridervoice.mesh.notification.MeshStatusNotifier
 import com.ridervoice.mesh.protocol.AudioFormatId
@@ -26,7 +29,6 @@ import com.ridervoice.mesh.session.HolderOfflineSecretProvider
 import com.ridervoice.mesh.session.OfflineSession
 import com.ridervoice.mesh.session.OfflineSessionHolder
 import com.ridervoice.mesh.switching.LocalHealthSignals
-import com.ridervoice.mesh.topology.MeshControlExtension
 import com.ridervoice.mesh.transport.AudioOwnershipArbiter
 import com.ridervoice.mesh.transport.LiveKitVoiceTransport
 import com.ridervoice.mesh.transport.OfflineMeshVoiceTransport
@@ -206,9 +208,9 @@ class MeshAutoSwitchManagerQueueTest {
     }
 
     @Test
-    fun onlineWarmStandby_goFailureTriggersFailoverAndResetsCooldown() = runTest {
+    fun ensureChainLinks_activatesHybridAwareAndBleAndEmitsNotifications() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        var now = 500_000L
+        val now = 500_000L
         val sid = UUID.randomUUID()
         val membership = ConvoyMembershipSnapshot.create(
             sid,
@@ -222,7 +224,7 @@ class MeshAutoSwitchManagerQueueTest {
         every { rideRepo.state } returns MutableStateFlow(
             ActiveRideRepository.ActiveRide(
                 roomId = sid.toString(),
-                displayName = "Failover Ride",
+                displayName = "Chain Ride",
                 isHost = false,
                 phase = ActiveRideRepository.Phase.LIVE,
                 convoyMembershipSnapshot = membership,
@@ -232,12 +234,21 @@ class MeshAutoSwitchManagerQueueTest {
         val holder = OfflineSessionHolder()
         holder.setBackup(OfflineSession.create(now))
 
-        val p2pStatus = MutableStateFlow(WifiDirectStatus.FAILED)
-        val p2pConnected = MutableStateFlow(false)
-        val controller = mockk<WifiDirectGroupController>(relaxed = true)
-        every { controller.status } returns p2pStatus
-        every { controller.isGroupConnected } returns p2pConnected
-        every { controller.p2pOwnerAddress } returns MutableStateFlow(null)
+        val awareController = mockk<WifiAwareLinkController>(relaxed = true)
+        every { awareController.status } returns MutableStateFlow(WifiAwareStatus.DISCOVERING)
+        every { awareController.isAwareAvailable } returns MutableStateFlow(true)
+        every { awareController.discoveredPeerCount } returns MutableStateFlow(0)
+        every { awareController.activePeerCount } returns MutableStateFlow(0)
+        every { awareController.activePeerMemberTags } returns MutableStateFlow(emptySet())
+        every { awareController.lastErrorDetail } returns MutableStateFlow(null)
+
+        val bleController = mockk<BleChainLinkController>(relaxed = true)
+        every { bleController.status } returns MutableStateFlow(BleChainStatus.LISTENING)
+        every { bleController.isBleSupported } returns MutableStateFlow(true)
+        every { bleController.activePeerCount } returns MutableStateFlow(0)
+        every { bleController.discoveredPeerCount } returns MutableStateFlow(0)
+        every { bleController.lastErrorDetail } returns MutableStateFlow(null)
+        every { bleController.isBluetoothAdapterEnabled() } returns true
 
         val notifier = mockk<MeshStatusNotifier>(relaxed = true)
         val meshTransport = mockk<OfflineMeshVoiceTransport>(relaxed = true)
@@ -255,7 +266,8 @@ class MeshAutoSwitchManagerQueueTest {
             clock = Clock { now },
             dispatcher = dispatcher,
             localOnlineIdentity = { "u-r2" },
-            wifiDirectGroupController = controller,
+            wifiAwareLinkController = awareController,
+            bleChainLinkController = bleController,
             statusNotifier = notifier
         )
 
@@ -264,7 +276,7 @@ class MeshAutoSwitchManagerQueueTest {
             ActiveRideRepository.ActiveRide::class.java
         ).apply { isAccessible = true }
         val ensureMethod = MeshAutoSwitchManager::class.java.getDeclaredMethod(
-            "ensureP2pGroupWithSelector",
+            "ensureChainLinks",
             ActiveRideRepository.ActiveRide::class.java,
             ConvoyMembershipSnapshot::class.java,
             OfflineSession::class.java,
@@ -274,15 +286,10 @@ class MeshAutoSwitchManagerQueueTest {
 
         val ride = rideRepo.state.value!!
         initMethod.invoke(mgr, ride)
-        // First call while online selects u-host (client sees isHost = false)
         ensureMethod.invoke(mgr, ride, membership, holder.backup.value!!, "u-r2", now)
-        verify(atLeast = 1) { controller.ensureActive(any(), isHost = false) }
-
-        // Even while ONLINE, GO FAILED status forces immediate failover to canonical u-r2 and resets cooldown
-        now += 1_000L
-        ensureMethod.invoke(mgr, ride, membership, holder.backup.value!!, "u-r2", now)
-        verify(atLeast = 1) { controller.resetFailureCooldown() }
-        verify(atLeast = 1) { controller.ensureActive(any(), isHost = true) }
+        assertEquals(ActiveOfflineTransportMode.HYBRID_AWARE_BLE_CHAIN, mgr.activeOfflineTransportMode.value)
+        verify(atLeast = 1) { awareController.ensureActive(any(), any()) }
+        verify(atLeast = 1) { bleController.ensureActive(any(), any()) }
 
         // Test STARTING_OFFLINE alert fires before handoff completes and close releases notifier
         val emitMethod = MeshAutoSwitchManager::class.java.getDeclaredMethod("emitEdgeStatusNotifications").apply {
@@ -299,184 +306,6 @@ class MeshAutoSwitchManagerQueueTest {
 
         mgr.close()
         verify(exactly = 1) { notifier.release() }
-    }
-
-    @Test
-    fun onlineInitialConnect_doesNotPrematurelyFailoverAt10sWhileConnecting() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        var now = 600_000L
-        val sid = UUID.randomUUID()
-        val membership = ConvoyMembershipSnapshot.create(
-            sid,
-            listOf(
-                ConvoyMember("u-host", MemberRole.MESH_PARTICIPANT),
-                ConvoyMember("u-r2", MemberRole.MESH_PARTICIPANT),
-                ConvoyMember("u-r3", MemberRole.MESH_PARTICIPANT)
-            )
-        )
-        val rideRepo = mockk<ActiveRideRepository>(relaxed = true)
-        every { rideRepo.state } returns MutableStateFlow(
-            ActiveRideRepository.ActiveRide(
-                roomId = sid.toString(),
-                displayName = "Startup Test",
-                isHost = false,
-                phase = ActiveRideRepository.Phase.LIVE,
-                convoyMembershipSnapshot = membership,
-                hostUserId = "u-host"
-            )
-        )
-        val holder = OfflineSessionHolder()
-        holder.setBackup(OfflineSession.create(now))
-
-        val p2pStatus = MutableStateFlow(WifiDirectStatus.CONNECTING)
-        val controller = mockk<WifiDirectGroupController>(relaxed = true)
-        every { controller.status } returns p2pStatus
-        every { controller.isGroupConnected } returns MutableStateFlow(false)
-        every { controller.p2pOwnerAddress } returns MutableStateFlow(null)
-
-        val meshTransport = mockk<OfflineMeshVoiceTransport>(relaxed = true)
-        every { meshTransport.participants } returns MutableStateFlow(emptyList())
-        every { meshTransport.isLinkAlive } returns MutableStateFlow(false)
-
-        val mgr = MeshAutoSwitchManager(
-            activeRideRepository = rideRepo,
-            liveKitManager = mockk(relaxed = true),
-            coordinator = VoiceSessionCoordinator(mockk(relaxed = true), meshTransport, AudioOwnershipArbiter()),
-            meshTransport = meshTransport,
-            healthSignalsProvider = mockk(relaxed = true),
-            secretProvider = HolderOfflineSecretProvider(holder) { now },
-            clock = Clock { now },
-            dispatcher = dispatcher,
-            localOnlineIdentity = { "u-r2" },
-            wifiDirectGroupController = controller
-        )
-
-        val initMethod = MeshAutoSwitchManager::class.java.getDeclaredMethod(
-            "initConvoySessionState",
-            ActiveRideRepository.ActiveRide::class.java
-        ).apply { isAccessible = true }
-        val ensureMethod = MeshAutoSwitchManager::class.java.getDeclaredMethod(
-            "ensureP2pGroupWithSelector",
-            ActiveRideRepository.ActiveRide::class.java,
-            ConvoyMembershipSnapshot::class.java,
-            OfflineSession::class.java,
-            String::class.java,
-            Long::class.javaPrimitiveType
-        ).apply { isAccessible = true }
-
-        val ride = rideRepo.state.value!!
-        initMethod.invoke(mgr, ride)
-        ensureMethod.invoke(mgr, ride, membership, holder.backup.value!!, "u-r2", now)
-
-        // Advance 15 seconds while still CONNECTING: must NOT trigger split-brain GO promotion
-        now += 15_000L
-        ensureMethod.invoke(mgr, ride, membership, holder.backup.value!!, "u-r2", now)
-        verify(exactly = 0) { controller.resetFailureCooldown() }
-        verify(exactly = 0) { controller.ensureActive(any(), isHost = true) }
-
-        // Only if controller actually hits FAILED does failover promote u-r2
-        p2pStatus.value = WifiDirectStatus.FAILED
-        now += 1_000L
-        ensureMethod.invoke(mgr, ride, membership, holder.backup.value!!, "u-r2", now)
-        verify(exactly = 1) { controller.resetFailureCooldown() }
-        verify(exactly = 1) { controller.ensureActive(any(), isHost = true) }
-        mgr.close()
-    }
-
-    @Test
-    fun goAnnounce_receivedHigherEpoch_adoptedByPeerForGoSelection() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val now = 700_000L
-        val sid = ConvoyHash.stableSessionUuid("room-go-announce")
-        val membership = ConvoyMembershipSnapshot.create(
-            sid,
-            listOf(
-                ConvoyMember("u-host", MemberRole.MESH_PARTICIPANT),
-                ConvoyMember("u-r2", MemberRole.MESH_PARTICIPANT),
-                ConvoyMember("u-r3", MemberRole.MESH_PARTICIPANT)
-            )
-        )
-        val rideRepo = mockk<ActiveRideRepository>(relaxed = true)
-        every { rideRepo.state } returns MutableStateFlow(
-            ActiveRideRepository.ActiveRide(
-                roomId = "room-go-announce",
-                displayName = "GoAnnounce",
-                isHost = false,
-                phase = ActiveRideRepository.Phase.LIVE,
-                convoyMembershipSnapshot = membership,
-                hostUserId = "u-host"
-            )
-        )
-        val holder = OfflineSessionHolder()
-        holder.setBackup(OfflineSession.create(now))
-
-        val controller = mockk<WifiDirectGroupController>(relaxed = true)
-        every { controller.status } returns MutableStateFlow(WifiDirectStatus.IDLE)
-        every { controller.isGroupConnected } returns MutableStateFlow(false)
-        every { controller.p2pOwnerAddress } returns MutableStateFlow(null)
-
-        val meshTransport = mockk<OfflineMeshVoiceTransport>(relaxed = true)
-        every { meshTransport.participants } returns MutableStateFlow(emptyList())
-        every { meshTransport.isLinkAlive } returns MutableStateFlow(true)
-        var capturedHandler: ((MeshPacket) -> Unit)? = null
-        every { meshTransport.onControlPacketReceived = any() } answers {
-            capturedHandler = firstArg()
-        }
-
-        val mgr = MeshAutoSwitchManager(
-            activeRideRepository = rideRepo,
-            liveKitManager = mockk(relaxed = true),
-            coordinator = VoiceSessionCoordinator(mockk(relaxed = true), meshTransport, AudioOwnershipArbiter()),
-            meshTransport = meshTransport,
-            healthSignalsProvider = mockk(relaxed = true),
-            secretProvider = HolderOfflineSecretProvider(holder) { now },
-            clock = Clock { now },
-            dispatcher = dispatcher,
-            localOnlineIdentity = { "u-r3" },
-            wifiDirectGroupController = controller
-        )
-
-        val initMethod = MeshAutoSwitchManager::class.java.getDeclaredMethod(
-            "initConvoySessionState",
-            ActiveRideRepository.ActiveRide::class.java
-        ).apply { isAccessible = true }
-        val ensureMethod = MeshAutoSwitchManager::class.java.getDeclaredMethod(
-            "ensureP2pGroupWithSelector",
-            ActiveRideRepository.ActiveRide::class.java,
-            ConvoyMembershipSnapshot::class.java,
-            OfflineSession::class.java,
-            String::class.java,
-            Long::class.javaPrimitiveType
-        ).apply { isAccessible = true }
-
-        val ride = rideRepo.state.value!!
-        initMethod.invoke(mgr, ride)
-
-        val r3Idx = membership.indexOfMeshParticipant("u-r3")
-        val announceBytes = MeshControlExtension.encodeGoAnnounce(
-            MeshControlExtension.GoAnnounce(
-                electionEpoch = 2,
-                electedGoTag = ConvoyHash.computeProposerTag(membership.sessionId, "u-r3"),
-                electedRosterIdx = r3Idx
-            )
-        )
-        capturedHandler!!.invoke(
-            MeshPacket(
-                type = MeshPacketType.CONTROL,
-                sourceId = "u-host",
-                previousHopId = "u-host",
-                sequence = 1,
-                ttl = 5,
-                hopCount = 0,
-                audioFormat = AudioFormatId.NONE,
-                epoch = 1,
-                payload = announceBytes
-            )
-        )
-
-        ensureMethod.invoke(mgr, ride, membership, holder.backup.value!!, "u-r3", now)
-        verify(atLeast = 1) { controller.ensureActive(any(), isHost = true) }
-        mgr.close()
     }
 
     @Test

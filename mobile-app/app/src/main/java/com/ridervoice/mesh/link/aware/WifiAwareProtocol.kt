@@ -89,6 +89,55 @@ object WifiAwareCredentials {
             normPeer.toByteArray(Charsets.UTF_8)
         ) < 0
     }
+
+    /**
+     * Symmetric NDP WPA2 passphrase derived strictly from the two 8-byte member tags so devices can
+     * still pair cleanly before backend roster sync populates string member IDs on every phone.
+     */
+    fun derivePairPassphraseByTags(
+        session: OfflineSession,
+        tagA: ByteArray,
+        tagB: ByteArray
+    ): String? {
+        if (session.isClosed || tagA.size != 8 || tagB.size != 8) return null
+        val authKeyBytes = try {
+            session.authKey()
+        } catch (_: IllegalStateException) {
+            return null
+        }
+        val cmp = ConvoyHash.compareUnsignedBytes(tagA, tagB)
+        val first = if (cmp <= 0) tagA else tagB
+        val second = if (cmp <= 0) tagB else tagA
+        val mac = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(authKeyBytes, "HmacSHA256"))
+        }
+        mac.update("RV-AWARE-PSK-TAG-V1|${session.sessionId}|".toByteArray(Charsets.UTF_8))
+        mac.update(first)
+        mac.update(byteArrayOf('|'.code.toByte()))
+        val digest = mac.doFinal(second)
+        val sb = StringBuilder(16)
+        for (i in 0 until 16) {
+            val b = digest[i].toInt() and 0xFF
+            sb.append(BASE62[b % BASE62.length])
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Tag-based initiator tie-breaker when full string member IDs are not yet resolved.
+     */
+    fun isInitiatorByTags(localTag: ByteArray, peerTag: ByteArray): Boolean =
+        ConvoyHash.compareUnsignedBytes(localTag, peerTag) < 0
+
+    /**
+     * Quantizes GPS micro-degrees to ~16m bins (`quantE6` default 150 -> ~16.7m) so tiny indoor
+     * GNSS jitter does not constantly trigger `updatePublish()` thrashing on the Wi-Fi Aware chip.
+     */
+    fun quantizeCoordE6(coordE6: Int, stepE6: Int = 150): Int {
+        if (stepE6 <= 1) return coordE6
+        val half = if (coordE6 >= 0) stepE6 / 2 else -(stepE6 / 2)
+        return ((coordE6 + half) / stepE6) * stepE6
+    }
 }
 
 /**

@@ -159,9 +159,9 @@ class VoiceSessionCoordinator(
     suspend fun fallbackToMesh(requireValidRoute: Boolean = true): Boolean = switchMutex.withLock {
         val mesh = meshTransport as? MeshControl ?: return@withLock false
         if (requireValidRoute && !mesh.hasValidRoute.value) return@withLock false
-        val priorMicWanted = liveKitTransport.micState.value == MicState.ON
         val lk = liveKitTransport as? LiveKitVoiceTransport
-        val priorVoxActive = lk?.isVoxRunning == true || lk?.savedVoxRunningBeforePause == true
+        val priorMicWanted = lk?.hadMicWantedBeforeLoss() ?: (liveKitTransport.micState.value == MicState.ON)
+        val priorVoxActive = lk?.hadVoxActiveBeforeLoss() ?: false
         val priorDeafened = lk?.deafened?.value == true
         var committed = false
         try {

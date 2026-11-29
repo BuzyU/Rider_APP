@@ -200,7 +200,14 @@ class OfflineMeshVoiceTransport(
             ) {
                 audioOwnershipArbiter.tryClaimOfflineMesh()
             }
-            val res = cap.start()
+            var res = cap.start()
+            if (res == CaptureStart.HardwareFailed) {
+                for (attempt in 1..2) {
+                    delay(120L)
+                    res = cap.start()
+                    if (res != CaptureStart.HardwareFailed) break
+                }
+            }
             _micState.value = res.toMicState()
         } else {
             cap.stop()
@@ -668,7 +675,14 @@ class OfflineMeshVoiceTransport(
         routeController?.acquireCommunicationMode()
         routeController?.activeRoute?.value?.let { _audioRoute.value = it }
 
-        val txChannel = Channel<CapturedAudioFrame>(capacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val txProcessor = com.ridervoice.mesh.audio.VoiceAudioProcessor(
+            enableHighPass = true,
+            targetRms = 5_200.0,
+            minSpeechRms = 180.0,
+            minGain = 1.0,
+            maxGain = 3.2
+        )
+        val txChannel = Channel<CapturedAudioFrame>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         voiceTxChannel = txChannel
         voiceTxJob?.cancel()
         voiceTxJob = transportScope?.launch {
@@ -715,16 +729,23 @@ class OfflineMeshVoiceTransport(
             }
         }
         aCapture.frameGate = { pcm: ByteArray ->
+            val transmit = micController.shouldTransmitPcmFrame(pcm)
+            if (transmit) {
+                txProcessor.processFrame(pcm, inPlace = true)
+            } else {
+                txProcessor.reset()
+            }
             updateAmplitudeFromPcm(pcm)
-            micController.shouldTransmitPcmFrame(pcm)
+            transmit
         }
         micController.onPreRollFrames = { preRoll ->
             val ch = voiceTxChannel
             for (f in preRoll) {
+                val conditioned = txProcessor.processFrame(f, inPlace = false)
                 if (ch != null) {
-                    ch.trySend(CapturedAudioFrame(f, 0L))
+                    ch.trySend(CapturedAudioFrame(conditioned, 0L))
                 } else {
-                    fEngine.originateVoice(f, 0L)
+                    fEngine.originateVoice(conditioned, 0L)
                 }
             }
         }

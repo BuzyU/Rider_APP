@@ -415,7 +415,7 @@ fun DeviceSetupScreen(
 
         val buttonLabel = when {
             convoyName == "GLOBAL" -> stringResource(R.string.action_done)
-            isHost -> stringResource(R.string.device_continue_to_lobby)
+            isHost -> stringResource(R.string.device_continue_to_ride)
             else -> stringResource(R.string.device_ready_to_join)
         }
 

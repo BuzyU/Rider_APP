@@ -401,6 +401,7 @@ class RoomViewModel private constructor(
     }
 
     init {
+        liveKitManager.resetConvoyEnded()
         liveKitManager.participants
             .onEach { incoming ->
                 incoming.forEach { p ->
@@ -511,14 +512,14 @@ class RoomViewModel private constructor(
                         prevOffline = nowOffline
                         val port = offlinePort ?: return@onEach
                         if (nowOffline) {
-                            val micOn = !liveKitManager.isUserMuted.value
-                            val deaf = liveKitManager.deafened.value
-                            val route = mapOnlineAudioDeviceToMeshRoute(audioDeviceRouter.activeDevice.value)
-                            port.setMicToggled(micOn)
-                            port.setDeafened(deaf)
-                            port.setAudioRoute(route)
+                            // VoiceSessionCoordinator.fallbackToMesh() owns atomic mic/VOX/deafen handoff
+                            // before pausing LiveKit; only mirror audio route if AudioDeviceRouter is still active.
+                            if (audioDeviceRouter.routerState.value != RouterState.IDLE) {
+                                val route = mapOnlineAudioDeviceToMeshRoute(audioDeviceRouter.activeDevice.value)
+                                port.setAudioRoute(route)
+                            }
                         } else {
-                            val micOn = port.micToggleOn.value
+                            val micOn = port.micToggleOn.value || port.voxEnabled.value
                             val deaf = port.deafened.value
                             liveKitManager.setUserMuted(!micOn)
                             liveKitManager.setDeafened(deaf)
@@ -626,6 +627,7 @@ class RoomViewModel private constructor(
     }
 
     fun joinRoom(roomName: String, userName: String) {
+        liveKitManager.resetConvoyEnded()
         val ride = activeRideRepository.state.value
         val effectiveRoomId = ride?.roomId?.takeIf { it.isNotBlank() } ?: roomName
         if (userName.isNotBlank()) {
@@ -771,7 +773,7 @@ class RoomViewModel private constructor(
 
     fun endRideForEveryone(roomName: String, onComplete: () -> Unit) {
         if (isOfflineEngineActive.value) {
-            leaveRoom(roomName)
+            leaveRoom(roomName, clearReason = com.ridervoice.state.ActiveRideRepository.ClearReason.ENDED_BY_HOST)
             onComplete()
             return
         }
@@ -785,7 +787,7 @@ class RoomViewModel private constructor(
                         android.util.Log.w("RoomViewModel", "Failed to broadcast convoy ended: ${e.message}")
                     }
                     networkDiagnosticsCollector.stopSession()
-                    leaveRoom(roomName)
+                    leaveRoom(roomName, clearReason = com.ridervoice.state.ActiveRideRepository.ClearReason.ENDED_BY_HOST)
                     onComplete()
                 } else {
                     val errorBody = res.errorBody()?.string()
@@ -800,7 +802,7 @@ class RoomViewModel private constructor(
             } catch (e: Exception) {
                 android.util.Log.e("RoomViewModel", "Failed to end ride on server: ${e.message}")
                 if (isOfflineEngineActive.value || liveKitManager.connectionState.value != ConnectionState.CONNECTED) {
-                    leaveRoom(roomName)
+                    leaveRoom(roomName, clearReason = com.ridervoice.state.ActiveRideRepository.ClearReason.ENDED_BY_HOST)
                     onComplete()
                     return@launch
                 }
@@ -845,7 +847,10 @@ class RoomViewModel private constructor(
         }
     }
 
-    fun leaveRoom(roomName: String? = null) {
+    fun leaveRoom(
+        roomName: String? = null,
+        clearReason: com.ridervoice.state.ActiveRideRepository.ClearReason = com.ridervoice.state.ActiveRideRepository.ClearReason.LEFT
+    ) {
         val targetRoom = roomName ?: activeRideRepository.state.value?.roomId ?: activeRideRepository.state.value?.displayName
         viewModelScope.launch {
             try {
@@ -860,7 +865,7 @@ class RoomViewModel private constructor(
                     android.util.Log.w("RoomViewModel", "Failed to call leaveLobby: ${e.message}")
                 }
             }
-            activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.LEFT)
+            activeRideRepository.clear(clearReason)
         }
         cleanup()
         liveKitManager.disconnect()

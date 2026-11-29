@@ -848,6 +848,7 @@ class LiveKitManager @Inject constructor(
                     DisconnectReason.ROOM_DELETED,
                     DisconnectReason.ROOM_CLOSED -> {
                         _convoyEnded.value = true
+                        activeRideRepository.clear(ActiveRideRepository.ClearReason.ENDED_BY_HOST)
                     }
                     DisconnectReason.DUPLICATE_IDENTITY -> {
                         appEvents.emitDuplicateIdentity(reasonName)
@@ -882,6 +883,7 @@ class LiveKitManager @Inject constructor(
                             )
                             if (isServer || isHostSender) {
                                 _convoyEnded.value = true
+                                activeRideRepository.clear(ActiveRideRepository.ClearReason.ENDED_BY_HOST)
                             } else {
                                 Log.w(TAG, "Dropping unauthorized CONVOY_ENDED from $senderIdentity")
                             }

@@ -28,6 +28,15 @@ class ActiveRideRepository @Inject constructor(
     enum class Phase { LOBBY, LIVE, ENDING }
     enum class ClearReason { LEFT, ENDED_BY_HOST, REMOVED, SIGNED_OUT, NOT_FOUND, TOKEN_FAILURE }
 
+    data class RecentConvoy(
+        val roomId: String,
+        val displayName: String,
+        val isHost: Boolean,
+        val phase: Phase,
+        val joinCode: String? = null,
+        val leftAtEpochMs: Long = System.currentTimeMillis()
+    )
+
     data class ActiveRide(
         val roomId: String,
         val displayName: String,
@@ -63,6 +72,8 @@ class ActiveRideRepository @Inject constructor(
 
     private val _state = MutableStateFlow<ActiveRide?>(restoreFromPrefs())
     val state: StateFlow<ActiveRide?> = _state.asStateFlow()
+    private val _recentConvoy = MutableStateFlow<RecentConvoy?>(restoreRecentConvoy())
+    val recentConvoy: StateFlow<RecentConvoy?> = _recentConvoy.asStateFlow()
     private val _lastEnded = MutableStateFlow<PostRideSnapshot?>(null)
     val lastEnded: StateFlow<PostRideSnapshot?> = _lastEnded.asStateFlow()
     private val _voiceServiceError = MutableStateFlow<String?>(null)
@@ -258,10 +269,166 @@ class ActiveRideRepository @Inject constructor(
                 endedBy = reason.name
             )
         }
+        if (reason == ClearReason.LEFT) {
+            val savedRecent = current?.let {
+                RecentConvoy(
+                    roomId = it.roomId,
+                    displayName = it.displayName,
+                    isHost = it.isHost,
+                    phase = it.phase,
+                    joinCode = it.joinCode,
+                    leftAtEpochMs = System.currentTimeMillis()
+                )
+            } ?: _recentConvoy.value
+            if (savedRecent != null) {
+                persistRecentConvoy(savedRecent)
+            }
+        } else {
+            clearRecentConvoy()
+        }
         _state.update { null }
         _voiceServiceError.value = null
         prefs?.saveString("active_ride_route_json", "")
         prefs?.clearActiveRide()
+    }
+
+    fun clearRecentConvoy() {
+        _recentConvoy.value = null
+        prefs?.saveString("recent_convoy_room_id", "")
+        prefs?.saveString("recent_convoy_display_name", "")
+        prefs?.saveString("recent_convoy_join_code", "")
+        prefs?.saveString("recent_convoy_phase", "")
+        prefs?.saveBoolean("recent_convoy_is_host", false)
+    }
+
+    suspend fun prepareRejoinRecentConvoy(): Result<RecentConvoy> {
+        val current = _state.value
+        if (current != null && current.phase != Phase.ENDING) {
+            return Result.success(
+                RecentConvoy(
+                    roomId = current.roomId,
+                    displayName = current.displayName,
+                    isHost = current.isHost,
+                    phase = current.phase,
+                    joinCode = current.joinCode
+                )
+            )
+        }
+        val recent = _recentConvoy.value
+            ?: return Result.failure(IllegalStateException("No recent convoy to rejoin"))
+        val targetRef = recent.roomId.ifBlank { recent.displayName }
+        return try {
+            val statusRes = api.getLobbyStatus(targetRef)
+            val code = statusRes.code()
+            val body = statusRes.body()
+            when {
+                code == 410 || code == 404 -> {
+                    clearRecentConvoy()
+                    Result.failure(IllegalStateException("This convoy has ended"))
+                }
+                code == 403 -> {
+                    val joinCode = recent.joinCode?.takeIf { it.isNotBlank() }
+                    if (joinCode != null) {
+                        val joinRes = api.joinLobbyUnified(
+                            com.ridervoice.models.LobbyJoinRequest(kind = "CODE", value = joinCode)
+                        )
+                        val joinBody = joinRes.body()
+                        if (joinRes.isSuccessful && joinBody != null) {
+                            enterLobby(
+                                roomId = joinBody.roomId ?: recent.roomId,
+                                name = joinBody.roomName,
+                                isHost = false,
+                                joinCode = joinCode,
+                                lkRoomName = joinBody.lkRoomName
+                            )
+                            applyTokenPayload(
+                                TokenPayload(
+                                    token = joinBody.token,
+                                    livekitUrl = joinBody.livekitUrl,
+                                    roomId = joinBody.roomId,
+                                    roomName = joinBody.roomName,
+                                    lkRoomName = joinBody.lkRoomName,
+                                    offlineBackupCode = joinBody.offlineBackupCode,
+                                    diagnosticsEnabled = joinBody.diagnosticsEnabled,
+                                    testNumber = joinBody.testNumber
+                                )
+                            )
+                            goLive()
+                            return Result.success(
+                                recent.copy(
+                                    roomId = joinBody.roomId ?: recent.roomId,
+                                    displayName = joinBody.roomName,
+                                    isHost = false,
+                                    phase = Phase.LIVE
+                                )
+                            )
+                        }
+                    }
+                    Result.failure(IllegalStateException("Unable to rejoin convoy ($code)"))
+                }
+                statusRes.isSuccessful && body != null -> {
+                    val livePhase = if (body.isRideStarted == true) Phase.LIVE else Phase.LOBBY
+                    val restoredHost = body.isHost ?: recent.isHost
+                    val restoredName = body.convoyName ?: recent.displayName
+                    val restoredId = body.roomId ?: recent.roomId
+                    enterLobby(
+                        roomId = restoredId,
+                        name = restoredName,
+                        isHost = restoredHost,
+                        joinCode = body.joinCode ?: recent.joinCode,
+                        lkRoomName = body.lkRoomName,
+                        hostUserId = body.host?.id
+                    )
+                    if (livePhase == Phase.LIVE) {
+                        goLive()
+                        runCatching {
+                            val tokRes = api.getJoinToken(
+                                com.ridervoice.models.JoinTokenRequest(
+                                    roomId = restoredId,
+                                    roomName = if (restoredId.isBlank()) restoredName else null
+                                )
+                            )
+                            val tb = tokRes.body()
+                            if (tokRes.isSuccessful && tb != null) {
+                                applyTokenPayload(
+                                    TokenPayload(
+                                        token = tb.token,
+                                        livekitUrl = tb.livekitUrl,
+                                        roomId = tb.roomId ?: restoredId,
+                                        roomName = tb.roomName ?: restoredName,
+                                        lkRoomName = tb.lkRoomName ?: body.lkRoomName,
+                                        offlineBackupCode = tb.offlineBackupCode ?: body.offlineBackupCode,
+                                        diagnosticsEnabled = tb.diagnosticsEnabled,
+                                        testNumber = tb.testNumber
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    Result.success(
+                        recent.copy(
+                            roomId = restoredId,
+                            displayName = restoredName,
+                            isHost = restoredHost,
+                            phase = livePhase,
+                            joinCode = body.joinCode ?: recent.joinCode
+                        )
+                    )
+                }
+                else -> Result.failure(IllegalStateException("Unable to reach convoy (HTTP $code)"))
+            }
+        } catch (_: Exception) {
+            enterLobby(
+                roomId = recent.roomId,
+                name = recent.displayName,
+                isHost = recent.isHost,
+                joinCode = recent.joinCode
+            )
+            if (recent.phase == Phase.LIVE) {
+                goLive()
+            }
+            Result.success(recent)
+        }
     }
 
     suspend fun validateOnStart() {
@@ -407,7 +574,37 @@ class ActiveRideRepository @Inject constructor(
         }
     }
 
+    private fun restoreRecentConvoy(): RecentConvoy? {
+        val roomId = prefs?.getString("recent_convoy_room_id", "")?.takeIf { it.isNotBlank() } ?: return null
+        val displayName = prefs.getString("recent_convoy_display_name", roomId).takeIf { it.isNotBlank() } ?: roomId
+        val joinCode = prefs.getString("recent_convoy_join_code", "").takeIf { it.isNotBlank() }
+        val isHost = prefs.getBoolean("recent_convoy_is_host", false)
+        val phaseName = prefs.getString("recent_convoy_phase", Phase.LIVE.name)
+        val phase = runCatching { Phase.valueOf(phaseName) }.getOrDefault(Phase.LIVE)
+        return RecentConvoy(roomId = roomId, displayName = displayName, isHost = isHost, phase = phase, joinCode = joinCode)
+    }
+
+    private fun persistRecentConvoy(recent: RecentConvoy) {
+        _recentConvoy.value = recent
+        prefs?.saveString("recent_convoy_room_id", recent.roomId)
+        prefs?.saveString("recent_convoy_display_name", recent.displayName)
+        prefs?.saveString("recent_convoy_join_code", recent.joinCode ?: "")
+        prefs?.saveBoolean("recent_convoy_is_host", recent.isHost)
+        prefs?.saveString("recent_convoy_phase", recent.phase.name)
+    }
+
     private fun persist(ride: ActiveRide) {
+        if (ride.phase != Phase.ENDING && ride.roomId.isNotBlank()) {
+            persistRecentConvoy(
+                RecentConvoy(
+                    roomId = ride.roomId,
+                    displayName = ride.displayName,
+                    isHost = ride.isHost,
+                    phase = ride.phase,
+                    joinCode = ride.joinCode
+                )
+            )
+        }
         prefs?.saveActiveRide(ride.roomId, ride.isHost, ride.lkRoomName)
         prefs?.saveString("active_ride_display_name", ride.displayName)
         prefs?.saveString("active_ride_phase", ride.phase.name)

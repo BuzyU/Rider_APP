@@ -224,8 +224,10 @@ fun NavGraph(
 
         composable(Routes.HOME) {
             val authVm: com.ridervoice.ui.viewmodels.AuthViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+            val homeVm: com.ridervoice.ui.viewmodels.HomeViewModel = androidx.hilt.navigation.compose.hiltViewModel()
             val meshSettingsVm: com.ridervoice.mesh.ui.MeshSettingsViewModel = androidx.hilt.navigation.compose.hiltViewModel()
             HomeScreen(
+                viewModel = homeVm,
                 onHostRideClick      = { navController.navigate(Routes.HOST_SETUP) },
                 onJoinRideClick      = { navController.navigate(Routes.JOIN_ROOM) },
                 onInvitesInboxClick  = { navController.navigate(Routes.INVITES_INBOX) },
@@ -237,8 +239,18 @@ fun NavGraph(
                 onDeviceSetupClick   = { navController.navigate(Routes.deviceSetupPath("GLOBAL", isHost = false)) },
                 onAccountClick       = { navController.navigate(Routes.ACCOUNT) },
 
-                onStartRideClick     = { roomName ->
-                    navController.navigate(Routes.deviceSetupPath(roomName, isHost = true))
+                onStartRideClick     = { _ ->
+                    homeVm.rejoinConvoy(
+                        onNavigateToLobby = { roomId ->
+                            navController.navigate(Routes.lobbyPath(roomId))
+                        },
+                        onNavigateToRide = { rideName, isHost ->
+                            navController.navigate(Routes.deviceSetupPath(rideName, isHost = isHost))
+                        },
+                        onUnavailable = { reason ->
+                            feedbackController.showInfo(reason)
+                        }
+                    )
                 },
                 onLogoutSuccess      = {
                     meshSettingsVm.clearAllOnSignOut()
@@ -280,7 +292,8 @@ fun NavGraph(
                 navArgument("name") { type = NavType.StringType; defaultValue = ""; nullable = true }
             )
         ) { back ->
-            val convoyName = back.arguments?.getString("convoyName") ?: ""
+            val rawConvoyName = back.arguments?.getString("convoyName") ?: ""
+            val convoyName = try { android.net.Uri.decode(rawConvoyName) } catch (e: Exception) { rawConvoyName }
             LobbyScreen(
                 convoyName   = convoyName,
                 onStartRide  = { isHost ->

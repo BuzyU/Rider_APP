@@ -501,11 +501,17 @@
     <string name="home_join_subtitle">Code or link</string>
     <string name="home_inbox_subtitle">Ride invitations</string>
     <string name="home_live_convoy">LIVE CONVOY</string>
+    <string name="home_lobby_waiting">LOBBY WAITING</string>
+    <string name="home_recent_convoy">RECENT CONVOY</string>
     <string name="home_convoy_status">CONVOY STATUS</string>
     <string name="home_audio_live">Audio Live</string>
+    <string name="home_audio_paused">Tap to Rejoin</string>
     <string name="home_no_active_convoy">No active convoy</string>
     <string name="home_no_active_convoy_desc">Create a ride or join with a code to connect with your group.</string>
     <string name="home_join_convoy">Join Convoy</string>
+    <string name="home_rejoin_convoy">Rejoin Convoy</string>
+    <string name="home_return_to_lobby">Return to Lobby</string>
+    <string name="home_recent_convoy_desc">Left by mistake? Tap to rejoin your convoy</string>
     <string name="home_emergency_sos_upper">EMERGENCY SOS</string>
     <string name="account_loading">Loading profile...</string>
     <string name="cd_user_profile_picture">User Profile Picture</string>
@@ -542,6 +548,7 @@
     <string name="device_status_active">Active</string>
     <string name="device_open_bt_settings">Open Bluetooth Settings</string>
     <string name="device_continue_to_lobby">Continue to lobby</string>
+    <string name="device_continue_to_ride">Continue to ride</string>
     <string name="device_ready_to_join">Ready to join convoy</string>
     <string name="cd_warning_hazard">Warning Hazard</string>
     <string name="sos_beacon_badge">Emergency SOS</string>

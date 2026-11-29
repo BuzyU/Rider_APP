@@ -468,11 +468,15 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(Moss)
+                                        .background(if (liveState.isRecentRejoinOnly || liveState.activeRideIsLobby) Pop else Moss)
                                 )
                                 Spacer(modifier = Modifier.width(7.dp))
                                 Text(
-                                    text = stringResource(R.string.home_live_convoy),
+                                    text = when {
+                                        liveState.isRecentRejoinOnly -> stringResource(R.string.home_recent_convoy)
+                                        liveState.activeRideIsLobby -> stringResource(R.string.home_lobby_waiting)
+                                        else -> stringResource(R.string.home_live_convoy)
+                                    },
                                     color = InkSecondary,
                                     style = MaterialTheme.typography.labelSmall,
                                     letterSpacing = 0.9.sp,
@@ -480,12 +484,16 @@ fun HomeScreen(
                                 )
                             }
                             Surface(
-                                color = MossContainer,
+                                color = if (liveState.isRecentRejoinOnly || liveState.activeRideIsLobby) PopContainer else MossContainer,
                                 shape = RoundedCornerShape(RvRadius.pill)
                             ) {
                                 Text(
-                                    text = stringResource(R.string.home_audio_live),
-                                    color = Moss,
+                                    text = if (liveState.isRecentRejoinOnly || liveState.activeRideIsLobby) {
+                                        stringResource(R.string.home_audio_paused)
+                                    } else {
+                                        stringResource(R.string.home_audio_live)
+                                    },
+                                    color = if (liveState.isRecentRejoinOnly || liveState.activeRideIsLobby) Pop else Moss,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
@@ -551,6 +559,18 @@ fun HomeScreen(
                                 }
                             }
 
+                            if (liveState.isRecentRejoinOnly) {
+                                TextButton(
+                                    onClick = { viewModel.dismissRecentConvoy() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_close),
+                                        color = InkSecondary,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
                             Button(
                                 onClick = {
                                     if (liveState.activeRideName.isNotBlank()) {
@@ -566,7 +586,11 @@ fun HomeScreen(
                                 modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                             ) {
                                 Text(
-                                    text = stringResource(R.string.home_join_convoy),
+                                    text = when {
+                                        liveState.isRecentRejoinOnly -> stringResource(R.string.home_rejoin_convoy)
+                                        liveState.activeRideIsLobby -> stringResource(R.string.home_return_to_lobby)
+                                        else -> stringResource(R.string.home_join_convoy)
+                                    },
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))

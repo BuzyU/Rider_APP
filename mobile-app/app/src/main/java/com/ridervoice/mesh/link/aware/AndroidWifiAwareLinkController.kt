@@ -431,7 +431,12 @@ class AndroidWifiAwareLinkController(
         if (!gateOpen()) return false
         val channel = findChannelForEndpoint(endpoint) ?: return false
         val sock = channel.socket ?: return false
-        val peerAddr = channel.peerIpv6 ?: return false
+        val rawPeerAddr = channel.peerIpv6 ?: return false
+        val peerAddr = if (rawPeerAddr is Inet6Address && rawPeerAddr.isLinkLocalAddress && rawPeerAddr.scopeId == 0) {
+            scopeIpv6Address(rawPeerAddr, channel.ifaceName)
+        } else {
+            rawPeerAddr
+        }
         val targetPort = if (channel.peerUdpPort > 0) channel.peerUdpPort else endpoint.port
         if (targetPort <= 0) return false
         return try {
@@ -1263,23 +1268,21 @@ class AndroidWifiAwareLinkController(
                 var readyPort = 0
                 synchronized(channelLock) {
                     if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
-                    if (channel.ifaceName != iface) {
-                        channel.ifaceName = iface
-                        val curAddr = channel.peerIpv6
-                        if (curAddr is Inet6Address && curAddr.isLinkLocalAddress && curAddr.scopeId == 0) {
-                            val scoped = scopeIpv6Address(curAddr, iface)
-                            if (scoped !== curAddr) {
-                                channel.peerIpv6 = scoped
-                                val port = if (channel.peerUdpPort > 0) channel.peerUdpPort else channel.localPort
-                                val host = scoped.hostAddress
-                                if (host != null && port > 0) {
-                                    val ep = MeshEndpoint(host, port)
-                                    channel.activeEndpoint?.let { channelByEndpoint.remove(it) }
-                                    channel.activeEndpoint = ep
-                                    channelByEndpoint[ep] = channel
-                                    endpointChanged = true
-                                    readyPort = port
-                                }
+                    channel.ifaceName = iface
+                    val curAddr = channel.peerIpv6
+                    if (curAddr is Inet6Address && curAddr.isLinkLocalAddress && curAddr.scopeId == 0) {
+                        val scoped = scopeIpv6Address(curAddr, iface)
+                        if (scoped !== curAddr) {
+                            channel.peerIpv6 = scoped
+                            val port = channel.peerUdpPort
+                            val host = scoped.hostAddress
+                            if (host != null && port > 0) {
+                                val ep = MeshEndpoint(host, port)
+                                channel.activeEndpoint?.let { channelByEndpoint.remove(it) }
+                                channel.activeEndpoint = ep
+                                channelByEndpoint[ep] = channel
+                                endpointChanged = true
+                                readyPort = port
                             }
                         }
                     }
@@ -1336,7 +1339,8 @@ class AndroidWifiAwareLinkController(
             if (portFromInfo > 0 && (channel.isInitiator || channel.peerUdpPort <= 0)) {
                 channel.peerUdpPort = portFromInfo
             }
-            effectivePort = if (channel.peerUdpPort > 0) channel.peerUdpPort else channel.localPort
+            effectivePort = channel.peerUdpPort
+            if (effectivePort <= 0) return
             val host = scopedAddr.hostAddress ?: return
             val ep = MeshEndpoint(host, effectivePort)
             isNewEp = channel.activeEndpoint == null || channel.activeEndpoint != ep
@@ -1374,13 +1378,18 @@ class AndroidWifiAwareLinkController(
                     rxCount.incrementAndGet()
                     rxBytes.addAndGet(pkt.length.toLong())
                     val srcAddr = pkt.address ?: continue
-                    val host = srcAddr.hostAddress ?: continue
+                    val scopedSrcAddr = if (srcAddr is Inet6Address && srcAddr.isLinkLocalAddress && srcAddr.scopeId == 0) {
+                        scopeIpv6Address(srcAddr, channel.ifaceName)
+                    } else {
+                        srcAddr
+                    }
+                    val host = scopedSrcAddr.hostAddress ?: continue
                     val ep = MeshEndpoint(host, pkt.port)
                     var epUpdated = false
                     synchronized(channelLock) {
                         if (!channel.unregistered.get() && channelsByPeerId[channel.peerId] === channel) {
                             if (channel.peerIpv6 == null) {
-                                channel.peerIpv6 = srcAddr
+                                channel.peerIpv6 = scopedSrcAddr
                             }
                             if (channel.peerUdpPort <= 0 && pkt.port > 0) {
                                 channel.peerUdpPort = pkt.port

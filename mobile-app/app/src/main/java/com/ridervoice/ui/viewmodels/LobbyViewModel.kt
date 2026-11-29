@@ -279,7 +279,7 @@ class LobbyViewModel @Inject constructor(
 
     fun startPolling(roomName: String) {
         val currentRide = activeRideRepository.state.value
-        if (currentRide != null && currentRide.roomId != roomName) {
+        if (currentRide != null && currentRide.roomId != roomName && currentRide.displayName != roomName) {
             // Room switch: purge prior room's offline session per WP-129 / FX-04
             sessionHolder.clearAll()
             configCoordinator.reset()

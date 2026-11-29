@@ -501,11 +501,17 @@
     <string name="home_join_subtitle">कोड या लिंक</string>
     <string name="home_inbox_subtitle">राइड आमंत्रण</string>
     <string name="home_live_convoy">लाइव राइड</string>
+    <string name="home_lobby_waiting">लॉबी प्रतीक्षा</string>
+    <string name="home_recent_convoy">हाल की राइड</string>
     <string name="home_convoy_status">राइड स्थिति</string>
     <string name="home_audio_live">ऑडियो लाइव</string>
+    <string name="home_audio_paused">फिर से जुड़ने के लिए टैप करें</string>
     <string name="home_no_active_convoy">कोई सक्रिय राइड नहीं</string>
     <string name="home_no_active_convoy_desc">अपने ग्रुप से जुड़ने के लिए नई राइड बनाएं या कोड से शामिल हों।</string>
     <string name="home_join_convoy">राइड में जुड़ें</string>
+    <string name="home_rejoin_convoy">राइड में फिर से जुड़ें</string>
+    <string name="home_return_to_lobby">लॉबी में लौटें</string>
+    <string name="home_recent_convoy_desc">गलती से निकल गए? राइड में फिर से जुड़ने के लिए टैप करें</string>
     <string name="home_emergency_sos_upper">आपातकालीन SOS</string>
     <string name="account_loading">प्रोफ़ाइल लोड हो रही है...</string>
     <string name="cd_user_profile_picture">उपयोगकर्ता प्रोफ़ाइल फ़ोटो</string>
@@ -542,6 +548,7 @@
     <string name="device_status_active">सक्रिय</string>
     <string name="device_open_bt_settings">Bluetooth सेटिंग्स खोलें</string>
     <string name="device_continue_to_lobby">लॉबी में आगे बढ़ें</string>
+    <string name="device_continue_to_ride">राइड में आगे बढ़ें</string>
     <string name="device_ready_to_join">राइड में शामिल होने के लिए तैयार</string>
     <string name="cd_warning_hazard">खतरे की चेतावनी</string>
     <string name="sos_beacon_badge">आपातकालीन SOS</string>

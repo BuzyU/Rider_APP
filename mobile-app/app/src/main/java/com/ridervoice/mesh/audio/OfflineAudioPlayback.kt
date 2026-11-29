@@ -117,7 +117,7 @@ class OfflineAudioPlayback(
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(calculateAudioTrackBufferSize(minBuf))
+                    .setBufferSizeInBytes(maxOf(minBuf, MeshConfig.BYTES_PER_FRAME * 4))
                     .setTransferMode(AudioTrack.MODE_STREAM)
 
                 if (android.os.Build.VERSION.SDK_INT >= 26) {
@@ -148,6 +148,13 @@ class OfflineAudioPlayback(
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             } catch (_: Exception) {}
             val silenceBuf = ByteArray(MeshConfig.BYTES_PER_FRAME)
+            val rxProcessor = VoiceAudioProcessor(
+                enableHighPass = false,
+                targetRms = 6_400.0,
+                minSpeechRms = 220.0,
+                minGain = 1.0,
+                maxGain = 2.4
+            )
             var nextTickNs = nanoClock()
             var lastTrackUnderrunCheckNs = 0L
             try {
@@ -164,7 +171,12 @@ class OfflineAudioPlayback(
                     _activeSpeakers.value = speakers
 
                     val hadMidTalkspurt = jitterManager.hadMidTalkspurtConcealment()
-                    val toWrite = if (mixed != null && !isDeaf) mixed else silenceBuf
+                    val toWrite = if (mixed != null && !isDeaf) {
+                        rxProcessor.processFrame(mixed, inPlace = false)
+                    } else {
+                        rxProcessor.onSilence()
+                        silenceBuf
+                    }
                     val written = sink.write(toWrite, 0, toWrite.size)
                     if (written < 0) {
                         concealedMidTalkspurt++

@@ -1,3 +1,23 @@
+## RiderVoice v0.0.3.31 Release Notes
+
+RiderVoice **v0.0.3.31** fixes bidirectional offline mesh voice transmission, preserves active & recently left convoys for instant rejoin after Continue/Lobby navigation, eliminates TTS switch cue truncation, and upgrades offline speech clarity and loudness with lightweight noise/gain conditioning.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.31` |
+| **Version Code** | `3031` |
+| **Release Tag** | `v0.0.3.31` |
+| **Download APK** | `Rider_APP-v0.0.3.31.apk` |
+
+### What's new
+- **Bidirectional Offline Voice & Symmetric Link Fixes**: Preserved unmuted mic and VOX open-mic intent in `LiveKitVoiceTransport` / `VoiceSessionCoordinator` even when one device loses LiveKit connectivity first, stopped `RoomViewModel` from overwriting post-pause mute/deafen/Earpiece state on offline handoff, added `HardwareFailed` retries (`2x120ms`) in `OfflineMeshVoiceTransport.applyCaptureLocked`, and fixed IPv6 link-local scoping & `peerUdpPort` readiness in `AndroidWifiAwareLinkController`
+- **Lobby -> Device Setup -> Ride Continuity & Recent Convoy Rejoin**: Synchronously reset stale `LiveKitManager.convoyEnded` flags in `RoomViewModel` init/`joinRoom`, prevented `LobbyViewModel.startPolling(convoyName)` from clearing newly created `roomId` rides or pushing duplicate `DeviceSetupScreen` instances, updated button label to `Continue to ride`, retained `RecentConvoy` after `ClearReason.LEFT` (clearing cleanly on `ENDED_BY_HOST`/`REMOVED`), and wired one-tap Rejoin on `HomeScreen` / `HomeViewModel`
+- **Clear Switch Voice Announcements**: Declared `TTS_SERVICE` `<queries>` in `AndroidManifest.xml`, switched `AndroidMeshAudioCuePlayer` to `QUEUE_ADD` for progressive `STARTING_* -> *_ACTIVE/RECOVERED` cues, guarded `UtteranceProgressListener.onStop` focus release by `utteranceId`, and selected BT HFP/SCO vs navigation guidance audio attributes cleanly
+- **Lightweight High-Clarity Offline Speech & Anti-Jitter**: Added `VoiceAudioProcessor` (80 Hz wind/DC high-pass filter, noise-floor-gated TX/RX adaptive makeup AGC, soft-knee tanh limiter, and 4 ms silence-edge crossfade), processed VOX pre-roll frames consistently, increased `OPUS_BITRATE_BPS` to `20_000` (`OPUS_COMPLEXITY = 6`, `packetLossPercent = 15`) within the 150 B datagram budget, and doubled `AudioTrack` ring buffer to 4 frames (`80 ms`)
+- **Verification**: Full test suite (`testDebugUnitTest`), `lintDebug`, `assembleDebug`, `assembleRelease`, `verifyReleaseOfflineMeshFlags`, `mesh-commit-guard`, and `mesh-invariants` verified at `0.0.3.31` (`3031`)
+
+---
+
 ## RiderVoice v0.0.3.30 Release Notes
 
 RiderVoice **v0.0.3.30** stabilizes the unified **Wi-Fi Aware + BLE L2CAP pure-chain** offline mesh across Aware-only, BLE-only, and mixed phone groups, fixes real-device audio handoff & Wi-Fi roam recovery, and eliminates status pill flickering.

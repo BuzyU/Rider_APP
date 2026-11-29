@@ -164,6 +164,9 @@ object MeshModule {
         voxRunningCheck = {
             securePreferences.getBoolean("settings_open_mic", true) &&
                 liveKitManager.connectionState.value == ConnectionState.CONNECTED
+        },
+        openMicPreferred = {
+            securePreferences.getBoolean("settings_open_mic", true)
         }
     )
 

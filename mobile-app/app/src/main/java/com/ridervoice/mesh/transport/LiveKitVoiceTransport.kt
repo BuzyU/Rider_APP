@@ -72,7 +72,8 @@ class LiveKitVoiceTransport(
     private val onAudioRouteChanged: (AudioRoute) -> Unit = {},
     private val gateAllowed: () -> Boolean = { OfflineMeshGate.isOfflineAllowed() },
     private val settingsFlow: StateFlow<MeshSettingsSnapshot>? = null,
-    dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default
+    dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
+    private val openMicPreferred: () -> Boolean = { false }
 ) : VoiceTransport {
 
     constructor(
@@ -84,14 +85,16 @@ class LiveKitVoiceTransport(
         onAudioRouteChanged: (AudioRoute) -> Unit = {},
         gateAllowed: () -> Boolean = { OfflineMeshGate.isOfflineAllowed() },
         settingsFlow: StateFlow<MeshSettingsSnapshot>? = OfflineMeshGate.settingsFlow,
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
+        openMicPreferred: () -> Boolean = { false }
     ) : this(
         LiveKitManagerPort(liveKitManager, voxStopper, voxRestarter, voxRunningCheck),
         audioOwnershipArbiter,
         onAudioRouteChanged,
         gateAllowed,
         settingsFlow,
-        dispatcher
+        dispatcher,
+        openMicPreferred
     )
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -124,10 +127,23 @@ class LiveKitVoiceTransport(
     @Volatile private var savedDeafenedBeforePause: Boolean = false
     @Volatile var savedVoxRunningBeforePause: Boolean = false
         private set
+    @Volatile private var voxWasActiveWhileConnected: Boolean = false
+    @Volatile private var micToggleWasOnWhileConnected: Boolean = false
     val isVoxRunning: Boolean
         get() = liveKitPort.isVoxRunning
     @Volatile var pausedByCoordinator: Boolean = false
         private set
+
+    fun hadMicWantedBeforeLoss(): Boolean =
+        _micState.value == MicState.ON ||
+            explicitUserMicEnabled == true ||
+            (micToggleWasOnWhileConnected && !liveKitPort.isUserMuted.value && explicitUserMicEnabled != false)
+
+    fun hadVoxActiveBeforeLoss(): Boolean =
+        isVoxRunning ||
+            savedVoxRunningBeforePause ||
+            voxWasActiveWhileConnected ||
+            (openMicPreferred() && !liveKitPort.isUserMuted.value && explicitUserMicEnabled != false)
 
     init {
         if (settingsFlow != null) {
@@ -195,6 +211,10 @@ class LiveKitVoiceTransport(
                         } else {
                             // Never call liveKitPort.setUserMuted(!userMicEnabled) during normal online operation!
                             // LiveKitManager is authoritative for online mute state unless paused by coordinator.
+                            if (conn == ConnectionState.CONNECTED) {
+                                if (liveKitPort.isVoxRunning) voxWasActiveWhileConnected = true
+                                if (_micState.value == MicState.ON) micToggleWasOnWhileConnected = true
+                            }
                             if (audioOwnershipArbiter.owner.value != AudioOwner.OFFLINE_MESH) {
                                 audioOwnershipArbiter.claimLiveKit()
                             }
@@ -323,6 +343,8 @@ class LiveKitVoiceTransport(
     fun resetCoordinatorPauseOnRideEnd() {
         pausedByCoordinator = false
         savedVoxRunningBeforePause = false
+        voxWasActiveWhileConnected = false
+        micToggleWasOnWhileConnected = false
         explicitMicOverrideWhilePaused = null
         explicitUserMicEnabled = null
     }

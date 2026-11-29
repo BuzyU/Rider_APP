@@ -150,6 +150,7 @@ fun LobbyScreen(
             pendingStartRideAllowSolo = null
             if (allowSolo != null) {
                 viewModel.startRide(convoyName, allowSolo = allowSolo, onStartSuccess = {
+                    navigatedToRide.value = true
                     onStartRide(true)
                 })
             }
@@ -170,6 +171,7 @@ fun LobbyScreen(
                 pendingStartRideAllowSolo = null
                 if (allowSolo != null) {
                     viewModel.startRide(convoyName, allowSolo = allowSolo, onStartSuccess = {
+                        navigatedToRide.value = true
                         onStartRide(true)
                     })
                 }
@@ -231,6 +233,7 @@ fun LobbyScreen(
                 showStartAloneDialog = false
                 if (MandatoryLocationGate.evaluate(context) == LocationGateStatus.READY) {
                     viewModel.startRide(convoyName, allowSolo = true, onStartSuccess = {
+                        navigatedToRide.value = true
                         onStartRide(true)
                     })
                 } else {
@@ -421,6 +424,7 @@ fun LobbyScreen(
                                             showStartAloneDialog = true
                                         } else {
                                             viewModel.startRide(convoyName, allowSolo = false, onStartSuccess = {
+                                                navigatedToRide.value = true
                                                 onStartRide(true)
                                             })
                                         }

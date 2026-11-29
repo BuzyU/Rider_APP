@@ -96,7 +96,7 @@ class OpusVoiceEncoder(
         enc.complexity = comp
         enc.useDTX = true
         enc.useInbandFEC = true
-        enc.packetLossPercent = 10
+        enc.packetLossPercent = 15
         enc.useVBR = true
         return enc
     }

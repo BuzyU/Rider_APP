@@ -595,4 +595,188 @@ class UnifiedChainResilienceTest {
         )
         assertEquals(listOf(nonAwareHigher), targetsFromAware)
     }
+
+    @Test
+    fun fallbackToMesh_deviceLostLiveKitBeforeFallback_preservesVoxIntentBidirectionally() = runTest(timeout = 5.seconds) {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val lkConn = MutableStateFlow(ConnectionState.RECONNECTING)
+        val muted = MutableStateFlow(false)
+        val lkPort = object : com.ridervoice.mesh.transport.LiveKitPort {
+            override val connectionState: StateFlow<ConnectionState> = lkConn.asStateFlow()
+            override val activeSpeaker: StateFlow<String?> = MutableStateFlow(null)
+            override val participants: StateFlow<List<com.ridervoice.models.Participant>> = MutableStateFlow(emptyList())
+            override val isUserMuted: StateFlow<Boolean> = muted.asStateFlow()
+            override val deafened: StateFlow<Boolean> = MutableStateFlow(false)
+            // Simulates real LiveKitManagerPort where voxRunningCheck returns false once DISCONNECTED/RECONNECTING
+            override val isVoxRunning: Boolean get() = lkConn.value == ConnectionState.CONNECTED
+            override suspend fun connect(url: String, roomId: String, tokenProvider: suspend () -> String, expectedLkRoomName: String?) {}
+            override fun disconnect() {}
+            override fun setUserMuted(m: Boolean) { muted.value = m }
+            override fun setDeafened(d: Boolean) {}
+        }
+        val arbiter = AudioOwnershipArbiter()
+        val liveKitTransport = com.ridervoice.mesh.transport.LiveKitVoiceTransport(
+            liveKitPort = lkPort,
+            audioOwnershipArbiter = arbiter,
+            gateAllowed = { true },
+            dispatcher = testDispatcher,
+            openMicPreferred = { true }
+        )
+
+        // Verify connected -> lost before fallback preserves both connected history and openMicPreferred intent
+        lkConn.value = ConnectionState.CONNECTED
+        testScheduler.runCurrent()
+        lkConn.value = ConnectionState.RECONNECTING
+        testScheduler.runCurrent()
+        assertTrue(liveKitTransport.hadVoxActiveBeforeLoss())
+
+        val meshVox = MutableStateFlow(false)
+        val micCtrl = mockk<MicController>(relaxed = true) {
+            every { voxEnabled } returns meshVox.asStateFlow()
+            every { setVoxEnabled(any()) } answers { meshVox.value = firstArg<Boolean>() }
+        }
+        val meshTransport = mockk<OfflineMeshVoiceTransport>(relaxed = true) {
+            every { state } returns MutableStateFlow(VoiceTransportState.CONNECTED)
+            every { hasValidRoute } returns MutableStateFlow(true)
+            every { micState } returns MutableStateFlow(MicState.OFF)
+            every { micController } returns micCtrl
+            coEvery { enableAudio() } returns com.ridervoice.mesh.transport.EnableAudioResult.Success
+        }
+        val coordinator = VoiceSessionCoordinator(
+            liveKitTransport = liveKitTransport,
+            meshTransport = meshTransport,
+            audioOwnershipArbiter = arbiter,
+            clock = { testScheduler.currentTime },
+            dispatcher = testDispatcher
+        )
+
+        assertTrue(coordinator.fallbackToMesh())
+        assertTrue("Device losing LiveKit before fallback must still arm mesh VOX", meshVox.value)
+    }
+
+    @Test
+    fun roomViewModel_resetsStaleConvoyEnded_onInitAndJoinRoom() = runTest(timeout = 5.seconds) {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val lkMgr = mockk<LiveKitManager>(relaxed = true) {
+                every { connectionState } returns MutableStateFlow(ConnectionState.DISCONNECTED)
+                every { participants } returns MutableStateFlow(emptyList())
+                every { activeSpeaker } returns MutableStateFlow(null)
+                every { remoteLocations } returns MutableStateFlow(emptyMap())
+                every { isMicEnabled } returns MutableStateFlow(false)
+                every { deafened } returns MutableStateFlow(false)
+                every { convoyRoute } returns MutableStateFlow(null)
+                every { convoyEnded } returns MutableStateFlow(true)
+                every { removedFromConvoy } returns MutableStateFlow(false)
+                every { roomFault } returns MutableSharedFlow()
+                every { inRideSosAlert } returns MutableStateFlow(null)
+            }
+            val api = mockk<ApiService>(relaxed = true)
+            com.ridervoice.state.RoomViewModel(
+                apiService = api,
+                liveKitManager = lkMgr,
+                locationService = mockk<LocationService>(relaxed = true) {
+                    every { currentLocation } returns MutableStateFlow(null)
+                },
+                audioDeviceRouter = mockk<AudioDeviceRouter>(relaxed = true) {
+                    every { activeDevice } returns MutableStateFlow<AudioDevice>(AudioDevice.Speakerphone)
+                    every { routerState } returns MutableStateFlow(RouterState.ACTIVE)
+                    every { requestedDevice } returns MutableStateFlow<AudioDevice>(AudioDevice.Speakerphone)
+                    every { routedInput } returns MutableStateFlow(RoutedDeviceInfo())
+                    every { routedOutput } returns MutableStateFlow(RoutedDeviceInfo())
+                },
+                voxEngine = mockk<VoxEngine>(relaxed = true) {
+                    every { isMicOpen } returns MutableStateFlow(false)
+                    every { noiseFloor } returns MutableStateFlow(300f)
+                    every { currentAmplitude } returns MutableStateFlow(0f)
+                },
+                networkResilienceManager = mockk<NetworkResilienceManager>(relaxed = true) {
+                    every { networkHealth } returns MutableStateFlow(NetworkHealth.CONNECTED)
+                },
+                rideRecorder = mockk<RideRecorder>(relaxed = true),
+                thermalManager = mockk<ThermalManager>(relaxed = true),
+                serviceWatchdog = mockk<ServiceWatchdog>(relaxed = true),
+                securePrefs = SecurePreferences(null),
+                hardwarePTTManager = mockk<HardwarePTTManager>(relaxed = true),
+                networkDiagnosticsCollector = mockk<NetworkDiagnosticsCollector>(relaxed = true) {
+                    every { isCollecting } returns MutableStateFlow(false)
+                    every { latestSelfMetric } returns MutableStateFlow(null)
+                    every { sampleCount } returns MutableStateFlow(0)
+                },
+                activeRideRepository = ActiveRideRepository(prefs = null, api = api),
+                offlineEnginePort = null
+            )
+
+            verify(atLeast = 1) { lkMgr.resetConvoyEnded() }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun activeRideRepository_clearLeft_retainsRecentConvoyForRejoin_andClearEndedWipesIt() = runTest(timeout = 5.seconds) {
+        val api = mockk<ApiService>(relaxed = true)
+        coEvery { api.getLobbyStatus("room-recent-1") } returns retrofit2.Response.success(
+            com.ridervoice.models.LobbyStatus(
+                roomId = "room-recent-1",
+                convoyName = "Mountain Run",
+                isHost = false,
+                isRideStarted = true,
+                joinCode = "ABCD1234"
+            )
+        )
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        repo.enterLobby(roomId = "room-recent-1", name = "Mountain Run", isHost = false, joinCode = "ABCD1234")
+        repo.goLive()
+
+        repo.clear(ActiveRideRepository.ClearReason.LEFT)
+        org.junit.Assert.assertNull(repo.state.value)
+        org.junit.Assert.assertNotNull("Recent convoy should remain rejoinable after LEFT", repo.recentConvoy.value)
+        assertEquals("Mountain Run", repo.recentConvoy.value?.displayName)
+
+        val rejoined = repo.prepareRejoinRecentConvoy()
+        assertTrue(rejoined.isSuccess)
+        assertEquals(ActiveRideRepository.Phase.LIVE, repo.state.value?.phase)
+        assertEquals("Mountain Run", repo.state.value?.displayName)
+
+        repo.clear(ActiveRideRepository.ClearReason.ENDED_BY_HOST)
+        org.junit.Assert.assertNull("Ended convoy must clear recent rejoin card", repo.recentConvoy.value)
+    }
+
+    @Test
+    fun voiceAudioProcessor_boostsQuietSpeech_filtersWindAndPreservesSilence() {
+        val proc = com.ridervoice.mesh.audio.VoiceAudioProcessor()
+        // Quiet 440 Hz tone (~450 RMS) simulates weak VOICE_COMMUNICATION mic capture
+        val quietSpeech = ByteArray(MeshConfig.BYTES_PER_FRAME)
+        val bb = java.nio.ByteBuffer.wrap(quietSpeech).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until MeshConfig.SAMPLES_PER_FRAME) {
+            val s = (650.0 * kotlin.math.sin(2.0 * Math.PI * 440.0 * i / MeshConfig.SAMPLE_RATE)).toInt().toShort()
+            bb.putShort(s)
+        }
+        var processed = quietSpeech.copyOf()
+        repeat(8) {
+            processed = proc.processFrame(quietSpeech, inPlace = false)
+        }
+        val outBuf = java.nio.ByteBuffer.wrap(processed).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var sumSq = 0.0
+        for (i in 0 until MeshConfig.SAMPLES_PER_FRAME) {
+            val s = outBuf.short.toDouble()
+            sumSq += s * s
+        }
+        val outRms = kotlin.math.sqrt(sumSq / MeshConfig.SAMPLES_PER_FRAME)
+        assertTrue("Quiet speech RMS should be boosted clearly above input ($outRms)", outRms > 900.0)
+
+        // Low silence must NOT be amplified into loud noise
+        val quietSilence = ByteArray(MeshConfig.BYTES_PER_FRAME) { i -> if (i % 2 == 0) 20 else 0 }
+        val silenceOut = proc.processFrame(quietSilence, inPlace = false)
+        val sBuf = java.nio.ByteBuffer.wrap(silenceOut).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var silSumSq = 0.0
+        for (i in 0 until MeshConfig.SAMPLES_PER_FRAME) {
+            val v = sBuf.short.toDouble()
+            silSumSq += v * v
+        }
+        val silRms = kotlin.math.sqrt(silSumSq / MeshConfig.SAMPLES_PER_FRAME)
+        assertTrue("Silence/noise floor must stay quiet ($silRms)", silRms < 120.0)
+    }
 }

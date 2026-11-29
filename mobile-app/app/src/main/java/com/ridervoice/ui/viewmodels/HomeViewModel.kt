@@ -16,6 +16,10 @@ import javax.inject.Inject
 data class HomeState(
     val hasActiveRide: Boolean = false,
     val activeRideName: String = "",
+    val activeRideRoomId: String = "",
+    val activeRideIsHost: Boolean = false,
+    val activeRideIsLobby: Boolean = false,
+    val isRecentRejoinOnly: Boolean = false,
     val activeRideSubtitle: String = "Start or join a ride to connect",
     val deviceName: String = "No Device",
     val deviceStatus: String = "Tap to configure",
@@ -62,20 +66,37 @@ class HomeViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            activeRideRepository.state.collectLatest { ride ->
-                val isLive = ride != null && ride.phase == com.ridervoice.state.ActiveRideRepository.Phase.LIVE
-                val isLobby = ride != null && ride.phase == com.ridervoice.state.ActiveRideRepository.Phase.LOBBY
-                _uiState.value = _uiState.value.copy(
-                    hasActiveRide = isLive,
-                    activeRideName = ride?.displayName ?: "",
-                    activeRideSubtitle = when {
-                        isLive -> "Currently sharing location & audio"
-                        isLobby -> "Waiting in lobby"
-                        else -> "Start or join a ride to connect"
-                    }
-                )
-            }
+            kotlinx.coroutines.flow.combine(
+                activeRideRepository.state,
+                activeRideRepository.recentConvoy
+            ) { ride, recent -> ride to recent }
+                .collectLatest { (ride, recent) ->
+                    applyRideSnapshot(ride, recent)
+                }
         }
+    }
+
+    private fun applyRideSnapshot(
+        ride: com.ridervoice.state.ActiveRideRepository.ActiveRide?,
+        recent: com.ridervoice.state.ActiveRideRepository.RecentConvoy?
+    ) {
+        val isLive = ride != null && ride.phase == com.ridervoice.state.ActiveRideRepository.Phase.LIVE
+        val isLobby = ride != null && ride.phase == com.ridervoice.state.ActiveRideRepository.Phase.LOBBY
+        val canRejoinRecent = !isLive && !isLobby && recent != null
+        _uiState.value = _uiState.value.copy(
+            hasActiveRide = isLive || isLobby || canRejoinRecent,
+            activeRideName = ride?.displayName ?: recent?.displayName ?: "",
+            activeRideRoomId = ride?.roomId ?: recent?.roomId ?: "",
+            activeRideIsHost = ride?.isHost ?: recent?.isHost ?: false,
+            activeRideIsLobby = isLobby,
+            isRecentRejoinOnly = canRejoinRecent,
+            activeRideSubtitle = when {
+                isLive -> "Currently sharing location & audio"
+                isLobby -> "Waiting in lobby"
+                canRejoinRecent -> "Left by mistake? Tap to rejoin your convoy"
+                else -> "Start or join a ride to connect"
+            }
+        )
     }
 
     fun refreshDeviceState() {
@@ -88,18 +109,51 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refreshActiveRideState() {
-        val ride = activeRideRepository.state.value
-        val isLive = ride != null && ride.phase == com.ridervoice.state.ActiveRideRepository.Phase.LIVE
-        val isLobby = ride != null && ride.phase == com.ridervoice.state.ActiveRideRepository.Phase.LOBBY
-        _uiState.value = _uiState.value.copy(
-            hasActiveRide = isLive,
-            activeRideName = ride?.displayName ?: "",
-            activeRideSubtitle = when {
-                isLive -> "Currently sharing location & audio"
-                isLobby -> "Waiting in lobby"
-                else -> "Start or join a ride to connect"
-            }
+        applyRideSnapshot(
+            activeRideRepository.state.value,
+            activeRideRepository.recentConvoy.value
         )
+    }
+
+    @Volatile private var isRejoining = false
+
+    fun rejoinConvoy(
+        onNavigateToLobby: (String) -> Unit,
+        onNavigateToRide: (roomName: String, isHost: Boolean) -> Unit,
+        onUnavailable: (String) -> Unit = {}
+    ) {
+        val cur = activeRideRepository.state.value
+        if (cur != null && cur.phase == com.ridervoice.state.ActiveRideRepository.Phase.LOBBY) {
+            onNavigateToLobby(cur.roomId.ifBlank { cur.displayName })
+            return
+        }
+        if (cur != null && cur.phase == com.ridervoice.state.ActiveRideRepository.Phase.LIVE) {
+            onNavigateToRide(cur.displayName.ifBlank { cur.roomId }, cur.isHost)
+            return
+        }
+        if (isRejoining) return
+        isRejoining = true
+        viewModelScope.launch {
+            try {
+                val res = activeRideRepository.prepareRejoinRecentConvoy()
+                val joined = res.getOrNull()
+                if (joined == null) {
+                    onUnavailable(res.exceptionOrNull()?.message ?: "Convoy is no longer active")
+                    return@launch
+                }
+                if (joined.phase == com.ridervoice.state.ActiveRideRepository.Phase.LOBBY) {
+                    onNavigateToLobby(joined.roomId.ifBlank { joined.displayName })
+                } else {
+                    onNavigateToRide(joined.displayName.ifBlank { joined.roomId }, joined.isHost)
+                }
+            } finally {
+                isRejoining = false
+            }
+        }
+    }
+
+    fun dismissRecentConvoy() {
+        activeRideRepository.clearRecentConvoy()
     }
 
     fun updateNetworkStatus(isStrong: Boolean) {

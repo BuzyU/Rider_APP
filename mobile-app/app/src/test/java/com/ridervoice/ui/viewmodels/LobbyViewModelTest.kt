@@ -463,4 +463,58 @@ class LobbyViewModelTest {
         assertNull(sessionHolder.getBackup())
         assertNull(repo.state.value)
     }
+
+    @Test
+    fun retryChainLink_retriesPermissionsStepWhenConfigWasNeedsPermission() = runTest {
+        val api = FakeApiService()
+        api.defaultStatusResponse = {
+            Response.success(
+                LobbyStatus(
+                    roomId = "room-perm-1",
+                    convoyName = "Ride Perm",
+                    isHost = true,
+                    offlineBackupCode = "ABCDEFGH23456789",
+                    offlineMeshEnabled = true
+                )
+            )
+        }
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        val sessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(kdfIterations = 1)
+        var chainPermGranted = false
+        val coordinator = com.ridervoice.mesh.offline.OfflineConfigCoordinator(
+            sessionHolder = sessionHolder,
+            deviceCapabilityChecker = object : com.ridervoice.mesh.offline.DeviceCapabilityChecker {
+                override fun hasMeshNetworkingCapability() = true
+                override fun hasBleChainCapability() = true
+            },
+            permissionChecker = com.ridervoice.mesh.offline.DefaultPermissionChecker(
+                checkAudio = { true },
+                checkWifiAware = { chainPermGranted },
+                checkBleChain = { chainPermGranted }
+            ),
+            batteryOptimizationChecker = object : com.ridervoice.mesh.offline.BatteryOptimizationChecker {
+                override fun isIgnoringBatteryOptimizations() = true
+            },
+            transportReadinessChecker = object : com.ridervoice.mesh.offline.TransportReadinessChecker {
+                override fun canBindMeshTransport() = true
+            },
+            dispatcher = testDispatcher
+        )
+        val vm = LobbyViewModel(api, repo, sessionHolder, coordinator)
+
+        vm.startPolling("room-perm-1")
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(com.ridervoice.mesh.offline.OfflineConfigStatus.NEEDS_PERMISSION, vm.offlineConfigState.value.status)
+
+        // Grant runtime permission and trigger retryChainLink (same callback LobbyScreen invokes)
+        chainPermGranted = true
+        vm.retryChainLink()
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(com.ridervoice.mesh.offline.OfflineConfigStatus.READY, vm.offlineConfigState.value.status)
+        assertEquals(com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_BLE_CHAIN, vm.offlineConfigState.value.linkLevel)
+        vm.stopPolling()
+        advanceUntilIdle()
+    }
 }

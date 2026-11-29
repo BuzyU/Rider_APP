@@ -117,7 +117,7 @@ class VoiceSessionCoordinator(
 
     suspend fun ensureWarmStandbyDiscovery(session: OfflineSession) {
         val mesh = meshTransport as? MeshControl ?: return
-        if (meshTransport.state.value == VoiceTransportState.STOPPED) {
+        if (meshTransport.state.value in setOf(VoiceTransportState.STOPPED, VoiceTransportState.FAILED)) {
             mesh.startDiscoveryOnly(session)
             mesh.setCadence(MeshCadence.STANDBY)
         }
@@ -167,6 +167,12 @@ class VoiceSessionCoordinator(
         try {
             liveKitTransport.pause()
             if (!verifyLiveKitQuiet(verifyLiveKitQuietTimeoutMs)) return@withLock false
+            if (meshTransport.state.value in setOf(VoiceTransportState.STOPPED, VoiceTransportState.FAILED)) {
+                val backup = secretProvider.backupSession.value
+                if (backup != null && !backup.isClosed && !backup.isExpired(clock())) {
+                    runCatchingCancellable { mesh.startDiscoveryOnly(backup) }
+                }
+            }
             if (!audioOwnershipArbiter.handoffLiveKitToOfflineMesh { }) return@withLock false
             val ok = runCatchingCancellable { mesh.enableAudio() }.getOrElse { EnableAudioResult.Failure(EnableAudioResult.Failure.Code.UNEXPECTED, it.javaClass.simpleName) } is EnableAudioResult.Success &&
                 meshTransport.micState.value != MicState.HARDWARE_BUSY

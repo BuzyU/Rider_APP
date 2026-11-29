@@ -334,4 +334,35 @@ class VoiceSessionCoordinatorTest {
         assertEquals(PeerTransportKind.OFFLINE_MESH, coordinator.activeKind.value)
         assertTrue(mesh.audioEnabled)
     }
+
+    @Test
+    fun ensureWarmStandbyDiscovery_andFallbackToMesh_recoverFromFailedState() = runTest {
+        val arbiter = AudioOwnershipArbiter()
+        val liveKit = FakeLiveKitTransport()
+        val mesh = FakeMeshTransport()
+        mesh._state.value = VoiceTransportState.FAILED
+        val session = OfflineSession.create(now = 1_000L)
+        val holder = com.ridervoice.mesh.session.OfflineSessionHolder().apply { setBackup(session) }
+        val secretProvider = com.ridervoice.mesh.session.HolderOfflineSecretProvider(holder) { 1_000L }
+
+        val coordinator = VoiceSessionCoordinator(
+            liveKitTransport = liveKit,
+            meshTransport = mesh,
+            audioOwnershipArbiter = arbiter,
+            secretProvider = secretProvider,
+            clock = { 1_000L }
+        )
+
+        // Failed discovery must be retried by ensureWarmStandbyDiscovery
+        coordinator.ensureWarmStandbyDiscovery(session)
+        assertEquals(VoiceTransportState.CONNECTED, mesh.state.value)
+        assertEquals(1, mesh.discoverySessions.size)
+
+        // Even if transport entered FAILED again right before handoff, fallbackToMesh(requireValidRoute=false) restarts discovery
+        mesh._state.value = VoiceTransportState.FAILED
+        assertTrue(coordinator.fallbackToMesh(requireValidRoute = false))
+        assertEquals(VoiceTransportState.CONNECTED, mesh.state.value)
+        assertTrue(mesh.audioEnabled)
+        assertEquals(2, mesh.discoverySessions.size)
+    }
 }

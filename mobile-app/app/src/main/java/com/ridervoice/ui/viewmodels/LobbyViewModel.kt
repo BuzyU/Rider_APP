@@ -256,6 +256,13 @@ class LobbyViewModel @Inject constructor(
     }
 
     fun retryChainLink() {
+        if (configCoordinator.state.value.status == com.ridervoice.mesh.offline.OfflineConfigStatus.NEEDS_PERMISSION) {
+            configCoordinator.retryStep(
+                viewModelScope,
+                com.ridervoice.mesh.offline.OfflineConfigStep.PERMISSIONS,
+                lastKnownBackupCode
+            )
+        }
         syncChainForLobby()
     }
 

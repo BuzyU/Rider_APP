@@ -1244,8 +1244,17 @@ class MeshAutoSwitchManager(
         if (curState != prevState) {
             lastNotifiedTransportState = curState
             val event = when (curState) {
-                LocalTransportState.STARTING_OFFLINE -> MeshStatusEvent.STARTING_OFFLINE
-                LocalTransportState.OFFLINE_ACTIVE -> MeshStatusEvent.OFFLINE_ACTIVE
+                LocalTransportState.STARTING_OFFLINE -> if (prevState !in setOf(
+                        LocalTransportState.STARTING_OFFLINE,
+                        LocalTransportState.FALLBACK_UNAVAILABLE
+                    )
+                ) MeshStatusEvent.STARTING_OFFLINE else null
+                LocalTransportState.OFFLINE_ACTIVE -> if (prevState !in setOf(
+                        LocalTransportState.OFFLINE_ACTIVE,
+                        LocalTransportState.STARTING_ONLINE,
+                        LocalTransportState.RECOVERY_FAILED
+                    )
+                ) MeshStatusEvent.OFFLINE_ACTIVE else null
                 LocalTransportState.STARTING_ONLINE -> MeshStatusEvent.STARTING_ONLINE
                 LocalTransportState.ONLINE_ACTIVE -> if (prevState in setOf(
                         LocalTransportState.OFFLINE_ACTIVE,

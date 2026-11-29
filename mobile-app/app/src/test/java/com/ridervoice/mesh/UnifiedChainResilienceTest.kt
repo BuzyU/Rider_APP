@@ -510,4 +510,89 @@ class UnifiedChainResilienceTest {
         offlineActive.value = true
         assertEquals(ConnectionState.DISCONNECTED, vm.connectionState.value)
     }
+
+    @Test
+    fun automaticSwitchStateMachine_allowOfflineWithoutRoute_retriesFromFallbackUnavailable() = runTest(timeout = 5.seconds) {
+        var now = 10_000L
+        var handoffAttempt = 0
+        val sm = com.ridervoice.mesh.switching.AutomaticSwitchStateMachine(
+            config = com.ridervoice.mesh.switching.AntiFlappingConfig(
+                failureConfirmationMs = 1_000L,
+                offlineRetryBaseMs = 2_000L,
+                allowOfflineWithoutRoute = true
+            ),
+            isGateAllowed = { true },
+            clock = Clock { now },
+            onHandoffToOffline = {
+                handoffAttempt++
+                handoffAttempt >= 2
+            }
+        )
+        sm.beginSession("solo-retry", now)
+        val totalLossNoRoute = LocalHealthSignals(
+            isValidatedInternet = false,
+            isLiveKitConnected = false,
+            isLiveKitReconnecting = true,
+            liveKitReconnectAttempts = 1,
+            isHealthProbeSuccessful = false,
+            hasValidMeshRoute = false,
+            isMeshTransportAlive = true,
+            offlineAvailable = true
+        )
+
+        sm.evaluate(totalLossNoRoute, offlineAvailable = true)
+        assertEquals(com.ridervoice.mesh.switching.AutoSwitchState.ONLINE_SUSPECT, sm.state.value)
+
+        now += 1_100L
+        sm.evaluate(totalLossNoRoute, offlineAvailable = true)
+        assertEquals(com.ridervoice.mesh.switching.AutoSwitchState.FALLBACK_UNAVAILABLE, sm.state.value)
+
+        // Exponential retry backoff after failure 1 is 2_000L * 2 = 4_000L
+        now += 4_100L
+        sm.evaluate(totalLossNoRoute, offlineAvailable = true)
+        assertEquals(2, handoffAttempt)
+        assertEquals(com.ridervoice.mesh.switching.AutoSwitchState.OFFLINE_ACTIVE, sm.state.value)
+    }
+
+    @Test
+    fun bleChainProtocol_mixedAwareAndNonAware_bridgesNonAwareFromAnyTagOrder() {
+        val awareB = "000000000000000b"
+        val awareC = "000000000000000c"
+        val nonAwareLower = "0000000000000001"
+        val nonAwareHigher = "000000000000000f"
+        val now = 1_000L
+
+        // Case 1: non-Aware has LOWER tag (01 < 0b, 0c) -> non-Aware initiates to AwareB with 0ms wait
+        val targetsFromNonAware = com.ridervoice.mesh.link.ble.BleChainProtocol.planConnectTargets(
+            localTagHex = nonAwareLower,
+            plannedChainTagHexes = listOf(nonAwareLower, awareB, awareC),
+            discoveredPeers = listOf(
+                com.ridervoice.mesh.link.ble.BleChainProtocol.BlePlannerPeer(awareB, isAwareCapable = true, firstSeenMs = now, nextRetryMs = 0L),
+                com.ridervoice.mesh.link.ble.BleChainProtocol.BlePlannerPeer(awareC, isAwareCapable = true, firstSeenMs = now, nextRetryMs = 0L)
+            ),
+            activeTagHexes = emptySet(),
+            activeAwareTagHexes = emptySet(),
+            connectingTagHexes = emptySet(),
+            localAwareSupported = false,
+            nowMs = now
+        )
+        assertEquals(listOf(awareB), targetsFromNonAware)
+
+        // Case 2: non-Aware has HIGHER tag (0b < 0c < 0f) and AwareB already talks to AwareC over NAN ->
+        // AwareB skips AwareC (in activeAwareTagHexes) and connects immediately (0ms wait) to non-Aware 0f!
+        val targetsFromAware = com.ridervoice.mesh.link.ble.BleChainProtocol.planConnectTargets(
+            localTagHex = awareB,
+            plannedChainTagHexes = listOf(awareB, awareC, nonAwareHigher),
+            discoveredPeers = listOf(
+                com.ridervoice.mesh.link.ble.BleChainProtocol.BlePlannerPeer(awareC, isAwareCapable = true, firstSeenMs = now, nextRetryMs = 0L),
+                com.ridervoice.mesh.link.ble.BleChainProtocol.BlePlannerPeer(nonAwareHigher, isAwareCapable = false, firstSeenMs = now, nextRetryMs = 0L)
+            ),
+            activeTagHexes = emptySet(),
+            activeAwareTagHexes = setOf(awareC),
+            connectingTagHexes = emptySet(),
+            localAwareSupported = true,
+            nowMs = now
+        )
+        assertEquals(listOf(nonAwareHigher), targetsFromAware)
+    }
 }

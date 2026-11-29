@@ -165,9 +165,22 @@ class OfflineMeshVoiceTransport(
 
     override val micController: MicController = MicControllerImpl(
         audioEnabled = { audioPlayback != null },
-        applyCapture = { want -> startMutex.withLock { applyCaptureLocked(want) } },
+        applyCapture = { syncMicCaptureLocked() },
         scope = scope
     )
+
+    private suspend fun syncMicCaptureLocked() = startMutex.withLock {
+        val effectiveWant = MicRules.captureWanted(
+            MicInputs(
+                audioEnabled = audioPlayback != null,
+                micToggleOn = micController.micToggleOn.value,
+                pttHeld = micController.pttHeld.value,
+                voxEnabled = micController.voxEnabled.value,
+                voxArmed = micController.voxArmed.value
+            )
+        )
+        applyCaptureLocked(effectiveWant)
+    }
 
     private suspend fun applyCaptureLocked(want: Boolean) {
         micWanted = want

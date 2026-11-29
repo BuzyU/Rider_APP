@@ -252,10 +252,16 @@ class AndroidBleChainLinkController(
             if (sessionChanged || serverSocket == null || serverPsm <= 0) {
                 teardownBleLocked()
                 startBleRadioLocked(session, runtimeContext, sessionTag, memberTag)
-            } else if (oldAwareFlag != runtimeContext.isWifiAwareSupported ||
-                oldLiveFlag != runtimeContext.isLiveOfflineVoice
-            ) {
-                refreshAdvertisingLocked(runtimeContext, sessionTag, memberTag)
+            } else {
+                if (scanCallback == null) {
+                    btManager?.adapter?.let { startScanningLocked(it, sessionTag) }
+                }
+                if (advertiseCallback == null ||
+                    oldAwareFlag != runtimeContext.isWifiAwareSupported ||
+                    oldLiveFlag != runtimeContext.isLiveOfflineVoice
+                ) {
+                    refreshAdvertisingLocked(runtimeContext, sessionTag, memberTag)
+                }
             }
 
             if (plannerJob?.isActive != true) {
@@ -443,7 +449,11 @@ class AndroidBleChainLinkController(
             }
         }
         advertiseCallback = cb
-        runCatching { adv.startAdvertising(settings, data, cb) }
+        val advStart = runCatching { adv.startAdvertising(settings, data, cb) }
+        if (advStart.isFailure) {
+            advertiseCallback = null
+            _lastErrorDetail.value = "BLE_ADV_${advStart.exceptionOrNull()?.javaClass?.simpleName ?: "ERR"}"
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -500,7 +510,11 @@ class AndroidBleChainLinkController(
             }
         }
         scanCallback = cb
-        runCatching { sc.startScan(listOf(filter), settings, cb) }
+        val scanStart = runCatching { sc.startScan(listOf(filter), settings, cb) }
+        if (scanStart.isFailure) {
+            scanCallback = null
+            _lastErrorDetail.value = "BLE_SCAN_${scanStart.exceptionOrNull()?.javaClass?.simpleName ?: "ERR"}"
+        }
     }
 
     private fun startPlannerLoopLocked() {
@@ -511,6 +525,22 @@ class AndroidBleChainLinkController(
                 val session = activeSession ?: break
                 val ctx = latestContext ?: continue
                 if (!isBluetoothAdapterEnabled() || !hasRequiredPermissions()) continue
+
+                // Recover advertiser/scanner if BT adapter briefly returned null right after STATE_ON.
+                val sTag = localSessionTag
+                val mTag = localMemberTag
+                if (sTag != null && mTag != null) {
+                    synchronized(stateLock) {
+                        if (serverSocket != null && serverPsm > 0) {
+                            if (advertiseCallback == null) {
+                                refreshAdvertisingLocked(ctx, sTag, mTag)
+                            }
+                            if (scanCallback == null && connectingTags.isEmpty()) {
+                                btManager?.adapter?.let { startScanningLocked(it, sTag) }
+                            }
+                        }
+                    }
+                }
 
                 val now = clock()
                 pruneDiscovered(now)
@@ -794,7 +824,8 @@ class AndroidBleChainLinkController(
                 ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
         } else {
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH) == PackageManager.PERMISSION_GRANTED &&
-                ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_ADMIN) == PackageManager.PERMISSION_GRANTED
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_ADMIN) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         }
     }
 

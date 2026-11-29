@@ -1,3 +1,23 @@
+## RiderVoice v0.0.3.30 Release Notes
+
+RiderVoice **v0.0.3.30** stabilizes the unified **Wi-Fi Aware + BLE L2CAP pure-chain** offline mesh across Aware-only, BLE-only, and mixed phone groups, fixes real-device audio handoff & Wi-Fi roam recovery, and eliminates status pill flickering.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.30` |
+| **Version Code** | `3030` |
+| **Release Tag** | `v0.0.3.30` |
+| **Download APK** | `Rider_APP-v0.0.3.30.apk` |
+
+### What's new
+- **Clean Audio Handoff Without Hardware-Busy Rollbacks**: Updated `LiveKitManager.setSilentProbeMode(true)` to release `voxEngine`, `audioDeviceRouter`, and `localAudioTrack` immediately while keeping room signaling intact; added `AudioSource.MIC` fallback in `OfflineAudioCapture`, transient `HardwareFailed` retries (`2x120ms`) and `wantCapture` propagation in `OfflineMeshVoiceTransport`
+- **Wi-Fi Aware Resiliency Across AP Roaming**: Prevented `MeshAutoSwitchManager` and `LobbyViewModel` from permanently calling `stop()` / `pauseForFallback()` during transient Aware `UNAVAILABLE`/`FAILED` windows, added `CompositeMeshLink.restartPrimaryOnly()` so Wi-Fi changes rebind LAN UDP without interrupting Aware/BLE links, and added automatic non-instant NAN fallback + 3s attach retry cooldown in `AndroidWifiAwareLinkController`
+- **Real-Device BLE L2CAP Fixes & 1-Tap Bluetooth UX**: Removed the 128-bit scan filter mask in `AndroidBleChainLinkController`, paused active scanning while dialing L2CAP CoC sockets to eliminate HCI contention, added recovery if `bluetoothLeAdvertiser` / `bluetoothLeScanner` initialize late after `STATE_ON`, enforced `ACCESS_FINE_LOCATION` on Android 10–11, fixed guest disabled `Switch` visuals in `LobbyScreen`, and added 1-tap Turn on Bluetooth / Wi-Fi buttons
+- **Unconfused Calm Status & Solo Retry**: Added `LocalTransportState.RECOVERY_FAILED` and held `STARTING_OFFLINE` across `SingleFlightHandoffExecutor` retry backoffs, smoothed `RoomViewModel.connectionState` post-connect transitions to eliminate `RECONNECTING -> CONNECTING -> NO SIGNAL` thrashing, allowed `AutomaticSwitchStateMachine` solo retry on `FALLBACK_UNAVAILABLE`, and suppressed duplicate recovery rollback notifications
+- **Verification**: Raised unit & integration test census to `1071` passing tests (`.github/test-census-floor`), verified `mesh-commit-guard`, `mesh-invariants`, `lintDebug`, and `assembleDebug` (`0.0.3.30` / `3030`)
+
+---
+
 ## RiderVoice v0.0.3.29 Release Notes
 
 RiderVoice **v0.0.3.29** transitions offline riding to a **pure-chain / daisy-hop & bus topology** over **Wi-Fi Aware NAN + universal BLE L2CAP CoC** (removing Wi-Fi Direct star-hub fallback) with hardened automatic ONLINE ↔ OFFLINE switching.

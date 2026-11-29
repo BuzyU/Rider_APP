@@ -130,7 +130,7 @@ class AutomaticSwitchStateMachine(
                         offlineRetryMultiplier = 1
                         transitionTo(AutoSwitchState.ONLINE, "Total loss cleared")
                     }
-                    signals.hasValidMeshRoute && isGateAllowed() &&
+                    (signals.hasValidMeshRoute || config.allowOfflineWithoutRoute) && isGateAllowed() &&
                         (now - lastOfflineFailureMs >= config.offlineRetryBaseMs * offlineRetryMultiplier) &&
                         !isFailureSuppressed(now) &&
                         !isFlappingSuppressed(now) -> {

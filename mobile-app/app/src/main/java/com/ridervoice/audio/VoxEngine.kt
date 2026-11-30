@@ -404,6 +404,18 @@ open class VoxEngine @Inject constructor(
         onMicStateChange?.invoke(false)
     }
 
+    fun resetForNewSession() {
+        stop()
+        pttOverride = false
+        lastRoutedInputDeviceId = null
+        detector.setFloor(detector.cfg.initialFloor)
+        detector.onPttRelease(0L)
+        evaluator.reset()
+        _isMicOpen.value = false
+        _noiseFloor.value = detector.floor
+        _currentAmplitude.value = 0f
+    }
+
     fun restartVox() {
         val now = System.currentTimeMillis()
         if (now - lastRestartTime < 10000L) {

@@ -80,8 +80,8 @@ class AndroidBleChainLinkController(
         private const val TAG = "BleChainLink"
         private const val PEER_STALE_MS = 18_000L
         private const val PLANNER_TICK_MS = 1_200L
-        private const val CONNECT_COOLDOWN_MS = 2_500L
-        private const val CONNECT_ATTEMPT_TIMEOUT_MS = 7_500L
+        private const val CONNECT_COOLDOWN_MS = 2_000L
+        private const val CONNECT_ATTEMPT_TIMEOUT_MS = 4_500L
         private const val POST_CONNECT_HCI_SETTLE_MS = 250L
         private const val SCAN_YIELD_MIN_INTERVAL_MS = 7_000L
         private const val SCAN_YIELD_SETTLE_MS = 120L
@@ -445,6 +445,8 @@ class AndroidBleChainLinkController(
             .build()
         val parcelUuid = ParcelUuid(BleChainProtocol.SERVICE_UUID)
         val splitMode = useSplitScanResponseAdvert
+        // Mode 0 fits full 16B payload inside primary ADV_IND (3B Flags + 20B MfgData = 23B <= 31B),
+        // removing SCAN_RSP coalescing failures. Split Mode 1 fallback uses 4-arg ADV_IND UUID + SCAN_RSP MfgData.
         val data = if (splitMode) {
             AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
@@ -455,8 +457,7 @@ class AndroidBleChainLinkController(
             AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
                 .setIncludeTxPowerLevel(false)
-                .addServiceUuid(parcelUuid)
-                .addServiceData(parcelUuid, bytes)
+                .addManufacturerData(BleChainProtocol.MANUFACTURER_ID, bytes)
                 .build()
         }
         val scanResponse = if (splitMode) {
@@ -523,8 +524,14 @@ class AndroidBleChainLinkController(
         scanCallback?.let { prev -> runCatching { sc.stopScan(prev) } }
 
         val parcelUuid = ParcelUuid(BleChainProtocol.SERVICE_UUID)
-        // Use explicit Service UUID without 128-bit mask for reliable hardware scan filter matching across OEM HALs.
-        val filter = ScanFilter.Builder()
+        val mfgFilter = ScanFilter.Builder()
+            .setManufacturerData(
+                BleChainProtocol.MANUFACTURER_ID,
+                byteArrayOf(BleChainProtocol.VERSION_V1),
+                byteArrayOf(0xFF.toByte())
+            )
+            .build()
+        val uuidFilter = ScanFilter.Builder()
             .setServiceUuid(parcelUuid)
             .build()
         val settings = ScanSettings.Builder()
@@ -535,8 +542,8 @@ class AndroidBleChainLinkController(
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
                 val res = result ?: return
                 val rec = res.scanRecord ?: return
-                val svcData = rec.getServiceData(parcelUuid)
-                    ?: rec.getManufacturerSpecificData(BleChainProtocol.MANUFACTURER_ID)
+                val svcData = rec.getManufacturerSpecificData(BleChainProtocol.MANUFACTURER_ID)
+                    ?: rec.getServiceData(parcelUuid)
                     ?: return
                 val advert = BleChainProtocol.decodeAdvert(svcData) ?: return
                 if (!advert.sessionTag.contentEquals(expectedSessionTag)) return
@@ -560,6 +567,7 @@ class AndroidBleChainLinkController(
                         device = res.device,
                         psm = advert.psm,
                         isAwareCapable = advert.isAwareCapable,
+                        firstSeenMs = if (addrChanged) now else existing.firstSeenMs,
                         lastSeenMs = now,
                         nextRetryMs = if (addrChanged) 0L else existing.nextRetryMs
                     )
@@ -584,7 +592,7 @@ class AndroidBleChainLinkController(
             }
         }
         scanCallback = cb
-        val scanStart = runCatching { sc.startScan(listOf(filter), settings, cb) }
+        val scanStart = runCatching { sc.startScan(listOf(mfgFilter, uuidFilter), settings, cb) }
         if (scanStart.isFailure) {
             scanCallback = null
             _lastErrorDetail.value = "BLE_SCAN_${scanStart.exceptionOrNull()?.javaClass?.simpleName ?: "ERR"}"
@@ -627,23 +635,39 @@ class AndroidBleChainLinkController(
                 val now = clock()
                 pruneDiscovered(now)
 
-                // Drop redundant BLE links to peers now connected directly via high-bandwidth Wi-Fi Aware
-                val awareTags = ctx.activeAwarePeerTags
-                if (awareTags.isNotEmpty()) {
-                    val toDropForAware = synchronized(channelLock) {
-                        channelsByTagHex.keys.filter { it in awareTags }.toList()
-                    }
-                    for (tagHex in toDropForAware) {
-                        closeChannel(tagHex)
-                    }
-                }
-
-                // Pure chain connect planner: contiguous daisy-hop chain up to BLE_MAX_LINKS
-                val activeTags = synchronized(channelLock) { channelsByTagHex.keys.toSet() }
                 val uuid = ConvoyHash.stableSessionUuid(session.sessionId)
                 val plannedChainTags = ctx.plannedChain.map { memberId ->
                     ConvoyHash.computeProposerTag(uuid, memberId).toHex()
                 }
+                val tagHexById = HashMap<String, String>(ctx.meshParticipants.size + ctx.graphAdjacency.size)
+                fun tagFor(id: String): String = tagHexById.getOrPut(id) {
+                    ConvoyHash.computeProposerTag(uuid, id).toHex()
+                }
+                val graphByTagHex = LinkedHashMap<String, Set<String>>(ctx.graphAdjacency.size)
+                for ((u, neighbors) in ctx.graphAdjacency) {
+                    graphByTagHex[tagFor(u)] = neighbors.mapTo(LinkedHashSet()) { tagFor(it) }
+                }
+
+                // Prune redundant non-ideal BLE links + links superseded by high-bandwidth Wi-Fi Aware
+                val awareTags = ctx.activeAwarePeerTags
+                val (currentActiveTags, admittedAtSnapshot) = synchronized(channelLock) {
+                    channelsByTagHex.keys.toSet() to channelsByTagHex.mapValues { it.value.admittedAtMs }
+                }
+                val toPrune = BleChainProtocol.planPruneTargets(
+                    localTagHex = localMemberTagHex,
+                    plannedChainTagHexes = plannedChainTags,
+                    activeTagHexes = currentActiveTags,
+                    activeAwareTagHexes = awareTags,
+                    connectedGraphByTagHex = graphByTagHex,
+                    admittedAtByTagHex = admittedAtSnapshot,
+                    nowMs = now
+                )
+                for (tagHex in toPrune) {
+                    closeChannel(tagHex)
+                }
+
+                // Pure chain connect planner: contiguous daisy-hop chain up to BLE_MAX_LINKS
+                val activeTags = synchronized(channelLock) { channelsByTagHex.keys.toSet() }
                 val plannerPeers = discoveredByTagHex.values.map {
                     BleChainProtocol.BlePlannerPeer(
                         memberTagHex = it.memberTagHex,
@@ -690,8 +714,8 @@ class AndroidBleChainLinkController(
                         recentScanStartsMs.removeFirst()
                     }
                     val recentStartsInWindow = recentScanStartsMs.count { (nowAttempt - it) < 28_000L }
-                    val yieldIntervalElapsed = (nowAttempt - lastScanYieldMs) >= SCAN_YIELD_MIN_INTERVAL_MS &&
-                        (nowAttempt - lastScanStartedMs) >= SCAN_YIELD_MIN_INTERVAL_MS
+                    val yieldIntervalElapsed = lastScanYieldMs == 0L ||
+                        (nowAttempt - lastScanYieldMs) >= SCAN_YIELD_MIN_INTERVAL_MS
                     if (sc != null && cb != null && yieldIntervalElapsed && recentStartsInWindow < 3) {
                         runCatching { sc.stopScan(cb) }
                         scanCallback = null

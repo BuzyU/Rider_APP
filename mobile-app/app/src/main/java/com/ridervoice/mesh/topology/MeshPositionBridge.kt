@@ -23,7 +23,11 @@ object NoOpPositionSource : PositionSource {
     override fun latestPosition(memberId: String): PositionFix? = null
 }
 
-class AndroidPositionSource(context: Context) : PositionSource {
+class AndroidPositionSource(
+    context: Context,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val maxAgeMs: Long = 30_000L
+) : PositionSource {
     private val appContext = context.applicationContext ?: context
 
     @SuppressLint("MissingPermission")
@@ -39,9 +43,14 @@ class AndroidPositionSource(context: Context) : PositionSource {
         if (!hasFine && !hasCoarse) return null
 
         val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val now = clock()
         val candidates = ArrayList<Location>(2)
-        runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()?.let(candidates::add)
-        runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()?.let(candidates::add)
+        runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+            ?.takeIf { it.time <= 0L || (now - it.time) in 0L..maxAgeMs }
+            ?.let(candidates::add)
+        runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+            ?.takeIf { it.time <= 0L || (now - it.time) in 0L..maxAgeMs }
+            ?.let(candidates::add)
         val best = candidates.minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE } ?: return null
 
         val accDeci = if (best.hasAccuracy()) {
@@ -83,6 +92,8 @@ class MeshPositionBridge(
     @Volatile private var pushedLocalFix: Pair<PositionFix, Long>? = null
 
     fun updateLocalLocation(location: Location) {
+        val now = clock()
+        if (location.time > 0L && (now - location.time) > maxAgeMs) return
         val accDeci = if (location.hasAccuracy()) {
             (location.accuracy * 10f).roundToInt().coerceIn(0, PositionFix.UNKNOWN_ACCURACY_DECIMETERS - 1)
         } else {
@@ -93,7 +104,8 @@ class MeshPositionBridge(
         val headingDeci = if (location.hasBearing()) {
             (((location.bearing % 360f) + 360f) % 360f * 10f).roundToInt().coerceIn(0, 3600)
         } else 0
-        val tsSec = ((location.time.takeIf { it > 0L } ?: clock()) / 1000L).toInt()
+        val fixTimeMs = location.time.takeIf { it > 0L } ?: now
+        val tsSec = (fixTimeMs / 1000L).toInt()
         val fix = PositionFix(
             memberId = "",
             timestampSec = tsSec,
@@ -103,7 +115,31 @@ class MeshPositionBridge(
             speedCms = speedCms,
             headingDeciDeg = headingDeci
         )
-        pushedLocalFix = fix to clock()
+        pushedLocalFix = fix to fixTimeMs
+    }
+
+    fun seedOnlineRemoteLocations(locations: Map<String, RiderLocation>) {
+        if (locations.isEmpty()) return
+        val now = clock()
+        var updated = false
+        for ((riderId, loc) in locations) {
+            if (riderId.isBlank()) continue
+            if (loc.timestamp > 0L && (now - loc.timestamp) > maxAgeMs) continue
+            val existing = remotePositions[riderId]
+            if (existing != null && existing.second >= loc.timestamp) continue
+            val fix = PositionFix(
+                memberId = riderId,
+                timestampSec = ((loc.timestamp.takeIf { it > 0L } ?: now) / 1000L).toInt(),
+                latE6 = (loc.lat * 1_000_000.0).roundToInt(),
+                lonE6 = (loc.lng * 1_000_000.0).roundToInt(),
+                accuracyDecimeters = 50,
+                speedCms = ((loc.speed ?: 0f) * 100f).roundToInt().coerceIn(0, 0xFFFF),
+                headingDeciDeg = ((((loc.heading ?: 0f) % 360f) + 360f) % 360f * 10f).roundToInt().coerceIn(0, 3600)
+            )
+            remotePositions[riderId] = fix to (loc.timestamp.takeIf { it > 0L } ?: now)
+            updated = true
+        }
+        if (updated) publishRemoteLocations(now)
     }
 
     private fun latestLocalFix(localMemberId: String): PositionFix? {

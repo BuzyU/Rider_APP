@@ -387,6 +387,7 @@
     <string name="lobby_offline_step_device_capability">डिवाइस क्षमता</string>
     <string name="lobby_offline_step_permissions">ऑडियो अनुमतियाँ</string>
     <string name="lobby_offline_step_battery">बैटरी अनुकूलन</string>
+    <string name="lobby_offline_battery_fix">⚠ अनुमति दें</string>
     <string name="lobby_offline_step_credentials">ऑफ़लाइन क्रेडेंशियल</string>
     <string name="lobby_offline_step_transport">मेश ट्रांसपोर्ट</string>
     <string name="lobby_offline_retry_step">पुनः प्रयास करें</string>

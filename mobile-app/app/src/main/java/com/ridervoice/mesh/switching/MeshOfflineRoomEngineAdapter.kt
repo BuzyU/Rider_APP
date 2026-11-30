@@ -90,6 +90,10 @@ class MeshOfflineRoomEngineAdapter(
         positionBridge.updateLocalLocation(location)
     }
 
+    override fun seedOnlineRemoteLocations(locations: Map<String, RiderLocation>) {
+        positionBridge.seedOnlineRemoteLocations(locations)
+    }
+
     override fun broadcastPositionNow(localOnlineId: String) {
         autoSwitchManager.broadcastPositionNow(localOnlineId)
     }

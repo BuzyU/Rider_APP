@@ -73,6 +73,7 @@ class ActiveRideRepository @Inject constructor(
         }
     }
 
+    private val terminalClearedRoomIds = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val _state = MutableStateFlow<ActiveRide?>(restoreFromPrefs())
     val state: StateFlow<ActiveRide?> = _state.asStateFlow()
     private val _recentConvoy = MutableStateFlow<RecentConvoy?>(restoreRecentConvoy())
@@ -98,6 +99,9 @@ class ActiveRideRepository @Inject constructor(
         route: ConvoyRoute? = null,
         hostUserId: String? = null
     ) {
+        if (roomId.isNotBlank()) {
+            terminalClearedRoomIds.remove(roomId)
+        }
         _state.update { current ->
             val sameRoom = current != null && current.roomId == roomId
             val existingRoute = if (sameRoom) current?.route else null
@@ -266,6 +270,9 @@ class ActiveRideRepository @Inject constructor(
 
     fun clear(reason: ClearReason) {
         val current = _state.value
+        val nowMs = System.currentTimeMillis()
+        terminalClearedRoomIds.entries.removeIf { (nowMs - it.value) > 15_000L }
+        val clearedRoomId = current?.roomId ?: _recentConvoy.value?.roomId
         if (current != null) {
             _lastEnded.value = PostRideSnapshot(
                 convoyName = current.displayName,
@@ -274,7 +281,10 @@ class ActiveRideRepository @Inject constructor(
                 endedBy = reason.name
             )
         }
-        if (reason == ClearReason.LEFT) {
+        val suppressedTerminal = clearedRoomId != null && terminalClearedRoomIds[clearedRoomId]?.let {
+            (nowMs - it) <= 15_000L
+        } == true
+        if (reason == ClearReason.LEFT && !suppressedTerminal) {
             val savedRecent = current?.let {
                 RecentConvoy(
                     roomId = it.roomId,
@@ -282,18 +292,28 @@ class ActiveRideRepository @Inject constructor(
                     isHost = it.isHost,
                     phase = it.phase,
                     joinCode = it.joinCode,
-                    leftAtEpochMs = System.currentTimeMillis()
+                    leftAtEpochMs = nowMs
                 )
             } ?: _recentConvoy.value
             if (savedRecent != null) {
                 persistRecentConvoy(savedRecent)
             }
         } else {
+            if (!clearedRoomId.isNullOrBlank() && reason in setOf(
+                    ClearReason.ENDED_BY_HOST,
+                    ClearReason.REMOVED,
+                    ClearReason.NOT_FOUND,
+                    ClearReason.SIGNED_OUT
+                )
+            ) {
+                terminalClearedRoomIds[clearedRoomId] = nowMs
+            }
             clearRecentConvoy()
         }
         _state.update { null }
         _voiceServiceError.value = null
         prefs?.saveString("active_ride_offline_backup_code", "")
+        prefs?.saveString("active_ride_host_user_id", "")
         prefs?.saveString("active_ride_route_json", "")
         prefs?.saveString("active_ride_convoy_members_json", "")
         prefs?.clearActiveRide()
@@ -495,18 +515,23 @@ class ActiveRideRepository @Inject constructor(
                         else -> existingRoute
                     }
                     val resolvedRoomId = status.roomId ?: savedRoomId
+                    val existingRide = _state.value?.takeIf { it.roomId == resolvedRoomId }
                     val rebuiltSnapshot = buildMembershipSnapshot(
                         roomId = resolvedRoomId,
                         status = status,
                         offlineEnabled = serverMeshEnabled && (effectiveConfig?.optOut != true)
-                    ) ?: _state.value?.takeIf { it.roomId == resolvedRoomId }?.convoyMembershipSnapshot
+                    ) ?: existingRide?.convoyMembershipSnapshot ?: loadPersistedMembershipSnapshot(resolvedRoomId)
                     val activeRide = ActiveRide(
                         roomId = resolvedRoomId,
                         displayName = status.convoyName ?: savedRoomId,
                         isHost = status.isHost ?: isHost,
                         phase = if (status.isRideStarted == true) Phase.LIVE else phase,
                         lkRoomName = status.lkRoomName ?: savedLkRoom,
-                        diagnosticsEnabled = status.diagnosticsEnabled ?: false,
+                        livekitUrl = existingRide?.livekitUrl,
+                        token = existingRide?.token,
+                        tokenExpEpochSec = existingRide?.tokenExpEpochSec,
+                        diagnosticsEnabled = status.diagnosticsEnabled ?: existingRide?.diagnosticsEnabled ?: false,
+                        testNumber = existingRide?.testNumber,
                         joinCode = status.joinCode,
                         meshConfig = effectiveConfig,
                         convoyMembershipSnapshot = rebuiltSnapshot,
@@ -530,6 +555,7 @@ class ActiveRideRepository @Inject constructor(
                     phase = phase,
                     lkRoomName = savedLkRoom,
                     meshConfig = restoredConfig,
+                    convoyMembershipSnapshot = loadPersistedMembershipSnapshot(savedRoomId),
                     hostUserId = prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() },
                     offlineBackupCode = prefs?.getString("active_ride_offline_backup_code", "")?.takeIf { it.isNotBlank() }
                 )
@@ -641,7 +667,8 @@ class ActiveRideRepository @Inject constructor(
         status.invites.filter { it.status == "ACCEPTED" }.forEach { inv ->
             val uid = inv.invitee.id
             if (uid.isNotBlank() && seen.add(uid)) {
-                val role = if (offlineEnabled && inv.offlineConfigStatus == "READY") {
+                val guestCapable = inv.offlineConfigStatus == null || inv.offlineConfigStatus == "READY"
+                val role = if (offlineEnabled && guestCapable) {
                     com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
                 } else {
                     com.ridervoice.mesh.convoy.MemberRole.NON_MESH_PARTICIPANT

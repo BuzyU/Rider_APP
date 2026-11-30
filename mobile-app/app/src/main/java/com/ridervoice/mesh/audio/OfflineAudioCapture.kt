@@ -94,8 +94,13 @@ class OfflineAudioCapture(
     private var agc: AutomaticGainControl? = null
 
     fun setMicEnabled(enabled: Boolean) {
+        val wasEnabled = micEnabled
         micEnabled = enabled
         if (!enabled) {
+            if (wasEnabled && _isCapturing.value) {
+                val nanos = runCatching { android.os.SystemClock.elapsedRealtimeNanos() }.getOrNull()?.takeIf { it != 0L } ?: System.nanoTime()
+                onGatedFrame?.invoke(ByteArray(MeshConfig.BYTES_PER_FRAME), nanos)
+            }
             stop()
         }
     }
@@ -152,7 +157,6 @@ class OfflineAudioCapture(
             val previousPriority = runCatching { android.os.Process.getThreadPriority(0) }.getOrNull()
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val frameBuf = ByteArray(MeshConfig.BYTES_PER_FRAME)
-            val handoffBuf = ByteArray(MeshConfig.BYTES_PER_FRAME)
             var emptyReadCount = 0
             try {
                 recSource.startRecording()
@@ -188,16 +192,16 @@ class OfflineAudioCapture(
                     if (offset == frameBuf.size && micEnabled) {
                         val allowed = frameGate?.invoke(frameBuf) ?: true
                         val nanos = runCatching { android.os.SystemClock.elapsedRealtimeNanos() }.getOrNull()?.takeIf { it != 0L } ?: System.nanoTime()
-                        frameBuf.copyInto(handoffBuf)
+                        val frameCopy = frameBuf.copyOf()
                         if (allowed) {
                             val cb = onFrameWithTimestamp
                             if (cb != null) {
-                                cb(handoffBuf, nanos)
+                                cb(frameCopy, nanos)
                             } else {
-                                onPcmFrame(handoffBuf)
+                                onPcmFrame(frameCopy)
                             }
                         } else {
-                            onGatedFrame?.invoke(handoffBuf, nanos)
+                            onGatedFrame?.invoke(frameCopy, nanos)
                         }
                     }
                 }

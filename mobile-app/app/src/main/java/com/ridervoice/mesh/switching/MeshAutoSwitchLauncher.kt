@@ -40,6 +40,10 @@ class MeshAutoSwitchLauncher(
     fun stop() {
         job?.cancel()
         job = null
+        if (started) {
+            started = false
+            lazyManager.get().stop()
+        }
     }
 }
 

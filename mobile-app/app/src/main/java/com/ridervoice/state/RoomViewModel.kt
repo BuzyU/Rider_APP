@@ -592,6 +592,13 @@ class RoomViewModel private constructor(
             .launchIn(viewModelScope)
 
         if (offlinePort != null) {
+            liveKitManager.remoteLocations
+                .onEach { locs ->
+                    if (locs.isNotEmpty()) {
+                        offlinePort?.seedOnlineRemoteLocations(locs)
+                    }
+                }
+                .launchIn(viewModelScope)
             var prevOffline = isOfflineEngineActive.value
             isOfflineEngineActive
                 .onEach { nowOffline ->

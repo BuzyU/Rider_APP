@@ -26,23 +26,46 @@ interface ConvoyKeyValueBackend {
 }
 
 class EncryptedPrefsConvoyBackend(context: Context) : ConvoyKeyValueBackend {
-    private val prefs: SharedPreferences? = try {
-        val masterKey = MasterKey.Builder(context, CONVOY_MASTER_KEY_ALIAS)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            PREFS_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    } catch (_: GeneralSecurityException) {
-        null
-    } catch (_: IOException) {
-        null
-    } catch (_: IllegalStateException) {
-        null
+    private val prefs: SharedPreferences? = createSafePrefs(context.applicationContext ?: context)
+
+    companion object {
+        const val PREFS_NAME = "rvmesh_convoy_state"
+        const val CONVOY_MASTER_KEY_ALIAS = "rvmesh_convoy_state_master_key"
+
+        private fun createPrefs(context: Context): SharedPreferences {
+            val masterKey = MasterKey.Builder(context, CONVOY_MASTER_KEY_ALIAS)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+
+        private fun createSafePrefs(context: Context): SharedPreferences? {
+            return try {
+                createPrefs(context)
+            } catch (_: Exception) {
+                try {
+                    val parent = context.filesDir?.parentFile
+                    if (parent != null) {
+                        val prefsFile = java.io.File(parent, "shared_prefs/${PREFS_NAME}.xml")
+                        if (prefsFile.exists()) prefsFile.delete()
+                    }
+                    runCatching {
+                        val ks = java.security.KeyStore.getInstance("AndroidKeyStore")
+                        ks.load(null)
+                        ks.deleteEntry(CONVOY_MASTER_KEY_ALIAS)
+                    }
+                    createPrefs(context)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
     }
 
     override fun getString(key: String): String? = try {
@@ -67,11 +90,6 @@ class EncryptedPrefsConvoyBackend(context: Context) : ConvoyKeyValueBackend {
         prefs?.edit()?.clear()?.commit() ?: false
     } catch (_: Exception) {
         false
-    }
-
-    companion object {
-        const val PREFS_NAME = "rvmesh_convoy_state"
-        const val CONVOY_MASTER_KEY_ALIAS = "rvmesh_backup_master_key"
     }
 }
 

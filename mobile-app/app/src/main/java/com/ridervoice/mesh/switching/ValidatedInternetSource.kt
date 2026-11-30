@@ -9,6 +9,7 @@ import com.ridervoice.mesh.MeshLog
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 data class NetCaps(
     val hasInternet: Boolean,
@@ -100,5 +101,5 @@ open class ValidatedInternetSource(
             } catch (_: RuntimeException) {
             }
         }
-    }
+    }.distinctUntilChanged()
 }

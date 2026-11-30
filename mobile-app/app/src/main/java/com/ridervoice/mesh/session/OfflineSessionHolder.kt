@@ -24,7 +24,8 @@ import javax.inject.Singleton
 data class StoredBackupMeta(
     val pairingCode: String,
     val createdAtMs: Long,
-    val expiresAtMs: Long
+    val expiresAtMs: Long,
+    val roomId: String? = null
 )
 
 interface KeyStoreSeam {
@@ -42,6 +43,9 @@ object AndroidKeyStoreSeam : KeyStoreSeam {
 interface BackupSessionStore {
     val isPersisted: Boolean get() = false
     fun saveBackup(pairingCode: String, createdAtMs: Long, expiresAtMs: Long)
+    fun saveBackup(pairingCode: String, createdAtMs: Long, expiresAtMs: Long, roomId: String?) {
+        saveBackup(pairingCode, createdAtMs, expiresAtMs)
+    }
     fun loadBackup(): StoredBackupMeta?
     fun clearBackup()
 }
@@ -89,22 +93,31 @@ class EncryptedPrefsBackupSessionStore(
         get() = lastWritePersisted ?: true
 
     override fun saveBackup(pairingCode: String, createdAtMs: Long, expiresAtMs: Long) {
+        saveBackup(pairingCode, createdAtMs, expiresAtMs, roomId = null)
+    }
+
+    override fun saveBackup(pairingCode: String, createdAtMs: Long, expiresAtMs: Long, roomId: String?) {
         val p = getPrefs()
         if (p == null) {
-            ramStore = StoredBackupMeta(pairingCode, createdAtMs, expiresAtMs)
+            ramStore = StoredBackupMeta(pairingCode, createdAtMs, expiresAtMs, roomId)
             lastWritePersisted = false
             return
         }
         try {
-            p.edit()
+            val ed = p.edit()
                 .putString(KEY_CODE, pairingCode)
                 .putLong(KEY_CREATED_AT, createdAtMs)
                 .putLong(KEY_EXPIRES_AT, expiresAtMs)
-                .apply()
+            if (!roomId.isNullOrBlank()) {
+                ed.putString(KEY_ROOM_ID, roomId)
+            } else {
+                ed.remove(KEY_ROOM_ID)
+            }
+            ed.apply()
             lastWritePersisted = true
         } catch (e: Exception) {
             MeshLog.w(TAG, "Failed to save backup session metadata to encrypted prefs, failing closed to RAM: ${e.message}")
-            ramStore = StoredBackupMeta(pairingCode, createdAtMs, expiresAtMs)
+            ramStore = StoredBackupMeta(pairingCode, createdAtMs, expiresAtMs, roomId)
             lastWritePersisted = false
         }
     }
@@ -115,11 +128,12 @@ class EncryptedPrefsBackupSessionStore(
             val code = p.getString(KEY_CODE, null)?.takeIf { it.isNotBlank() } ?: return ramStore
             val created = p.getLong(KEY_CREATED_AT, 0L)
             val expires = p.getLong(KEY_EXPIRES_AT, 0L)
+            val roomId = p.getString(KEY_ROOM_ID, null)?.takeIf { it.isNotBlank() }
             if (created <= 0L || expires <= created) {
                 clearBackup()
                 null
             } else {
-                StoredBackupMeta(code, created, expires)
+                StoredBackupMeta(code, created, expires, roomId)
             }
         } catch (e: Exception) {
             MeshLog.w(TAG, "Failed to load backup session metadata: ${e.message}")
@@ -132,7 +146,7 @@ class EncryptedPrefsBackupSessionStore(
         lastWritePersisted = null
         // 1) best effort through the opened prefs (also invalidates any in-memory copy)
         if (prefsInitialized) runCatching {
-            prefsInstance?.edit()?.remove(KEY_CODE)?.remove(KEY_CREATED_AT)?.remove(KEY_EXPIRES_AT)?.commit()
+            prefsInstance?.edit()?.remove(KEY_CODE)?.remove(KEY_CREATED_AT)?.remove(KEY_EXPIRES_AT)?.remove(KEY_ROOM_ID)?.commit()
         }
         // 2) always remove the file itself — no Keystore access needed, works on a fresh process
         runCatching { deleteStoreFile(context) }.onFailure { MeshLog.w(TAG, "backup file delete failed: ${it.javaClass.simpleName}") }
@@ -145,6 +159,7 @@ class EncryptedPrefsBackupSessionStore(
         private const val KEY_CODE = "backup_pairing_code"
         private const val KEY_CREATED_AT = "backup_created_at_ms"
         private const val KEY_EXPIRES_AT = "backup_expires_at_ms"
+        private const val KEY_ROOM_ID = "backup_room_id"
 
         internal fun createSafePreferences(
             context: Context,
@@ -214,6 +229,8 @@ class OfflineSessionHolder(
     val current: StateFlow<OfflineSession?> = _current.asStateFlow()
     val backup: StateFlow<OfflineSession?> = _backup.asStateFlow()
 
+    @Volatile var backupRoomId: String? = null
+        private set
     @Volatile private var restoreJob: Job? = null
     @Volatile private var restoreCompleted: Boolean = false
     private val restoreLock = Any()
@@ -259,6 +276,8 @@ class OfflineSessionHolder(
         val updated = _backup.compareAndSet(null, restored)
         if (!updated) {
             restored.close()
+        } else {
+            backupRoomId = meta.roomId
         }
     }
 
@@ -271,22 +290,45 @@ class OfflineSessionHolder(
      * Backup MUST be a separately derived OfflineSession instance (fromCode again, off-main),
      * so closing one never zeroes the other.
      */
-    fun setBackup(s: OfflineSession?) {
+    fun setBackup(s: OfflineSession?, roomId: String? = null) {
+        val normRoom = roomId?.takeIf { it.isNotBlank() }
         val old = _backup.getAndUpdate { s }
         if (old !== s) old?.close()
         if (s != null && !s.isClosed && !s.isExpired(clock())) {
-            backupStore.saveBackup(s.pairingCode, s.createdAt, s.expiresAt)
+            backupRoomId = normRoom
+            backupStore.saveBackup(s.pairingCode, s.createdAt, s.expiresAt, normRoom)
         } else {
+            backupRoomId = null
             backupStore.clearBackup()
         }
     }
 
-    fun saveBackup(session: OfflineSession?) = setBackup(session)
+    fun saveBackup(session: OfflineSession?) = setBackup(session, roomId = null)
 
-    fun provisionFromBackupCode(code: String): Boolean {
-        val session = OfflineSession.fromCode(code, clock())
+    fun provisionFromBackupCode(code: String): Boolean =
+        provisionFromBackupCode(code, roomId = null)
+
+    fun provisionFromBackupCode(code: String, roomId: String?): Boolean {
+        val normalized = OfflineSession.normalize(code) ?: return false
+        val normRoom = roomId?.takeIf { it.isNotBlank() }
+        val existing = _backup.value
+        if (existing != null &&
+            !existing.isClosed &&
+            !existing.isExpired(clock()) &&
+            existing.pairingCode == normalized
+        ) {
+            if (normRoom != null && backupRoomId == null) {
+                backupRoomId = normRoom
+                backupStore.saveBackup(existing.pairingCode, existing.createdAt, existing.expiresAt, normRoom)
+                return true
+            }
+            if (normRoom == null || backupRoomId == normRoom) {
+                return true
+            }
+        }
+        val session = OfflineSession.fromCode(normalized, clock(), iterations = kdfIterations)
             ?: return false
-        setBackup(session)
+        setBackup(session, normRoom)
         return true
     }
 

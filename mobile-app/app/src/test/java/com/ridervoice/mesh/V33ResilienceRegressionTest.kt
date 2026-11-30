@@ -196,6 +196,8 @@ class V33ResilienceRegressionTest {
         every { anyConstructed<AdvertiseData.Builder>().addManufacturerData(any(), any()) } answers { self as AdvertiseData.Builder }
         every { anyConstructed<AdvertiseData.Builder>().build() } returns mockk(relaxed = true)
         every { anyConstructed<android.bluetooth.le.ScanFilter.Builder>().setServiceUuid(any()) } answers { self as android.bluetooth.le.ScanFilter.Builder }
+        every { anyConstructed<android.bluetooth.le.ScanFilter.Builder>().setManufacturerData(any(), any(), any()) } answers { self as android.bluetooth.le.ScanFilter.Builder }
+        every { anyConstructed<android.bluetooth.le.ScanFilter.Builder>().setManufacturerData(any(), any()) } answers { self as android.bluetooth.le.ScanFilter.Builder }
         every { anyConstructed<android.bluetooth.le.ScanFilter.Builder>().build() } returns mockk(relaxed = true)
         every { anyConstructed<android.bluetooth.le.ScanSettings.Builder>().setScanMode(any()) } answers { self as android.bluetooth.le.ScanSettings.Builder }
         every { anyConstructed<android.bluetooth.le.ScanSettings.Builder>().build() } returns mockk(relaxed = true)
@@ -250,6 +252,8 @@ class V33ResilienceRegressionTest {
 
             controller.ensureActive(session, rctx)
             assertEquals(1, advCallbacks.size)
+            // Mode 0 fits full 16B advert inside primary ADV_IND via ManufacturerData (23B <= 31B)
+            verify(exactly = 1) { advertiser.startAdvertising(any<AdvertiseSettings>(), any<AdvertiseData>(), any<AdvertiseCallback>()) }
 
             // Simulate OEM stack returning ADVERTISE_FAILED_DATA_TOO_LARGE
             advCallbacks.first().onStartFailure(AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE)
@@ -259,7 +263,7 @@ class V33ResilienceRegressionTest {
             controller.ensureActive(session, rctx)
             assertEquals(2, advCallbacks.size)
             verify(exactly = 1) { advertiser.startAdvertising(any<AdvertiseSettings>(), any<AdvertiseData>(), any<AdvertiseData>(), any<AdvertiseCallback>()) }
-            verify(exactly = 1) { anyConstructed<AdvertiseData.Builder>().addManufacturerData(com.ridervoice.mesh.link.ble.BleChainProtocol.MANUFACTURER_ID, any()) }
+            verify(exactly = 2) { anyConstructed<AdvertiseData.Builder>().addManufacturerData(com.ridervoice.mesh.link.ble.BleChainProtocol.MANUFACTURER_ID, any()) }
 
             // Flipping transient isWifiAwareSupported while active must NOT rotate healthy BLE advertisement
             val countBeforeFlap = advCallbacks.size

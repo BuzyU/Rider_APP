@@ -103,6 +103,9 @@ open class SecurePreferences(private val context: Context? = null) {
             memoryStore[KEY_HAPTIC_FEEDBACK_ENABLED] = hapticEnabled
             memoryStore[KEY_KEEP_SCREEN_ON_DURING_RIDE] = keepScreenOn
             if (emergencyCountry != null) memoryStore[KEY_EMERGENCY_COUNTRY] = emergencyCountry
+            _networkDiagnosticsEnabled.value = isNetworkDiagnosticsEnabled()
+            _shareDiagnosticsWhenHostEnabled.value = isShareDiagnosticsWhenHostEnabled()
+            _appLanguage.value = getAppLanguage()
             return
         }
         runCatching {
@@ -113,6 +116,9 @@ open class SecurePreferences(private val context: Context? = null) {
             if (emergencyCountry != null) editor.putString(KEY_EMERGENCY_COUNTRY, emergencyCountry)
             editor.apply()
         }
+        _networkDiagnosticsEnabled.value = isNetworkDiagnosticsEnabled()
+        _shareDiagnosticsWhenHostEnabled.value = isShareDiagnosticsWhenHostEnabled()
+        _appLanguage.value = getAppLanguage()
     }
 
     open fun saveEmergencyCountry(countryIso: String?) {
@@ -218,13 +224,17 @@ open class SecurePreferences(private val context: Context? = null) {
             "active_ride_is_host",
             "active_ride_lk_room",
             "active_ride_phase",
+            "active_ride_host_user_id",
             "active_ride_mesh_present",
             "active_ride_mesh_enabled",
             "active_ride_mesh_auto",
             "active_ride_mesh_warm",
             "active_ride_mesh_opt_out",
             "active_ride_mesh_completed",
-            "active_ride_mesh_status"
+            "active_ride_mesh_status",
+            "active_ride_mesh_link_level",
+            "active_ride_mesh_wifi_aware",
+            "active_ride_mesh_ble_chain"
         )
         val p = prefs ?: run {
             keys.forEach { memoryStore.remove(it) }

@@ -74,6 +74,7 @@ class LocalHealthSignalsProvider(
 
     @Volatile private var lastProbeTimeMs: Long = 0L
     @Volatile private var lastProbeResult: Boolean = true
+    @Volatile private var consecutiveProbeFailures: Int = 0
     @Volatile private var fastProbeMode: Boolean = false
     private val probeInFlight = AtomicBoolean(false)
     private var wasHealthyWhenLastSampled: Boolean = false
@@ -97,19 +98,31 @@ class LocalHealthSignalsProvider(
         // - Synchronously run the first unhealthy transition probe for deterministic detection.
         // - In fastProbeMode (ONLINE_SUSPECT / STARTING_OFFLINE), run follow-up probes asynchronously
         //   on watcherScope guarded by probeInFlight so 200ms ticks never stall behind blackholes.
+        // - When OS validatedInternet && isLkConnected are both true, require >= 2 consecutive probe
+        //   failures (re-probing in 600ms after the first miss) so a single slow /health ping never
+        //   trips STALE_LIVEKIT_OVERRIDE_MS while LiveKit media is healthy.
         val probeOk: Boolean = if (validatedInternet && isLkConnected) {
             if (wasHealthyWhenLastSampled) {
-                if (now - lastProbeTimeMs >= MeshConfig.HEALTHY_BACKGROUND_PROBE_INTERVAL_MS &&
+                val intervalMs = if (consecutiveProbeFailures > 0) 600L else MeshConfig.HEALTHY_BACKGROUND_PROBE_INTERVAL_MS
+                if (now - lastProbeTimeMs >= intervalMs &&
                     probeInFlight.compareAndSet(false, true)
                 ) {
                     lastProbeTimeMs = now
                     watcherScope.launch {
                         try {
-                            lastProbeResult = healthProbe?.invoke() ?: executeActiveProbe()
+                            val ok = healthProbe?.invoke() ?: executeActiveProbe()
+                            if (ok) {
+                                consecutiveProbeFailures = 0
+                                lastProbeResult = true
+                            } else {
+                                consecutiveProbeFailures += 1
+                                lastProbeResult = consecutiveProbeFailures < 2
+                            }
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (_: Exception) {
-                            lastProbeResult = false
+                            consecutiveProbeFailures += 1
+                            lastProbeResult = consecutiveProbeFailures < 2
                         } finally {
                             probeInFlight.set(false)
                         }
@@ -118,6 +131,7 @@ class LocalHealthSignalsProvider(
                 lastProbeResult
             } else {
                 wasHealthyWhenLastSampled = true
+                consecutiveProbeFailures = 0
                 lastProbeTimeMs = now
                 lastProbeResult = true
                 true
@@ -125,6 +139,7 @@ class LocalHealthSignalsProvider(
         } else {
             if (wasHealthyWhenLastSampled) {
                 wasHealthyWhenLastSampled = false
+                consecutiveProbeFailures = 0
                 lastProbeTimeMs = 0L
             }
             if (lastProbeTimeMs == 0L) {
@@ -133,6 +148,7 @@ class LocalHealthSignalsProvider(
                     healthProbe?.invoke() ?: executeActiveProbe()
                 }
                 lastProbeResult = result
+                consecutiveProbeFailures = if (result) 0 else consecutiveProbeFailures + 1
                 result
             } else if (fastProbeMode) {
                 if (now - lastProbeTimeMs >= MeshConfig.FAST_PROBE_THROTTLE_MS &&
@@ -141,11 +157,14 @@ class LocalHealthSignalsProvider(
                     lastProbeTimeMs = now
                     watcherScope.launch {
                         try {
-                            lastProbeResult = healthProbe?.invoke() ?: executeActiveProbe()
+                            val ok = healthProbe?.invoke() ?: executeActiveProbe()
+                            lastProbeResult = ok
+                            consecutiveProbeFailures = if (ok) 0 else consecutiveProbeFailures + 1
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (_: Exception) {
                             lastProbeResult = false
+                            consecutiveProbeFailures += 1
                         } finally {
                             probeInFlight.set(false)
                         }
@@ -158,6 +177,7 @@ class LocalHealthSignalsProvider(
                     healthProbe?.invoke() ?: executeActiveProbe()
                 }
                 lastProbeResult = result
+                consecutiveProbeFailures = if (result) 0 else consecutiveProbeFailures + 1
                 result
             } else {
                 lastProbeResult

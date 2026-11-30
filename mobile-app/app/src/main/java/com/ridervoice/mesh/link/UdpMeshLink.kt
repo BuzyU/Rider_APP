@@ -207,11 +207,13 @@ class UdpMeshLink(
             txBytes.addAndGet(payload.size.toLong())
             true
         } catch (e: Exception) {
-            val errs = ++consecutiveSendErrors
-            MeshLog.w("UdpMeshLink", "Send datagram failed (#$errs): ${e.javaClass.simpleName}")
-            if (errs >= MAX_CONSECUTIVE_SEND_ERRORS && _state.value == MeshLinkState.RUNNING) {
-                MeshLog.w("UdpMeshLink", "Marking link FAILED after $errs consecutive send errors for supervisor rebind")
-                _state.value = MeshLinkState.FAILED
+            if (endpoint.host != "255.255.255.255") {
+                val errs = ++consecutiveSendErrors
+                MeshLog.w("UdpMeshLink", "Send datagram failed (#$errs): ${e.javaClass.simpleName}")
+                if (errs >= MAX_CONSECUTIVE_SEND_ERRORS && _state.value == MeshLinkState.RUNNING) {
+                    MeshLog.w("UdpMeshLink", "Marking link FAILED after $errs consecutive send errors for supervisor rebind")
+                    _state.value = MeshLinkState.FAILED
+                }
             }
             false
         }

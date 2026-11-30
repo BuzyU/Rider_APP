@@ -48,6 +48,7 @@ interface OfflineRoomEnginePort {
     fun resolveOnlineMemberId(meshDeviceId: String): String?
     fun updateLocalDisplayName(displayName: String)
     fun updateLocalLocation(location: Location)
+    fun seedOnlineRemoteLocations(locations: Map<String, RiderLocation>) {}
     fun broadcastPositionNow(localOnlineId: String)
     fun setMicToggled(enabled: Boolean)
     fun setPttPressed(pressed: Boolean)

@@ -25,7 +25,20 @@ object PayloadCrypto {
     private val cipherThreadLocal: ThreadLocal<Cipher> = ThreadLocal.withInitial { Cipher.getInstance("AES/GCM/NoPadding") }
     private val hmacThreadLocal: ThreadLocal<javax.crypto.Mac> = ThreadLocal.withInitial { javax.crypto.Mac.getInstance("HmacSHA256") }
 
-    private data class SourceKeyCacheKey(val payloadKeyHash: Int, val srcShort: Int, val epoch: Int)
+    private class SourceKeyCacheKey(val payloadKeyBytes: ByteArray, val srcShort: Int, val epoch: Int) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is SourceKeyCacheKey) return false
+            return srcShort == other.srcShort && epoch == other.epoch && payloadKeyBytes.contentEquals(other.payloadKeyBytes)
+        }
+
+        override fun hashCode(): Int {
+            var r = payloadKeyBytes.contentHashCode()
+            r = 31 * r + srcShort
+            r = 31 * r + epoch
+            return r
+        }
+    }
     private val v4KeyCache = object : LinkedHashMap<SourceKeyCacheKey, SecretKeySpec>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SourceKeyCacheKey, SecretKeySpec>?): Boolean {
             return size > 16
@@ -62,13 +75,13 @@ object PayloadCrypto {
     }
 
     fun sourceKeySpecV4(payloadKey: ByteArray, srcShort: Int, epoch: Int): SecretKeySpec {
-        val key = SourceKeyCacheKey(payloadKey.contentHashCode(), srcShort, epoch)
+        val key = SourceKeyCacheKey(payloadKey, srcShort, epoch)
         synchronized(v4KeyCache) {
             val cached = v4KeyCache[key]
             if (cached != null) return cached
             val raw = sourceKeyV4(payloadKey, srcShort, epoch)
             val spec = SecretKeySpec(raw, "AES")
-            v4KeyCache[key] = spec
+            v4KeyCache[SourceKeyCacheKey(payloadKey.copyOf(), srcShort, epoch)] = spec
             return spec
         }
     }

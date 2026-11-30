@@ -387,6 +387,7 @@
     <string name="lobby_offline_step_device_capability">Device Capability</string>
     <string name="lobby_offline_step_permissions">Audio Permissions</string>
     <string name="lobby_offline_step_battery">Battery Optimization</string>
+    <string name="lobby_offline_battery_fix">⚠ Allow</string>
     <string name="lobby_offline_step_credentials">Offline Credentials</string>
     <string name="lobby_offline_step_transport">Mesh Transport</string>
     <string name="lobby_offline_retry_step">Retry</string>

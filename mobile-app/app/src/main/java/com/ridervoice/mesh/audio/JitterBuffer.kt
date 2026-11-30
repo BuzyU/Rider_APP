@@ -98,7 +98,7 @@ class SourceJitterBuffer(
     fun enqueue(sequence: Int, pcmBytes: ByteArray) {
         val nowMs = clock()
         lastEnqueueTimeMs = nowMs
-        if (primed && prevEnqueueTimeMs > 0L) {
+        if (primed && !lastWasSilence && prevEnqueueTimeMs > 0L) {
             val interArrival = nowMs - prevEnqueueTimeMs
             if (interArrival >= 0L) {
                 val deviation = Math.abs(interArrival.toDouble() - 20.0)
@@ -208,7 +208,9 @@ class SourceJitterBuffer(
                 return PlayoutFrame.Audio(seq, exact)
             } else {
                 lastWasSilence = false
-                lastPlayedPcm = exact
+                if (exact.size >= frameBytes) {
+                    lastPlayedPcm = exact
+                }
                 maybeCatchUp()
                 return PlayoutFrame.Audio(seq, exact)
             }
@@ -216,8 +218,11 @@ class SourceJitterBuffer(
 
         if (lastWasSilence) {
             nextExpectedSeq = seq + 1
+            consecutiveMissing++
             if (queue.isEmpty() && consecutiveMissing >= currentTargetFrames) {
                 primed = false
+                consecutiveMissing = 0
+                prevEnqueueTimeMs = 0L
             }
             return PlayoutFrame.Buffering
         }
@@ -227,6 +232,7 @@ class SourceJitterBuffer(
             primed = false
             consecutiveMissing = 0
             overTicks = 0
+            prevEnqueueTimeMs = 0L
             return PlayoutFrame.Buffering
         }
 

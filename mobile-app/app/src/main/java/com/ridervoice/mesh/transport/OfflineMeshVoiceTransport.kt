@@ -131,7 +131,8 @@ class OfflineMeshVoiceTransport(
         }
     }
 
-    private val peerProjector by lazy { MeshPeerProjector(currentIdentity, diagnosticsRepo, monotonicClock) }
+    private fun currentProjector(): MeshPeerProjector =
+        MeshPeerProjector(currentIdentity, diagnosticsRepo, monotonicClock)
 
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
     internal var lastForwardingEngineForTest: ForwardingEngine? = null
@@ -427,34 +428,50 @@ class OfflineMeshVoiceTransport(
             multicastHeld = true
             wifiWatcher.start()
 
+            var restartJob: Job? = null
             linkSupervisorJob = scope.launch {
-                uLink.state.collectLatest { linkState ->
+                uLink.state.collect { linkState ->
                     val isRunning = linkState == MeshLinkState.RUNNING
                     _isLinkAlive.value = isRunning
-                    if (!isRunning && (_state.value == VoiceTransportState.CONNECTED || _state.value == VoiceTransportState.STARTING)) {
-                        var backoffMs = 250L
-                        val failureStartMs = clock()
-                        while (isActive && uLink.state.value != MeshLinkState.RUNNING && (_state.value == VoiceTransportState.CONNECTED || _state.value == VoiceTransportState.STARTING)) {
-                            val now = clock()
-                            if (now - failureStartMs >= 30_000L) {
-                                MeshLog.w("MeshTransport", "Link supervisor: persistent restart failure for 30s -> marking FAILED")
-                                _state.value = VoiceTransportState.FAILED
-                                _isLinkAlive.value = false
-                                break
-                            }
-                            delay(backoffMs)
-                            backoffMs = (backoffMs * 2).coerceAtMost(4_000L)
-                            linkRestartMutex.withLock {
-                                try {
-                                    uLink.stop()
-                                    uLink.start()
-                                } catch (e: Exception) {
-                                    if (e is CancellationException) throw e
-                                    MeshLog.w("MeshTransport", "Link supervisor restart failed: ${e.message}")
+                    if (linkState == MeshLinkState.FAILED &&
+                        (_state.value == VoiceTransportState.CONNECTED || _state.value == VoiceTransportState.STARTING) &&
+                        restartJob?.isActive != true
+                    ) {
+                        restartJob = launch {
+                            var backoffMs = 250L
+                            val failureStartMs = clock()
+                            while (isActive && uLink.state.value != MeshLinkState.RUNNING && (_state.value == VoiceTransportState.CONNECTED || _state.value == VoiceTransportState.STARTING)) {
+                                val now = clock()
+                                if (now - failureStartMs >= 30_000L) {
+                                    MeshLog.w("MeshTransport", "Link supervisor: persistent restart failure for 30s -> marking FAILED")
+                                    _state.value = VoiceTransportState.FAILED
+                                    _isLinkAlive.value = false
+                                    break
+                                }
+                                delay(backoffMs)
+                                backoffMs = (backoffMs * 2).coerceAtMost(4_000L)
+                                linkRestartMutex.withLock {
+                                    try {
+                                        if (uLink.state.value != MeshLinkState.RUNNING) {
+                                            if (uLink is com.ridervoice.mesh.link.CompositeMeshLink) {
+                                                uLink.restartPrimaryOnly()
+                                            } else {
+                                                uLink.stop()
+                                                uLink.start()
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
+                                        MeshLog.w("MeshTransport", "Link supervisor restart failed: ${e.message}")
+                                    }
                                 }
                             }
+                            _isLinkAlive.value = (uLink.state.value == MeshLinkState.RUNNING)
+                            updateProjectedPeers(gRepo.currentSnapshot())
                         }
-                        _isLinkAlive.value = (uLink.state.value == MeshLinkState.RUNNING)
+                    } else if (isRunning) {
+                        restartJob?.cancel()
+                        restartJob = null
                     }
                     updateProjectedPeers(gRepo.currentSnapshot())
                 }
@@ -572,7 +589,7 @@ class OfflineMeshVoiceTransport(
         val concealedMid = audioPlayback?.concealedMidTalkspurt ?: 0L
         val rxToPlayout = jitterManager?.averagePlayoutDelayMs() ?: 0.0
 
-        val result = peerProjector.project(
+        val result = currentProjector().project(
             snapshot = snapshot,
             sessionManager = sessionManager,
             routingTable = routingTable,

@@ -126,6 +126,21 @@ fun LobbyScreen(
         }
     }
 
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, activeRide?.meshConfig?.stepResults) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                activeRide?.meshConfig?.stepResults
+                    ?.get(com.ridervoice.mesh.offline.OfflineConfigStep.BATTERY_OPTIMIZATION)
+                    ?.state == com.ridervoice.mesh.offline.StepState.WARNING
+            ) {
+                viewModel.retryOfflineStep(com.ridervoice.mesh.offline.OfflineConfigStep.BATTERY_OPTIMIZATION)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val currentRoomRef = lobbyStatus?.roomId ?: activeRide?.roomId ?: convoyName
     val navigatedToRide = androidx.compose.runtime.saveable.rememberSaveable(currentRoomRef) {
         mutableStateOf(false)
@@ -1133,7 +1148,28 @@ fun OfflineConfigCard(
                                 Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                             }
                             com.ridervoice.mesh.offline.StepState.WARNING -> {
-                                Text("⚠", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                                if (step == com.ridervoice.mesh.offline.OfflineConfigStep.BATTERY_OPTIMIZATION) {
+                                    val batteryCtx = LocalContext.current
+                                    TextButton(
+                                        onClick = {
+                                            val pkgIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                                data = android.net.Uri.parse("package:${batteryCtx.packageName}")
+                                            }
+                                            val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            runCatching { batteryCtx.startActivity(pkgIntent) }
+                                                .onFailure { runCatching { batteryCtx.startActivity(fallbackIntent) } }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.lobby_offline_battery_fix),
+                                            color = MaterialTheme.colorScheme.tertiary,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                } else {
+                                    Text("⚠", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                             com.ridervoice.mesh.offline.StepState.FAILED -> {
                                 TextButton(

@@ -68,8 +68,10 @@ class ConvoyTransportCoordinator(
 
     private var ownReadinessSeq: Int = 0
     private var ownCurrentAckFor: ByteArray? = null
+    private var activeSessionId: UUID? = null
 
     fun restoreFromPersistence(sessionId: UUID): PersistedConvoyState? {
+        activeSessionId = sessionId
         val persisted = persistence?.load(sessionId) ?: return null
         generationHighWater = persisted.generationHighWater
         generationUnknown = persisted.generationUnknown
@@ -119,6 +121,21 @@ class ConvoyTransportCoordinator(
         abandonedProposalsCount = 0
         decisionConflictActive = false
         recordActualAudioTransition(nowMs)
+        activeSessionId?.let { sid ->
+            val existing = persistence?.load(sid)
+            persistence?.saveSnapshot(
+                PersistedConvoyState(
+                    sessionId = sid,
+                    membership = existing?.membership,
+                    acceptedDecision = null,
+                    generationHighWater = generationHighWater,
+                    generationUnknown = generationUnknown,
+                    transitionTimestampsMs = transitionHistoryMs.toList(),
+                    expiresAtMs = maxOf(existing?.expiresAtMs ?: 0L, System.currentTimeMillis() + 3_600_000L),
+                    lastLocalExecutionState = LocalTransportState.ONLINE_ACTIVE
+                )
+            )
+        }
         emitDiag("SOLO_ONLINE_RECOVERY", "genHighWater=$generationHighWater", nowMs)
     }
 
@@ -153,6 +170,7 @@ class ConvoyTransportCoordinator(
     }
 
     fun evaluate(input: CoordinatorInput): CoordinatorOutput {
+        activeSessionId = input.membership.sessionId
         val now = clock.nowMs()
         val actions = ArrayList<TransportAction>()
         diagnosticsBuffer.clear()

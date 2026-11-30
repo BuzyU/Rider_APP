@@ -23,7 +23,8 @@ data class MeshNodeInfo(
     val displayName: String,
     val onlineIdTag: String? = null,
     val supportedFormats: Int? = null,
-    val firstSeenAt: Long = 0L
+    val firstSeenAt: Long = 0L,
+    val isAdjacencyStub: Boolean = false
 )
 
 /** Immutable view of the graph as known by one device. */
@@ -130,9 +131,16 @@ class MeshGraphRepository(
                 val oldest = endpoints.keys.firstOrNull() ?: break
                 endpoints.remove(oldest)
             }
-            val primaryChanged = endpoint != ep
-            endpoint = ep
+            val preferred = endpoints.keys.maxByOrNull { transportPriority(it.host) } ?: ep
+            val primaryChanged = endpoint != preferred
+            endpoint = preferred
             return !wasPresent || removedStaleSameFamily || primaryChanged
+        }
+
+        private fun transportPriority(host: String): Int = when {
+            host.contains(':') -> 3 // Wi-Fi Aware IPv6 high-bandwidth UDP
+            host.startsWith("ble-") -> 1 // BLE L2CAP bridge
+            else -> 2 // Local IPv4 LAN/P2P
         }
     }
     private class Report(
@@ -343,7 +351,7 @@ class MeshGraphRepository(
             nodes[id] = MeshNodeInfo(id, r.name, tag, fmts, fs)
             r.neighbors.forEach { nid ->
                 if (nid != selfId && !nodes.containsKey(nid)) {
-                    nodes[nid] = MeshNodeInfo(nid, nid.take(8), null, null, r.lastSeen)
+                    nodes[nid] = MeshNodeInfo(nid, nid.take(8), null, null, r.lastSeen, isAdjacencyStub = true)
                 }
             }
         }

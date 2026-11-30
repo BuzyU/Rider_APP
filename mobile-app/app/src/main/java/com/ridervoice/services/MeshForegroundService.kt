@@ -50,6 +50,36 @@ class MeshForegroundService : Service() {
     private var observerJob: Job? = null
     private var stateJob: Job? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
+    private fun acquireWakeAndWifiLocks() {
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            wakeLock = pm?.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "RiderVoice:MeshWakeLock"
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(4 * 60 * 60 * 1000L) // 4 hours max (WP-120)
+                com.ridervoice.diagnostics.PowerProbe.recordWakeLockAcquired("MeshFGS")
+            }
+        }
+        if (wifiLock == null) {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = runCatching {
+                wm?.createWifiLock(mode, "RiderVoice:MeshWifiLock")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
+        }
+    }
 
     private fun releaseWakeLock() {
         try {
@@ -61,6 +91,12 @@ class MeshForegroundService : Service() {
             }
         } catch (_: Exception) {}
         wakeLock = null
+        try {
+            wifiLock?.let {
+                if (it.isHeld) it.release()
+            }
+        } catch (_: Exception) {}
+        wifiLock = null
     }
 
     sealed interface FgsDecision {
@@ -182,17 +218,7 @@ class MeshForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        if (wakeLock == null) {
-            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-            wakeLock = pm?.newWakeLock(
-                android.os.PowerManager.PARTIAL_WAKE_LOCK,
-                "RiderVoice:MeshWakeLock"
-            )?.apply {
-                setReferenceCounted(false)
-                acquire(4 * 60 * 60 * 1000L) // 4 hours max (WP-120)
-                com.ridervoice.diagnostics.PowerProbe.recordWakeLockAcquired("MeshFGS")
-            }
-        }
+        acquireWakeAndWifiLocks()
 
         if (!OfflineMeshGate.isOfflineAllowed() || meshTransport.state.value != VoiceTransportState.CONNECTED) {
             releaseWakeLock()

@@ -225,7 +225,8 @@ class OfflineConfigCoordinator(
         currentSteps[OfflineConfigStep.BATTERY_OPTIMIZATION] = battResult
 
         // Step 4: CREDENTIALS (backup code check and session provision)
-        if (backupCode.isNullOrBlank() || backupCode.length != 16) {
+        val normalizedBackupCode = backupCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
+        if (normalizedBackupCode == null) {
             currentSteps[OfflineConfigStep.CREDENTIALS] = StepResult(
                 OfflineConfigStep.CREDENTIALS,
                 StepState.CHECKING,
@@ -239,7 +240,7 @@ class OfflineConfigCoordinator(
         }
 
         val credResult = executeWithStepTimeout(OfflineConfigStep.CREDENTIALS) {
-            val provisioned = sessionHolder.provisionFromBackupCode(backupCode)
+            val provisioned = sessionHolder.provisionFromBackupCode(normalizedBackupCode)
             val session = sessionHolder.getBackup()
             if (provisioned && session != null && !session.isExpired(clock())) {
                 StepResult(OfflineConfigStep.CREDENTIALS, StepState.PASSED)

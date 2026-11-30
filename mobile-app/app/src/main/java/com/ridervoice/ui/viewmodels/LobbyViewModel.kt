@@ -121,10 +121,10 @@ class LobbyViewModel @Inject constructor(
                     val localReady = isSelf &&
                         !localOptOut &&
                         configCoordinator.state.value.status == com.ridervoice.mesh.offline.OfflineConfigStatus.READY
-                    val isReady = if (isSelf && localOptOut) {
-                        false
-                    } else {
-                        localReady || inv.offlineConfigStatus == "READY"
+                    val isReady = when {
+                        isSelf && localOptOut -> false
+                        localReady -> true
+                        else -> inv.offlineConfigStatus == null || inv.offlineConfigStatus == "READY"
                     }
                     val role = if (roomOfflineEnabled && isReady) {
                         com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
@@ -368,11 +368,13 @@ class LobbyViewModel @Inject constructor(
                         _loadState.value = LobbyLoadState.Ready(body)
                         _error.value = null
 
+                        val resolvedRoomId = body.roomId ?: roomName
                         val statusBackupCode = body.offlineBackupCode
                         lastKnownBackupCode = statusBackupCode
                         val hostMeshEnabled = body.offlineMeshEnabled
-                        if (!statusBackupCode.isNullOrBlank() && statusBackupCode.length == 16 && sessionHolder.backup.value == null) {
-                            sessionHolder.provisionFromBackupCode(statusBackupCode)
+                        val normalizedStatusCode = statusBackupCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
+                        if (normalizedStatusCode != null) {
+                            sessionHolder.provisionFromBackupCode(normalizedStatusCode, roomId = resolvedRoomId)
                         }
 
                         if (activeRideRepository.state.value?.meshConfig == null) {
@@ -423,9 +425,11 @@ class LobbyViewModel @Inject constructor(
                                     )
                                     val tb = tokenRes.body()
                                     if (tokenRes.isSuccessful && tb != null) {
-                                        val backupCode = tb.offlineBackupCode ?: body.offlineBackupCode
-                                        if (!backupCode.isNullOrBlank() && backupCode.length == 16) {
-                                            sessionHolder.provisionFromBackupCode(backupCode)
+                                        val rawCode = tb.offlineBackupCode ?: body.offlineBackupCode
+                                        val targetRoom = tb.roomId ?: body.roomId ?: roomName
+                                        val normCode = rawCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
+                                        if (normCode != null) {
+                                            sessionHolder.provisionFromBackupCode(normCode, roomId = targetRoom)
                                         }
                                         activeRideRepository.applyTokenPayload(
                                             com.ridervoice.models.TokenPayload(
@@ -434,7 +438,7 @@ class LobbyViewModel @Inject constructor(
                                                 roomId = tb.roomId ?: body.roomId,
                                                 roomName = tb.roomName ?: body.convoyName,
                                                 lkRoomName = tb.lkRoomName ?: body.lkRoomName,
-                                                offlineBackupCode = backupCode,
+                                                offlineBackupCode = normCode ?: rawCode,
                                                 diagnosticsEnabled = tb.diagnosticsEnabled,
                                                 testNumber = tb.testNumber
                                             )
@@ -735,9 +739,9 @@ class LobbyViewModel @Inject constructor(
                 val res = apiService.startRide(roomName, com.ridervoice.models.StartRideRequest(allowSolo = allowSolo))
                 val body = res.body()
                 if (res.isSuccessful && body != null) {
-                    val backupCode = body.offlineBackupCode
-                    if (!backupCode.isNullOrBlank() && backupCode.length == 16) {
-                        sessionHolder.provisionFromBackupCode(backupCode)
+                    val normCode = body.offlineBackupCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
+                    if (normCode != null) {
+                        sessionHolder.provisionFromBackupCode(normCode, roomId = body.roomId ?: roomName)
                     }
                     activeRideRepository.applyTokenPayload(
                         com.ridervoice.models.TokenPayload(
@@ -759,7 +763,7 @@ class LobbyViewModel @Inject constructor(
                 } else {
                     val raw = try { res.errorBody()?.string() } catch (_: Exception) { null }
                     val msg = raw?.let {
-                        try { org.json.JSONObject(it).optString("error", null) } catch (_: Exception) { null }
+                        try { org.json.JSONObject(it).optString("error", "").takeIf { e -> e.isNotBlank() } } catch (_: Exception) { null }
                     } ?: "Failed to start ride (${res.code()})"
                     _error.value = msg
                 }

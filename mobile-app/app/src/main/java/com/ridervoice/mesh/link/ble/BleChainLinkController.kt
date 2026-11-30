@@ -24,7 +24,8 @@ data class BleRuntimeContext(
     val plannedChain: List<String> = emptyList(),
     val isWifiAwareSupported: Boolean = false,
     val activeAwarePeerTags: Set<String> = emptySet(),
-    val isLiveOfflineVoice: Boolean = false
+    val isLiveOfflineVoice: Boolean = false,
+    val graphAdjacency: Map<String, Set<String>> = emptyMap()
 )
 
 interface BleChainLinkController {

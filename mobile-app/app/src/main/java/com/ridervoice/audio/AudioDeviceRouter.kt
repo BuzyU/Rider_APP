@@ -331,6 +331,10 @@ class AudioDeviceRouter(
         _requestedDevice.value = AudioDevice.Earpiece
     }
 
+    fun clearManualOverride() {
+        manualOverrideRoute = null
+    }
+
     fun setAudioRoute(routeType: String) {
         Log.d(TAG, "Setting manual audio route override: $routeType")
         manualOverrideRoute = routeType

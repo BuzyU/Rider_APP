@@ -340,11 +340,10 @@ object AwareChainLinkPlanner {
             }
             .sortedWith { a, b -> compareCandidateOrder(a, b, idealNeighbors, input) }
 
-        val settledForSwap = !input.isLiveOfflineVoice &&
-            survivingLinks.values.all {
-                it.state == AwareLinkState.ACTIVE &&
-                    (input.nowMs - it.establishedAtMs) >= MeshConfig.TOPOLOGY_SETTLE_MS
-            }
+        val settledForSwap = survivingLinks.values.all {
+            it.state == AwareLinkState.ACTIVE &&
+                (input.nowMs - it.establishedAtMs) >= MeshConfig.TOPOLOGY_SETTLE_MS
+        }
         val toInitiate = ArrayList<String>()
         val toNudge = ArrayList<String>()
         var simulatedLinkCount = survivingLinks.size
@@ -357,7 +356,7 @@ object AwareChainLinkPlanner {
                 3 -> simulatedLinkCount == 0
                 else -> false
             }
-            val redundantSwap = if (!freeSlotAvailable && (tier <= 1 || (tier == 2 && settledForSwap))) {
+            val redundantSwap = if (!freeSlotAvailable && evictSet.isEmpty() && (tier <= 1 || (tier == 2 && settledForSwap))) {
                 findEvictableRedundantNonIdealLink(
                     links = survivingLinks,
                     idealNeighbors = idealNeighbors,

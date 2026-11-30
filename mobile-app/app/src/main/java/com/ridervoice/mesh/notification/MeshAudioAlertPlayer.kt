@@ -34,6 +34,15 @@ import kotlin.math.sin
 
 interface MeshAudioCuePlayer {
     fun playCue(event: MeshStatusEvent, spokenText: String, isDeafened: Boolean)
+    fun playCue(
+        event: MeshStatusEvent,
+        spokenText: String,
+        fallbackEnglishText: String,
+        isDeafened: Boolean
+    ) {
+        playCue(event, spokenText, isDeafened)
+    }
+    fun warmUp(phrases: List<String>) {}
     fun release() {}
 }
 
@@ -52,6 +61,7 @@ class AndroidMeshAudioCuePlayer(
     private data class CueRequest(
         val event: MeshStatusEvent,
         val spokenText: String,
+        val fallbackEnglishText: String,
         val enqueuedAtMs: Long
     )
 
@@ -80,7 +90,10 @@ class AndroidMeshAudioCuePlayer(
 
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var offlineTtsReady: Boolean = false
-    private val ttsInitDeferred = CompletableDeferred<Boolean>()
+    @Volatile private var activeTtsLanguage: String = Locale.getDefault().language
+    @Volatile private var ttsInitDeferred = CompletableDeferred<Boolean>()
+    @Volatile private var lastTtsInitMs: Long = 0L
+    private val ttsInitLock = Any()
     private val trackLock = Any()
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var focusRequest: AudioFocusRequest? = null
@@ -115,35 +128,61 @@ class AndroidMeshAudioCuePlayer(
     }
 
     private fun initTts() {
+        val deferred = CompletableDeferred<Boolean>()
+        synchronized(ttsInitLock) {
+            if (released.get()) {
+                deferred.complete(false)
+                ttsInitDeferred = deferred
+                return
+            }
+            lastTtsInitMs = System.currentTimeMillis()
+            ttsInitDeferred = deferred
+            runCatching {
+                tts?.stop()
+                tts?.shutdown()
+            }
+            tts = null
+            offlineTtsReady = false
+        }
         runCatching {
-            tts = TextToSpeech(appContext) { status ->
+            var created: TextToSpeech? = null
+            created = TextToSpeech(appContext) { status ->
                 if (status != TextToSpeech.SUCCESS || released.get()) {
-                    ttsInitDeferred.complete(false)
+                    deferred.complete(false)
                     return@TextToSpeech
                 }
-                val engine = tts ?: run {
-                    ttsInitDeferred.complete(false)
+                val engine = created ?: tts ?: run {
+                    deferred.complete(false)
                     return@TextToSpeech
                 }
+                tts = engine
                 runCatching { engine.setSpeechRate(1.0f) }
-                val locale = Locale.getDefault()
-                var langRes = runCatching { engine.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+                val defaultLocale = Locale.getDefault()
+                var langRes = runCatching { engine.setLanguage(defaultLocale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
                 var selectedVoice = runCatching { engine.voice }.getOrNull()
-                if (selectedVoice == null || selectedVoice.isNetworkConnectionRequired || langRes < TextToSpeech.LANG_AVAILABLE) {
-                    val offlineVoice = runCatching {
-                        engine.voices?.firstOrNull { v ->
-                            !v.isNetworkConnectionRequired &&
-                                v.locale?.language == locale.language
-                        } ?: engine.voices?.firstOrNull { !it.isNetworkConnectionRequired }
-                    }.getOrNull()
-                    if (offlineVoice != null) {
-                        runCatching { engine.voice = offlineVoice }
-                        offlineVoice.locale?.let { l ->
+                if (langRes < TextToSpeech.LANG_AVAILABLE || selectedVoice == null || selectedVoice.isNetworkConnectionRequired) {
+                    val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+                    val preferredVoice =
+                        voices.firstOrNull { !it.isNetworkConnectionRequired && it.locale?.language == defaultLocale.language }
+                            ?: voices.firstOrNull { it.locale?.language == defaultLocale.language }
+                            ?: voices.firstOrNull { !it.isNetworkConnectionRequired && it.locale?.language == Locale.ENGLISH.language }
+                            ?: voices.firstOrNull { it.locale?.language == Locale.ENGLISH.language }
+                            ?: voices.firstOrNull { !it.isNetworkConnectionRequired }
+                            ?: voices.firstOrNull()
+                    if (preferredVoice != null) {
+                        runCatching { engine.voice = preferredVoice }
+                        preferredVoice.locale?.let { l ->
                             langRes = runCatching { engine.setLanguage(l) }.getOrDefault(TextToSpeech.LANG_AVAILABLE)
                         }
-                        selectedVoice = offlineVoice
+                        selectedVoice = preferredVoice
+                    } else if (langRes < TextToSpeech.LANG_AVAILABLE) {
+                        langRes = runCatching { engine.setLanguage(Locale.US) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+                        selectedVoice = runCatching { engine.voice }.getOrNull()
                     }
                 }
+                activeTtsLanguage = runCatching {
+                    selectedVoice?.locale?.language ?: engine.language?.language
+                }.getOrNull() ?: defaultLocale.language
                 runCatching {
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
@@ -162,17 +201,43 @@ class AndroidMeshAudioCuePlayer(
                         }
                     })
                 }
-                val supportsOffline = langRes >= TextToSpeech.LANG_AVAILABLE ||
-                    (selectedVoice != null && !selectedVoice.isNetworkConnectionRequired)
-                offlineTtsReady = supportsOffline
-                ttsInitDeferred.complete(supportsOffline)
+                val usable = langRes >= TextToSpeech.LANG_AVAILABLE || selectedVoice != null
+                offlineTtsReady = usable
+                deferred.complete(usable)
+            }
+            if (tts == null && created != null && !released.get()) {
+                tts = created
             }
         }.onFailure {
-            ttsInitDeferred.complete(false)
+            deferred.complete(false)
+        }
+    }
+
+    override fun warmUp(phrases: List<String>) {
+        if (released.get() || phrases.isEmpty()) return
+        scope.launch {
+            if (!offlineTtsReady && !ttsInitDeferred.isCompleted) {
+                withTimeoutOrNull(4_000L) { ttsInitDeferred.await() }
+            }
+            for (phrase in phrases.distinct()) {
+                if (released.get()) break
+                if (phrase.isNotBlank() && !cueCache.containsKey(phrase)) {
+                    getOrSynthesizeSpeech(phrase)
+                }
+            }
         }
     }
 
     override fun playCue(event: MeshStatusEvent, spokenText: String, isDeafened: Boolean) {
+        playCue(event, spokenText, spokenText, isDeafened)
+    }
+
+    override fun playCue(
+        event: MeshStatusEvent,
+        spokenText: String,
+        fallbackEnglishText: String,
+        isDeafened: Boolean
+    ) {
         if (isDeafened || released.get()) return
         synchronized(queueLock) {
             if (event == MeshStatusEvent.OFFLINE_ACTIVE) {
@@ -187,6 +252,7 @@ class AndroidMeshAudioCuePlayer(
                 CueRequest(
                     event = event,
                     spokenText = spokenText,
+                    fallbackEnglishText = fallbackEnglishText.ifBlank { spokenText },
                     enqueuedAtMs = System.currentTimeMillis()
                 )
             )
@@ -194,34 +260,44 @@ class AndroidMeshAudioCuePlayer(
         cueWake.trySend(Unit)
     }
 
+    private fun resolveTextForVoice(req: CueRequest): String {
+        val defaultLang = Locale.getDefault().language
+        val ttsLang = activeTtsLanguage
+        return if (ttsLang.isNotBlank() && defaultLang.isNotBlank() && ttsLang != defaultLang && ttsLang == Locale.ENGLISH.language) {
+            req.fallbackEnglishText.ifBlank { req.spokenText }
+        } else {
+            req.spokenText.ifBlank { req.fallbackEnglishText }
+        }
+    }
+
     private suspend fun processCue(req: CueRequest) {
-        // Allow AudioManager / BT HFP SCO time to finish settling across LiveKit <-> Mesh handoff.
+        // Allow AudioManager / BT HFP SCO time to settle across LiveKit <-> Mesh handoff.
+        val useComm = shouldUseVoiceCommunicationAttributes()
         val settleMs = when {
             req.event in setOf(
                 MeshStatusEvent.STARTING_OFFLINE,
                 MeshStatusEvent.OFFLINE_ACTIVE,
                 MeshStatusEvent.STARTING_ONLINE,
                 MeshStatusEvent.ONLINE_RECOVERED
-            ) && shouldUseVoiceCommunicationAttributes() -> 480L
-            req.event in setOf(MeshStatusEvent.OFFLINE_ACTIVE, MeshStatusEvent.ONLINE_RECOVERED) -> 320L
-            req.event in setOf(MeshStatusEvent.STARTING_OFFLINE, MeshStatusEvent.STARTING_ONLINE) -> 180L
+            ) && useComm -> 450L
+            req.event in setOf(MeshStatusEvent.OFFLINE_ACTIVE, MeshStatusEvent.ONLINE_RECOVERED) -> 280L
+            req.event in setOf(MeshStatusEvent.STARTING_OFFLINE, MeshStatusEvent.STARTING_ONLINE) -> 120L
             else -> 80L
         }
         if (settleMs > 0L) delay(settleMs)
         if (released.get()) return
 
-        val speech = if (req.spokenText.isNotBlank()) {
-            getOrSynthesizeSpeech(req.spokenText)
+        val textToSpeak = resolveTextForVoice(req)
+        val speech = if (textToSpeak.isNotBlank()) {
+            getOrSynthesizeSpeech(textToSpeak)
         } else {
             null
         }
         val sampleRate = speech?.sampleRate ?: 16_000
         val chime = synthesizeChimePcm(req.event, sampleRate)
-        val useComm = shouldUseVoiceCommunicationAttributes()
-        // Generous lead/tail silence keeps Bluetooth HFP codec wake-up and kernel DMA drain from clipping syllables.
-        val leadPad = ShortArray((sampleRate * if (useComm) 180 else 70) / 1000)
+        val leadPad = ShortArray((sampleRate * if (useComm) 220 else 70) / 1000)
         val gapPad = ShortArray((sampleRate * 90) / 1000)
-        val trailPad = ShortArray((sampleRate * if (useComm) 240 else 120) / 1000)
+        val trailPad = ShortArray((sampleRate * if (useComm) 320 else 140) / 1000)
 
         val speechSamples = speech?.samples ?: ShortArray(0)
         val totalLen = leadPad.size + chime.size + gapPad.size + speechSamples.size + trailPad.size
@@ -233,12 +309,20 @@ class AndroidMeshAudioCuePlayer(
             System.arraycopy(speechSamples, 0, combined, offset, speechSamples.size)
         }
         playPcmSamples(combined, sampleRate)
+        if (speechSamples.isEmpty() && textToSpeak.isNotBlank() && !released.get()) {
+            speakDirectFallback(textToSpeak)
+        }
     }
 
     private suspend fun getOrSynthesizeSpeech(text: String): PcmCue? {
         cueCache[text]?.let { return it }
-        if (!offlineTtsReady && !ttsInitDeferred.isCompleted) {
-            withTimeoutOrNull(1_800L) { ttsInitDeferred.await() }
+        if (!offlineTtsReady) {
+            if (!ttsInitDeferred.isCompleted) {
+                withTimeoutOrNull(2_200L) { ttsInitDeferred.await() }
+            } else if ((System.currentTimeMillis() - lastTtsInitMs) >= 15_000L) {
+                initTts()
+                withTimeoutOrNull(2_200L) { ttsInitDeferred.await() }
+            }
         }
         val engine = tts
         if (!offlineTtsReady || engine == null) return null
@@ -261,7 +345,7 @@ class AndroidMeshAudioCuePlayer(
             return null
         }
 
-        val done = withTimeoutOrNull(2_200L) { deferred.await() } == true
+        val done = withTimeoutOrNull(2_500L) { deferred.await() } == true
         synthWaiters.remove(uttId)
         if (!done || !outFile.exists()) {
             runCatching { outFile.delete() }
@@ -275,6 +359,33 @@ class AndroidMeshAudioCuePlayer(
         return decoded
     }
 
+    private suspend fun speakDirectFallback(text: String) {
+        val engine = tts ?: return
+        if (!offlineTtsReady || released.get()) return
+        val attrs = (if (shouldUseVoiceCommunicationAttributes()) commAudioAttributes else navAudioAttributes)
+        val uttId = "rv_direct_${System.nanoTime()}"
+        val deferred = CompletableDeferred<Boolean>()
+        synthWaiters[uttId] = deferred
+        if (attrs != null) {
+            runCatching { engine.setAudioAttributes(attrs) }
+            acquireDuckFocus(attrs)
+        }
+        try {
+            val ok = runCatching {
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                }
+                engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId) == TextToSpeech.SUCCESS
+            }.getOrDefault(false)
+            if (ok) {
+                withTimeoutOrNull(3_500L) { deferred.await() }
+            }
+        } finally {
+            synthWaiters.remove(uttId)
+            abandonDuckFocus()
+        }
+    }
+
     private fun decodeNormalizedPcmWav(file: File): PcmCue? = runCatching {
         val bytes = file.readBytes()
         if (bytes.size < 44) return null
@@ -282,6 +393,7 @@ class AndroidMeshAudioCuePlayer(
             bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte()
         ) return null
 
+        var audioFormat = 1
         var channels = 1
         var sampleRate = 16_000
         var bitsPerSample = 16
@@ -295,11 +407,14 @@ class AndroidMeshAudioCuePlayer(
             if (chunkSize < 0 || pos + chunkSize > bytes.size) break
             when (chunkId) {
                 "fmt " -> if (chunkSize >= 16) {
-                    val audioFormat = leShort(bytes, pos)
-                    if (audioFormat != 1) return null
+                    audioFormat = leShort(bytes, pos)
                     channels = leShort(bytes, pos + 2).coerceAtLeast(1)
                     sampleRate = leInt(bytes, pos + 4).coerceIn(8_000, 48_000)
                     bitsPerSample = leShort(bytes, pos + 14)
+                    if (audioFormat == 0xFFFE && chunkSize >= 40) {
+                        audioFormat = leShort(bytes, pos + 24)
+                    }
+                    if (audioFormat != 1 && audioFormat != 3) return null
                 }
                 "data" -> {
                     dataStart = pos
@@ -309,20 +424,39 @@ class AndroidMeshAudioCuePlayer(
             }
             pos += chunkSize + (chunkSize and 1)
         }
-        if (dataStart < 0 || dataLen < 2 || bitsPerSample != 16) return null
+        val bytesPerSample = bitsPerSample / 8
+        if (dataStart < 0 || dataLen < bytesPerSample || bytesPerSample <= 0) return null
+        if (!(audioFormat == 1 && (bitsPerSample == 8 || bitsPerSample == 16 || bitsPerSample == 24)) &&
+            !(audioFormat == 3 && bitsPerSample == 32)
+        ) return null
 
-        val totalFrames = (dataLen / 2) / channels
+        val frameStride = channels * bytesPerSample
+        val totalFrames = dataLen / frameStride
         if (totalFrames <= 0) return null
         val mono = ShortArray(totalFrames)
         var peak = 1
         for (frameIdx in 0 until totalFrames) {
-            var sum = 0
+            var sum = 0L
             for (ch in 0 until channels) {
-                val idx = dataStart + (frameIdx * channels + ch) * 2
-                val sample = leShortSigned(bytes, idx)
+                val idx = dataStart + frameIdx * frameStride + ch * bytesPerSample
+                val sample = when {
+                    audioFormat == 3 && bitsPerSample == 32 -> {
+                        val f = Float.fromBits(leInt(bytes, idx)).coerceIn(-1f, 1f)
+                        (f * 32767f).toInt()
+                    }
+                    bitsPerSample == 8 -> ((bytes[idx].toInt() and 0xFF) - 128) shl 8
+                    bitsPerSample == 24 -> {
+                        val b0 = bytes[idx].toInt() and 0xFF
+                        val b1 = bytes[idx + 1].toInt() and 0xFF
+                        val b2 = bytes[idx + 2].toInt()
+                        val v24 = (b0 or (b1 shl 8) or (b2 shl 16))
+                        (v24 shr 8)
+                    }
+                    else -> leShortSigned(bytes, idx)
+                }
                 sum += sample
             }
-            val avg = sum / channels
+            val avg = (sum / channels).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             mono[frameIdx] = avg.toShort()
             val absVal = abs(avg)
             if (absVal > peak) peak = absVal
@@ -370,8 +504,6 @@ class AndroidMeshAudioCuePlayer(
 
     private fun shouldUseVoiceCommunicationAttributes(): Boolean {
         val am = audioManager ?: return false
-        val mode = runCatching { am.mode }.getOrDefault(AudioManager.MODE_NORMAL)
-        if (mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_IN_CALL) return true
         @Suppress("DEPRECATION")
         if (runCatching { am.isBluetoothScoOn }.getOrDefault(false)) return true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -460,8 +592,8 @@ class AndroidMeshAudioCuePlayer(
             var elapsedMs = 0L
             while (!released.get() && elapsedMs < deadlineMs) {
                 val head = runCatching { track.playbackHeadPosition }.getOrDefault(samples.size)
-                if (head >= samples.size - (sampleRate / 40)) {
-                    delay(100L)
+                if (head >= samples.size) {
+                    delay(120L)
                     break
                 }
                 delay(30L)

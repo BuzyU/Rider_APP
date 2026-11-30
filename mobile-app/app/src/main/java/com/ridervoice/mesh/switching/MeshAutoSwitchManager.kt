@@ -235,7 +235,9 @@ class MeshAutoSwitchManager(
         return snap.meshParticipants.filterTo(LinkedHashSet()) { it !in nonReady }
     }
 
-    private val attemptedBackupCodes = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val attemptedProvisionAttempts = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val attemptedBackupRoomCodes = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var awareDiscoveryStartedMs: Long = 0L
 
     val offlineAvailability: StateFlow<OfflineAvailability> = coordinator.offlineAvailability
 
@@ -326,7 +328,11 @@ class MeshAutoSwitchManager(
                     val rideKey = if (r == null) null else listOf(
                         r.roomId,
                         r.phase,
-                        r.meshConfig?.offlineMeshEnabled ?: true
+                        r.meshConfig?.offlineMeshEnabled ?: true,
+                        r.meshConfig?.optOut ?: false,
+                        r.meshConfig?.linkLevel,
+                        r.meshConfig?.automaticFallbackEnabled ?: true,
+                        r.meshConfig?.warmStandbyEnabled ?: true
                     )
                     rideKey to settings
                 }
@@ -345,6 +351,13 @@ class MeshAutoSwitchManager(
                     ) {
                         wifiAwareLinkController.stop()
                         bleChainLinkController.stop()
+                    }
+                    if (ride == null || ride.phase == ActiveRideRepository.Phase.ENDING) {
+                        attemptedProvisionAttempts.clear()
+                        attemptedBackupRoomCodes.clear()
+                        if (wasRideLive) {
+                            sessionHolder?.clearBackup()
+                        }
                     }
                     meshRuntimeSettings?.let { com.ridervoice.mesh.RoomMeshFlagMirror.sync(ride.toMirrorSnapshot(), it) }
                     coordinator.setOnlineSession(null)
@@ -367,6 +380,7 @@ class MeshAutoSwitchManager(
                     meshRuntimeSettings?.let { com.ridervoice.mesh.RoomMeshFlagMirror.sync(ride.toMirrorSnapshot(), it) }
                     stateMachine.beginSession(ride.roomId, clock.nowMs())
                     initConvoySessionState(ride)
+                    statusNotifier?.warmUp()
                 } else {
                     val updatedSnap = ride.convoyMembershipSnapshot
                     if (convoyCoordinator == null ||
@@ -420,12 +434,19 @@ class MeshAutoSwitchManager(
                     val isMeshCapExceeded = membership?.isMeshCapExceeded == true
                     _moreThanSixParticipantsDisabled.value = isMeshCapExceeded
 
-                    if (!isMeshCapExceeded && sessionHolder != null && sessionHolder.backup.value == null) {
-                        currentRide.offlineBackupCode
-                            ?.filter { it.isLetterOrDigit() }
-                            ?.uppercase()
-                            ?.takeIf { it.length == 16 && attemptedBackupCodes.add(it) }
-                            ?.let { code -> sessionHolder.provisionFromBackupCode(code) }
+                    if (!isMeshCapExceeded && sessionHolder != null) {
+                        val normCode = currentRide.offlineBackupCode?.let {
+                            com.ridervoice.mesh.session.OfflineSession.normalize(it)
+                        }
+                        val curBackupForRoom = secretProvider.getSessionForOnlineRide(currentRide.roomId)
+                        if (normCode != null &&
+                            (curBackupForRoom == null || attemptedBackupRoomCodes[currentRide.roomId] != normCode) &&
+                            attemptedProvisionAttempts.add("${currentRide.roomId}:$normCode")
+                        ) {
+                            if (sessionHolder.provisionFromBackupCode(normCode, roomId = currentRide.roomId)) {
+                                attemptedBackupRoomCodes[currentRide.roomId] = normCode
+                            }
+                        }
                     }
                     val backup = if (isMeshCapExceeded) null else secretProvider.getSessionForOnlineRide(currentRide.roomId)
                     if (!isMeshCapExceeded && backup != null && OfflineMeshGate.isBuildGateOpen()) {
@@ -610,6 +631,7 @@ class MeshAutoSwitchManager(
                             (now - offlineEnteredAtMs) >= MeshConfig.SOLO_OFFLINE_RECOVERY_DWELL_MS
                         if (soloRecoveryReady && executor != null && !executor.isInFlight()) {
                             _localTransportState.value = LocalTransportState.STARTING_ONLINE
+                            emitEdgeStatusNotifications()
                             val ok = coordinator.recoverToLiveKit()
                             if (ok) {
                                 convoyCoord.resetToOnlineAfterSoloRecovery(now)
@@ -633,6 +655,7 @@ class MeshAutoSwitchManager(
                             when (cmd) {
                                 is SingleFlightHandoffExecutor.Command.RunFallback -> {
                                     _localTransportState.value = LocalTransportState.STARTING_OFFLINE
+                                    emitEdgeStatusNotifications()
                                     val ok = coordinator.fallbackToMesh(requireValidRoute = false)
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
                                     if (ok) {
@@ -652,6 +675,7 @@ class MeshAutoSwitchManager(
                                 }
                                 is SingleFlightHandoffExecutor.Command.RunRecovery -> {
                                     _localTransportState.value = LocalTransportState.STARTING_ONLINE
+                                    emitEdgeStatusNotifications()
                                     val ok = coordinator.recoverToLiveKit()
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
                                     if (ok) {
@@ -811,6 +835,9 @@ class MeshAutoSwitchManager(
         healthSignalsProvider.stopWatching()
         drivingJob?.cancel()
         drivingJob = null
+        attemptedProvisionAttempts.clear()
+        attemptedBackupRoomCodes.clear()
+        awareDiscoveryStartedMs = 0L
         wifiAwareLinkController.stop()
         bleChainLinkController.stop()
         clearConvoySessionState()
@@ -1233,12 +1260,19 @@ class MeshAutoSwitchManager(
             localLinkLevel == RiderLinkLevel.AUTO_BLE_CHAIN) &&
             bleSupported &&
             bleStatusNow !in setOf(BleChainStatus.UNSUPPORTED, BleChainStatus.MISSING_PERMISSION)
+        if (!keepAwareAlive || awareDiscovered > 0 || awareActive > 0) {
+            awareDiscoveryStartedMs = 0L
+        } else if (awareStatusNow == WifiAwareStatus.DISCOVERING && awareDiscoveryStartedMs == 0L) {
+            awareDiscoveryStartedMs = nowMs
+        }
         if (keepBleAlive) {
-            val awareUsableForBle = keepAwareAlive && awareStatusNow in setOf(
-                WifiAwareStatus.ATTACHING,
-                WifiAwareStatus.DISCOVERING,
-                WifiAwareStatus.ACTIVE_CHAIN
-            )
+            val awareUsableForBle = keepAwareAlive && (
+                awareActive > 0 ||
+                    awareDiscovered > 0 ||
+                    awareStatusNow == WifiAwareStatus.ATTACHING ||
+                    (awareStatusNow == WifiAwareStatus.DISCOVERING &&
+                        (awareDiscoveryStartedMs == 0L || (nowMs - awareDiscoveryStartedMs) < 8_000L))
+                )
             bleChainLinkController.ensureActive(
                 session = backup,
                 runtimeContext = BleRuntimeContext(
@@ -1247,7 +1281,8 @@ class MeshAutoSwitchManager(
                     plannedChain = plan.orderedChain,
                     isWifiAwareSupported = awareUsableForBle,
                     activeAwarePeerTags = wifiAwareLinkController.activePeerMemberTags.value,
-                    isLiveOfflineVoice = isLiveOfflineVoice
+                    isLiveOfflineVoice = isLiveOfflineVoice,
+                    graphAdjacency = adj
                 )
             )
         } else {

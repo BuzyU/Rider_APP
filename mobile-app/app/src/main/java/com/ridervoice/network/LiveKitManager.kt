@@ -1198,19 +1198,31 @@ class LiveKitManager @Inject constructor(
         voxEngine.onMicStateChange = null
         audioDeviceRouter.onFocusRegained = null
         _deafened.value = false
+        _isUserMuted.value = false
+        userMuted = false
 
         runCatching { room?.disconnect() }
 
-        voxEngine.stop()
+        voxEngine.resetForNewSession()
         audioDeviceRouter.stop()
+        audioDeviceRouter.clearManualOverride()
 
         localAudioTrack?.stop()
         localAudioTrack = null
         lastOptions = null
+        lastUrl = ""
+        lastToken = ""
+        tokenProvider = null
+        currentRoomId = null
+        expectedLkRoomName = null
+        blockedRoomId = null
+        abortedSessions.clear()
+        processedAlertIds.clear()
 
         stopPingScheduler()
         _inRideSosAlert.value = null
         _convoyRoute.value = null
+        _remoteLocations.value = emptyMap()
 
         runCatching { room?.release() }
         room = null
@@ -1247,16 +1259,24 @@ class LiveKitManager @Inject constructor(
         voxEngine.onMicStateChange = null
         audioDeviceRouter.onFocusRegained = null
         _deafened.value = false
+        _isUserMuted.value = false
+        userMuted = false
 
         runCatching { room?.disconnect() }
-        voxEngine.stop()
+        voxEngine.resetForNewSession()
         audioDeviceRouter.stop()
+        audioDeviceRouter.clearManualOverride()
 
         localAudioTrack?.stop()
         localAudioTrack = null
         lastOptions = null
+        lastUrl = ""
+        lastToken = ""
+        tokenProvider = null
+        expectedLkRoomName = null
 
         _inRideSosAlert.value = null
+        _remoteLocations.value = emptyMap()
 
         runCatching { room?.release() }
         room = null

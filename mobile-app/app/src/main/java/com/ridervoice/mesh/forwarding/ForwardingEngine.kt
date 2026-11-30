@@ -185,7 +185,7 @@ class ForwardingEngine(
 
     fun currentNegotiatedFormat(): Int? {
         val snapshot = graphRepository.snapshots.value
-        val otherMembers = snapshot.nodes.filter { it.key != selfId }
+        val otherMembers = snapshot.nodes.filter { it.key != selfId && !it.value.isAdjacencyStub }
         val now = monotonicClock()
 
         val currentMemberIds = otherMembers.keys.toSet()

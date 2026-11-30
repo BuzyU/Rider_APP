@@ -224,8 +224,17 @@ object BleChainProtocol {
         maxLinks: Int = MeshConfig.BLE_MAX_LINKS,
         allowReverseFallback: Boolean = false
     ): List<String> {
+        val idx = plannedChainTagHexes.indexOf(localTagHex)
+        val idealNeighborTags = LinkedHashSet<String>(2).apply {
+            if (idx > 0) add(plannedChainTagHexes[idx - 1])
+            if (idx >= 0 && idx < plannedChainTagHexes.lastIndex) add(plannedChainTagHexes[idx + 1])
+        }
         val freeSlots = (maxLinks - activeTagHexes.size).coerceAtLeast(0)
-        if (freeSlots == 0) return emptyList()
+        val canMakeBeforeBreakIdeal = freeSlots == 0 &&
+            plannedChainTagHexes.size >= 3 &&
+            activeTagHexes.size < MeshConfig.BLE_MAX_LINKS_MAKE_BEFORE_BREAK &&
+            activeTagHexes.any { it !in idealNeighborTags }
+        if (freeSlots == 0 && !canMakeBeforeBreakIdeal) return emptyList()
 
         val eligible = discoveredPeers
             .filter { peer ->
@@ -239,17 +248,13 @@ object BleChainProtocol {
             }
             .sortedBy { it.memberTagHex }
 
-        val idx = plannedChainTagHexes.indexOf(localTagHex)
-        val idealNeighborTags = LinkedHashSet<String>(2).apply {
-            if (idx > 0) add(plannedChainTagHexes[idx - 1])
-            if (idx >= 0 && idx < plannedChainTagHexes.lastIndex) add(plannedChainTagHexes[idx + 1])
-        }
-
         if (eligible.isNotEmpty()) {
             val idealCandidates = eligible.filter { it.memberTagHex in idealNeighborTags }
             if (idealCandidates.isNotEmpty()) {
-                return idealCandidates.take(freeSlots).map { it.memberTagHex }
+                val cap = if (freeSlots > 0) freeSlots else 1
+                return idealCandidates.take(cap).map { it.memberTagHex }
             }
+            if (freeSlots == 0) return emptyList()
 
             // No ideal GPS neighbor in range yet: bridge to ONLY the single nearest higher tag
             // so all riders form one contiguous linear chain A-B-C-D-E-F with zero isolated pairs.
@@ -276,6 +281,86 @@ object BleChainProtocol {
         }
 
         return emptyList()
+    }
+
+    /**
+     * Prunes redundant non-ideal BLE L2CAP links once ideal chain edges have settled or when
+     * Wi-Fi Aware has superseded a peer, without splitting connected linear chain components.
+     */
+    fun planPruneTargets(
+        localTagHex: String,
+        plannedChainTagHexes: List<String>,
+        activeTagHexes: Set<String>,
+        activeAwareTagHexes: Set<String>,
+        connectedGraphByTagHex: Map<String, Set<String>>,
+        admittedAtByTagHex: Map<String, Long>,
+        nowMs: Long,
+        maxLinks: Int = MeshConfig.BLE_MAX_LINKS,
+        settleMs: Long = 4_000L
+    ): List<String> {
+        val toPrune = LinkedHashSet<String>()
+        val remaining = LinkedHashSet(activeTagHexes)
+        for (tag in activeTagHexes) {
+            if (tag in activeAwareTagHexes) {
+                toPrune.add(tag)
+                remaining.remove(tag)
+            }
+        }
+        val idx = plannedChainTagHexes.indexOf(localTagHex)
+        val idealNeighborTags = LinkedHashSet<String>(2).apply {
+            if (idx > 0) add(plannedChainTagHexes[idx - 1])
+            if (idx >= 0 && idx < plannedChainTagHexes.lastIndex) add(plannedChainTagHexes[idx + 1])
+        }
+        val isLeaf = plannedChainTagHexes.size >= 3 && idx >= 0 &&
+            (idx == 0 || idx == plannedChainTagHexes.lastIndex)
+        val steadyBudget = if (isLeaf) 1 else maxLinks
+        if (remaining.size <= steadyBudget) return toPrune.toList()
+
+        val allPresentIdealSettled = remaining
+            .filter { it in idealNeighborTags }
+            .all { (nowMs - (admittedAtByTagHex[it] ?: nowMs)) >= settleMs }
+        if (!allPresentIdealSettled) return toPrune.toList()
+
+        val nonIdeal = remaining.filter { it !in idealNeighborTags }.sortedDescending()
+        for (candidate in nonIdeal) {
+            if (remaining.size <= steadyBudget) break
+            val isHardSurplus = remaining.size > maxLinks
+            val isKnownNonCut = connectedGraphByTagHex[localTagHex]?.contains(candidate) == true &&
+                !isTagCutEdge(localTagHex, candidate, connectedGraphByTagHex)
+            if (isHardSurplus || isKnownNonCut) {
+                toPrune.add(candidate)
+                remaining.remove(candidate)
+            }
+        }
+        return toPrune.toList()
+    }
+
+    private fun isTagCutEdge(
+        localTagHex: String,
+        peerTagHex: String,
+        adjacency: Map<String, Set<String>>
+    ): Boolean {
+        if (localTagHex == peerTagHex) return false
+        val localNeighbors = adjacency[localTagHex].orEmpty()
+        if (peerTagHex !in localNeighbors) return false
+        val visited = HashSet<String>(adjacency.size.coerceAtLeast(4))
+        val queue = java.util.ArrayDeque<String>()
+        visited.add(localTagHex)
+        for (n in localNeighbors) {
+            if (n != peerTagHex && visited.add(n)) {
+                queue.addLast(n)
+            }
+        }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (cur == peerTagHex) return false
+            for (next in adjacency[cur].orEmpty()) {
+                if (visited.add(next)) {
+                    queue.addLast(next)
+                }
+            }
+        }
+        return true
     }
 
     fun writeFrame(out: OutputStream, payload: ByteArray, maxBytes: Int = MeshConfig.BLE_MAX_FRAME_BYTES) {

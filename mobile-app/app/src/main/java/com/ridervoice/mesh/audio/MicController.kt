@@ -247,6 +247,8 @@ class MicControllerImpl(
             _vox.value = false
         }
         _armed.value = false
+        voxDetector.setFloor(voxDetector.cfg.initialFloor)
+        voxDetector.onPttRelease(0L)
         _noiseFloor.value = voxDetector.floor
         preRollBuffer.clear()
         preRollOutputQueue.clear()

@@ -1,3 +1,22 @@
+## RiderVoice v0.0.3.34 Release Notes
+
+RiderVoice **v0.0.3.34** fixes zero-connection failures caused by KeyStore MasterKey alias collisions, un-scoped backup code caching, supervisor `collectLatest` self-cancellation, and BLE `ADV_IND` payload overflow; converges Aware and BLE links to a true linear daisy chain; ensures switch voice announcements play reliably across every Android phone/locale; eliminates codec negotiation nulls and PCM16 bandwidth collapse; prevents single-probe false offline switches; and holds a low-latency Wi-Fi + wake lock throughout live convoys.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.34` |
+| **Version Code** | `3034` |
+| **Release Tag** | `v0.0.3.34` |
+| **Download APK** | `Rider_APP-v0.0.3.34.apk` |
+
+### What's new
+- **Offline Peer Connectivity & Zero Stale Caching**: Separated KeyStore `MasterKey` alias (`rvmesh_convoy_state_master_key`) in `EncryptedPrefsConvoyBackend` with self-healing encrypted storage, scoped `OfflineSessionHolder` / `BackupSessionStore` / `MeshAutoSwitchManager` backup provisioning by `roomId` and wiped stale backup keys/tokens across rides, replaced 32-bit `contentHashCode()` `PayloadCrypto` cache keys with content-equal `SourceKeyCacheKey`, fixed `UdpMeshLink` `255.255.255.255` error counting and replaced `OfflineMeshVoiceTransport` self-cancelling `collectLatest` supervisor with a single-flight restart job, stopped dropping accepted guests with `null` `offlineConfigStatus` from `convoyMembershipSnapshot`, and cleared all stale tokens/room IDs/mute/route/VOX state between rides
+- **True Linear Chain Convergence (Aware + BLE L2CAP CoC)**: Moved BLE `0xF4A1` 16-byte adverts directly into primary `ADV_IND` (`ManufacturerData`, 23 B <= 31 B) with multi-filter scanning, enabled immediate first-connect scan yield and RPA-change timer resets with 4.5s connect timeout, added `BleChainProtocol.planPruneTargets` cut-edge-safe star/triangle pruning, seeded `MeshPositionBridge` from online `LiveKitManager.remoteLocations`, added `AndroidWifiAwareLinkController` 12s `preferStandardNan` fallback + 24s missed-`onServiceLost` expiry + `tag:<hex>` UID migration, prioritized Aware IPv6 endpoints over BLE in `MeshGraphRepository`, and enabled safe settled non-cut-edge swaps during live offline voice in `AwareChainLinkPlanner`
+- **Switch Voice Reliability Across All Devices**: Triggered `emitEdgeStatusNotifications()` before blocking handoff calls (`STARTING_OFFLINE` / `STARTING_ONLINE`), pre-warmed localized + English TTS phrases while online (`warmUp`), added lazy TTS re-init retries, relaxed strict voice-pack filtering + locale-matched English speech fallback + IEEE float32 / 24-bit WAV decoding + `TextToSpeech.speak()` fallback, fixed BT SCO vs navigation attribute selection, and drained `AudioTrack.playbackHeadPosition` cleanly without clipping tail syllables
+- **Glitch-Free Audio & Calm Switching / Wi-Fi Keep-Alive**: Ignored inferred `isAdjacencyStub` nodes in `ForwardingEngine.currentNegotiatedFormat()`, moved `voiceSeqGen` increment past DTX silence skips, allocated per-frame capture buffers in `OfflineAudioCapture` + emitted gated end-of-talkspurt frames, reset `SourceJitterBuffer` timing across silence pauses, required `>= 2` consecutive probe failures before `STALE_LIVEKIT_OVERRIDE_MS`, deduplicated `ValidatedInternetSource`, persisted solo recovery in `ConvoyTransportCoordinator`, surfaced `TacticalBanner` in `OfflineAwareRoomHost`, started `MeshForegroundService` with `WIFI_MODE_FULL_LOW_LATENCY` + `PARTIAL_WAKE_LOCK` (`connectedDevice`) during `ACTIVE_RIDE_HUD`, and made Lobby's Battery Optimization warning 1-tap clickable
+
+---
+
 ## RiderVoice v0.0.3.33 Release Notes
 
 RiderVoice **v0.0.3.33** fixes offline BLE L2CAP and Wi-Fi Aware peer connectivity, restores calibrated VOX speech detection and clear Mic/Deafen coupling, eliminates switch voice cue cutouts, fixes jitter-buffer mixing and Opus FEC audio glitches, stabilizes automatic online↔offline switching, and prevents Wi-Fi auto-off drops during active convoys.

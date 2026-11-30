@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +52,8 @@ import com.ridervoice.mesh.switching.OfflineAvailability
 import com.ridervoice.mesh.transport.AudioRoute
 import com.ridervoice.mesh.transport.OfflineMeshVoiceTransport
 import com.ridervoice.mesh.transport.VoiceSessionCoordinator
+import com.ridervoice.mesh.transport.VoiceTransportState
+import com.ridervoice.services.MeshForegroundService
 import com.ridervoice.ui.screens.RoomScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -136,17 +140,33 @@ fun OfflineAwareRoomHost(
 ) {
     val convoyModeState by viewModel.convoyModeState.collectAsStateWithLifecycle()
     val localTransportState by viewModel.localTransportState.collectAsStateWithLifecycle()
+    val autoSwitchState by viewModel.autoSwitchState.collectAsStateWithLifecycle()
+    val groupStatus by viewModel.groupStatus.collectAsStateWithLifecycle()
     val stuckExclusionMemberIds by viewModel.stuckExclusionMemberIds.collectAsStateWithLifecycle()
     val protocolMPromptActive by viewModel.protocolMPromptActive.collectAsStateWithLifecycle()
     val moreThanSixDisabled by viewModel.moreThanSixParticipantsDisabled.collectAsStateWithLifecycle()
     val manualReadyAsserted by viewModel.manualReadyAsserted.collectAsStateWithLifecycle()
     val diagSnapshot by viewModel.meshDiagSnapshot.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     var showDiagDialog by remember { mutableStateOf(false) }
     var pendingExclusionSnapshot by remember { mutableStateOf<Pair<List<String>, Set<String>>?>(null) }
 
     val settingsSnapshot by OfflineMeshGate.settingsFlow.collectAsStateWithLifecycle()
     val isMeshGateOpen = OfflineMeshGate.isOfflineAllowed(offlineMeshEnabled = settingsSnapshot.offlineMeshEnabled)
+
+    // Keep MeshForegroundService (PARTIAL_WAKE_LOCK + WIFI_MODE_FULL_LOW_LATENCY + connectedDevice)
+    // active whenever the mesh transport is warm/live in ACTIVE_RIDE_HUD so background Wi-Fi / BLE do not sleep.
+    LaunchedEffect(viewModel.meshTransport, isMeshGateOpen) {
+        viewModel.transportState.collect { st ->
+            when {
+                isMeshGateOpen && st == VoiceTransportState.CONNECTED ->
+                    MeshForegroundService.start(context)
+                !isMeshGateOpen || st == VoiceTransportState.FAILED || st == VoiceTransportState.STOPPED ->
+                    MeshForegroundService.stop(context)
+            }
+        }
+    }
 
     // Single-screen UX ("One Screen, Two Engines"): always keep RoomScreen visible so UI/UX and
     // rider muscle memory stay identical across Online (LiveKit) and Offline (Mesh) engines.
@@ -158,6 +178,39 @@ fun OfflineAwareRoomHost(
             onLeave = onLeave,
             onSosClick = onSosClick
         )
+
+        val effectiveBannerState = when (localTransportState) {
+            LocalTransportState.ONLINE_SUSPECT -> AutoSwitchState.ONLINE_SUSPECT
+            LocalTransportState.STARTING_OFFLINE -> AutoSwitchState.STARTING_OFFLINE_MESH
+            LocalTransportState.OFFLINE_ACTIVE -> AutoSwitchState.OFFLINE_ACTIVE
+            LocalTransportState.STARTING_ONLINE -> AutoSwitchState.HANDING_BACK_TO_LIVEKIT
+            LocalTransportState.FALLBACK_UNAVAILABLE -> AutoSwitchState.FALLBACK_UNAVAILABLE
+            LocalTransportState.RECOVERY_FAILED -> AutoSwitchState.ONLINE_RECOVERING
+            LocalTransportState.VOICE_UNAVAILABLE,
+            LocalTransportState.GENERATION_UNKNOWN,
+            LocalTransportState.GENERATION_EXHAUSTED -> AutoSwitchState.FALLBACK_UNAVAILABLE
+            LocalTransportState.ONLINE_ACTIVE -> autoSwitchState
+            else -> autoSwitchState
+        }
+        if (isMeshGateOpen && effectiveBannerState != AutoSwitchState.ONLINE) {
+            val meshPeerTotal = maxOf(diagSnapshot.directNeighborCount, diagSnapshot.routeCount)
+            TacticalBanner(
+                state = effectiveBannerState,
+                groupStatus = groupStatus,
+                peerCount = meshPeerTotal,
+                maxHops = com.ridervoice.mesh.MeshConfig.MAX_CHAIN_HOPS,
+                onViewDiagnostics = { showDiagDialog = true },
+                fallbackReason = if (moreThanSixDisabled || meshPeerTotal == 0) {
+                    FallbackReason.NO_RIDERS_NEARBY
+                } else {
+                    FallbackReason.UNKNOWN
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .rvHorizontalSafeArea()
+                    .padding(top = rememberRvSafeTopPadding() + RvDimens.rideTopBarHeight + 4.dp, start = 12.dp, end = 12.dp)
+            )
+        }
 
         if (showDiagDialog) {
             MeshDiagnosticsDialog(

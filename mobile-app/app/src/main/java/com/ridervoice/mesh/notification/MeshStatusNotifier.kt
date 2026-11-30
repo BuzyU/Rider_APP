@@ -178,20 +178,59 @@ class MeshStatusNotifier(
     private val stringResolver: (Int, Array<out Any>) -> String = { resId, args ->
         val appCtx = context.applicationContext ?: context
         if (args.isEmpty()) appCtx.getString(resId) else appCtx.getString(resId, *args)
+    },
+    private val englishResolver: (Int, Array<out Any>) -> String = { resId, args ->
+        val appCtx = context.applicationContext ?: context
+        val enCtx = runCatching {
+            val cfg = android.content.res.Configuration(appCtx.resources.configuration).apply {
+                setLocale(java.util.Locale.ENGLISH)
+            }
+            appCtx.createConfigurationContext(cfg)
+        }.getOrDefault(appCtx)
+        runCatching {
+            if (args.isEmpty()) enCtx.getString(resId) else enCtx.getString(resId, *args)
+        }.getOrDefault(
+            if (args.isEmpty()) appCtx.getString(resId) else appCtx.getString(resId, *args)
+        )
     }
 ) {
+    fun warmUp() {
+        val phrases = buildList {
+            for (resId in listOf(
+                R.string.mesh_convoy_starting_offline,
+                R.string.mesh_convoy_offline_active,
+                R.string.mesh_convoy_starting_online,
+                R.string.mesh_convoy_online_active,
+                R.string.mesh_convoy_wifi_off,
+                R.string.mesh_convoy_wifi_off_ble_active
+            )) {
+                runCatching { stringResolver(resId, emptyArray()) }.getOrNull()?.let { add(it) }
+                runCatching { englishResolver(resId, emptyArray()) }.getOrNull()?.let { add(it) }
+            }
+        }
+        if (phrases.isNotEmpty()) {
+            audioCuePlayer.warmUp(phrases)
+        }
+    }
+
     fun notify(
         event: MeshStatusEvent,
         isDeafened: Boolean = false,
         attempts: Int = 0
     ) {
-        val body = when (event) {
-            MeshStatusEvent.STARTING_OFFLINE -> stringResolver(R.string.mesh_convoy_starting_offline, emptyArray())
-            MeshStatusEvent.OFFLINE_ACTIVE -> stringResolver(R.string.mesh_convoy_offline_active, emptyArray())
-            MeshStatusEvent.STARTING_ONLINE -> stringResolver(R.string.mesh_convoy_starting_online, emptyArray())
-            MeshStatusEvent.ONLINE_RECOVERED -> stringResolver(R.string.mesh_convoy_online_active, emptyArray())
-            MeshStatusEvent.WIFI_OFF -> stringResolver(R.string.mesh_convoy_wifi_off, emptyArray())
-            MeshStatusEvent.LINK_FAILED -> stringResolver(R.string.mesh_convoy_link_failed, arrayOf(attempts))
+        val (body, fallbackEn) = when (event) {
+            MeshStatusEvent.STARTING_OFFLINE -> stringResolver(R.string.mesh_convoy_starting_offline, emptyArray()) to
+                englishResolver(R.string.mesh_convoy_starting_offline, emptyArray())
+            MeshStatusEvent.OFFLINE_ACTIVE -> stringResolver(R.string.mesh_convoy_offline_active, emptyArray()) to
+                englishResolver(R.string.mesh_convoy_offline_active, emptyArray())
+            MeshStatusEvent.STARTING_ONLINE -> stringResolver(R.string.mesh_convoy_starting_online, emptyArray()) to
+                englishResolver(R.string.mesh_convoy_starting_online, emptyArray())
+            MeshStatusEvent.ONLINE_RECOVERED -> stringResolver(R.string.mesh_convoy_online_active, emptyArray()) to
+                englishResolver(R.string.mesh_convoy_online_active, emptyArray())
+            MeshStatusEvent.WIFI_OFF -> stringResolver(R.string.mesh_convoy_wifi_off, emptyArray()) to
+                englishResolver(R.string.mesh_convoy_wifi_off, emptyArray())
+            MeshStatusEvent.LINK_FAILED -> stringResolver(R.string.mesh_convoy_link_failed, arrayOf(attempts)) to
+                englishResolver(R.string.mesh_convoy_link_failed, arrayOf(attempts))
         }
         val title = stringResolver(R.string.mesh_status_notif_channel_name, emptyArray())
         if (event == MeshStatusEvent.WIFI_OFF) {
@@ -207,21 +246,20 @@ class MeshStatusNotifier(
             MeshStatusEvent.STARTING_OFFLINE, MeshStatusEvent.STARTING_ONLINE -> Unit
         }
 
-        audioCuePlayer.playCue(event, body, isDeafened)
+        audioCuePlayer.playCue(event, body, fallbackEn, isDeafened)
     }
 
     fun notifyWifiOffStatus(
         bleBackupActive: Boolean,
         isDeafened: Boolean = false
     ) {
-        val body = stringResolver(
-            if (bleBackupActive) R.string.mesh_convoy_wifi_off_ble_active else R.string.mesh_convoy_wifi_off,
-            emptyArray()
-        )
+        val resId = if (bleBackupActive) R.string.mesh_convoy_wifi_off_ble_active else R.string.mesh_convoy_wifi_off
+        val body = stringResolver(resId, emptyArray())
+        val fallbackEn = englishResolver(resId, emptyArray())
         val title = stringResolver(R.string.mesh_status_notif_channel_name, emptyArray())
         notificationPort.notifyWifiOff(title, body)
         hapticPort.pulse(longArrayOf(0L, 50L, 60L, 50L, 60L, 50L))
-        audioCuePlayer.playCue(MeshStatusEvent.WIFI_OFF, body, isDeafened)
+        audioCuePlayer.playCue(MeshStatusEvent.WIFI_OFF, body, fallbackEn, isDeafened)
     }
 
     fun clearWifiOffAlert() {

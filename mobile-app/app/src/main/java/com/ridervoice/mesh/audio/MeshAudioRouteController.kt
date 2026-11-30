@@ -88,10 +88,15 @@ class MeshAudioRouteController @Inject constructor(
                 }
                 if (btDevice != null) {
                     port.setCommunicationDevice(btDevice)
+                    if (btDevice.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                        port.startBluetoothSco()
+                        port.isBluetoothScoOn = true
+                    }
+                } else {
+                    port.startBluetoothSco()
+                    port.isBluetoothScoOn = true
                 }
                 port.isSpeakerphoneOn = false
-                port.startBluetoothSco()
-                port.isBluetoothScoOn = true
             }
             AudioRoute.SPEAKER -> {
                 port.stopBluetoothSco()
@@ -154,8 +159,8 @@ class MeshAudioRouteController @Inject constructor(
         isCommunicationModeAcquired = false
 
         if (arbiter.owner.value == AudioOwner.LIVEKIT) {
-            // LiveKit already claimed audio ownership; do NOT tear down Bluetooth SCO,
-            // communication device, or audio focus on top of the active online call.
+            // LiveKit already claimed audio ownership; release only communication focus without tearing down SCO/device routing.
+            port.abandonCommunicationFocus()
             priorMode = null
             priorSpeakerphoneOn = null
             return

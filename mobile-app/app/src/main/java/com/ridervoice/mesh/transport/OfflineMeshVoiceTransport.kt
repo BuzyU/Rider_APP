@@ -162,17 +162,18 @@ class OfflineMeshVoiceTransport(
 
     private val _deafened = MutableStateFlow(false)
     val deafened: StateFlow<Boolean> = _deafened.asStateFlow()
+    @Volatile private var preDeafenUserMuted: Boolean = false
 
     override val micController: MicController = MicControllerImpl(
         audioEnabled = { audioPlayback != null },
         applyCapture = { syncMicCaptureLocked() },
         voxDetector = com.ridervoice.audio.VoxDetector(
             cfg = com.ridervoice.audio.VoxConfig(
-                initialFloor = 200f,
-                minFloor = 70f,
-                openRatio = 2.6f,
-                closeRatio = 1.6f,
-                attackMs = 40,
+                initialFloor = 260f,
+                minFloor = 140f,
+                openRatio = 3.1f,
+                closeRatio = 1.8f,
+                attackMs = 60,
                 holdMs = 950
             )
         ),
@@ -1001,15 +1002,24 @@ class OfflineMeshVoiceTransport(
     }
 
     override suspend fun setDeafened(deafened: Boolean) {
+        val prev = _deafened.value
         _deafened.value = deafened
         audioPlayback?.setDeafened(deafened)
+        if (deafened && !prev) {
+            preDeafenUserMuted = micController.userMuted.value
+            micController.setUserMuted(true)
+        } else if (!deafened && prev) {
+            if (!preDeafenUserMuted) {
+                micController.setUserMuted(false)
+            }
+        }
     }
 
     private fun openRatioForRoute(route: AudioRoute): Float = when (route) {
-        AudioRoute.BLUETOOTH -> 2.4f
-        AudioRoute.WIRED -> 2.3f
-        AudioRoute.EARPIECE -> 2.5f
-        AudioRoute.SPEAKER -> 2.9f
+        AudioRoute.BLUETOOTH -> 2.95f
+        AudioRoute.WIRED -> 2.85f
+        AudioRoute.EARPIECE -> 3.0f
+        AudioRoute.SPEAKER -> 3.3f
     }
 
     override suspend fun setAudioRoute(route: AudioRoute) {

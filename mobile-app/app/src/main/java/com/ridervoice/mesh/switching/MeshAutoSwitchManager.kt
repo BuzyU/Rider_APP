@@ -155,6 +155,7 @@ class MeshAutoSwitchManager(
     private var lastNotifiedTransportState: LocalTransportState? = null
     private var lastNotifiedAwareStatus: WifiAwareStatus? = null
     private var lastNotifiedBleStatus: BleChainStatus? = null
+    private var lastStartingOnlineCueMs: Long = 0L
     private val cachedMeshToOnlineId = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var lastIdentityAnnounceSentMs: Long = 0L
     private var topologyElectionEpoch: Int = 0
@@ -322,7 +323,11 @@ class MeshAutoSwitchManager(
                 OfflineMeshGate.settingsFlow
             ) { ride, settings -> ride to settings }
                 .distinctUntilChangedBy { (r, settings) ->
-                    val rideKey = if (r == null) null else Triple(r.roomId, r.phase, r.meshConfig?.offlineMeshEnabled ?: true)
+                    val rideKey = if (r == null) null else listOf(
+                        r.roomId,
+                        r.phase,
+                        r.meshConfig?.offlineMeshEnabled ?: true
+                    )
                     rideKey to settings
                 }
                 .collectLatest { (ride, _) ->
@@ -362,6 +367,13 @@ class MeshAutoSwitchManager(
                     meshRuntimeSettings?.let { com.ridervoice.mesh.RoomMeshFlagMirror.sync(ride.toMirrorSnapshot(), it) }
                     stateMachine.beginSession(ride.roomId, clock.nowMs())
                     initConvoySessionState(ride)
+                } else {
+                    val updatedSnap = ride.convoyMembershipSnapshot
+                    if (convoyCoordinator == null ||
+                        (updatedSnap != null && updatedSnap.members != activeConvoyMembership?.members)
+                    ) {
+                        initConvoySessionState(ride)
+                    }
                 }
                 // Phase.LIVE (same rideId) -> continue
 
@@ -381,6 +393,23 @@ class MeshAutoSwitchManager(
                 var probeFailedWithoutLkSinceMs: Long? = null
                 var offlineEnteredAtMs: Long? = null
 
+                val rideSyncJob = scope.launch {
+                    activeRideRepository.state.collect { updated ->
+                        if (updated == null || updated.roomId != ride.roomId || updated.phase != ActiveRideRepository.Phase.LIVE) {
+                            return@collect
+                        }
+                        val snap = updated.convoyMembershipSnapshot
+                        if (convoyCoordinator == null && snap != null) {
+                            initConvoySessionState(updated)
+                        } else if (snap != null && snap.members != activeConvoyMembership?.members) {
+                            activeConvoyMembership = snap
+                            _moreThanSixParticipantsDisabled.value = snap.isMeshCapExceeded
+                            (convoyPersistence as? EncryptedConvoyStateStore)?.saveMembership(snap)
+                        }
+                    }
+                }
+
+                try {
                 while (isActive &&
                     activeRideRepository.state.value?.roomId == ride.roomId &&
                     activeRideRepository.state.value?.phase == ActiveRideRepository.Phase.LIVE &&
@@ -632,7 +661,14 @@ class MeshAutoSwitchManager(
                                         _manualReadyAsserted.value = false
                                         _lastTransitionReason.value = "Convoy recovery gen=${cmd.decision.generation}"
                                     } else {
-                                        _localTransportState.value = LocalTransportState.RECOVERY_FAILED
+                                        _localTransportState.value = if (
+                                            coordinator.audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH ||
+                                            convoyCoord.currentAcceptedDecision()?.mode == TransportMode.OFFLINE
+                                        ) {
+                                            LocalTransportState.OFFLINE_ACTIVE
+                                        } else {
+                                            LocalTransportState.RECOVERY_FAILED
+                                        }
                                     }
                                 }
                                 null -> {
@@ -701,6 +737,9 @@ class MeshAutoSwitchManager(
                     healthSignalsProvider.setFastProbeMode(isSuspectOrStarting)
                     val tickDelayMs = if (isSuspectOrStarting || isRecoveringFast) MeshConfig.SUSPECT_TICK_MS else 1_000L
                     withTimeoutOrNull(tickDelayMs) { inboundWakeSignal.receive() }
+                }
+                } finally {
+                    rideSyncJob.cancel()
                 }
                 healthSignalsProvider.setFastProbeMode(false)
 
@@ -798,6 +837,7 @@ class MeshAutoSwitchManager(
         lastNotifiedTransportState = null
         lastNotifiedAwareStatus = null
         lastNotifiedBleStatus = null
+        lastStartingOnlineCueMs = 0L
         cachedMeshToOnlineId.clear()
         lastIdentityAnnounceSentMs = 0L
         topologyElectionEpoch = 0
@@ -890,6 +930,7 @@ class MeshAutoSwitchManager(
         lastNotifiedTransportState = null
         lastNotifiedAwareStatus = null
         lastNotifiedBleStatus = null
+        lastStartingOnlineCueMs = 0L
         cachedMeshToOnlineId.clear()
         lastIdentityAnnounceSentMs = 0L
         topologyElectionEpoch = 0
@@ -1193,20 +1234,18 @@ class MeshAutoSwitchManager(
             bleSupported &&
             bleStatusNow !in setOf(BleChainStatus.UNSUPPORTED, BleChainStatus.MISSING_PERMISSION)
         if (keepBleAlive) {
+            val awareUsableForBle = keepAwareAlive && awareStatusNow in setOf(
+                WifiAwareStatus.ATTACHING,
+                WifiAwareStatus.DISCOVERING,
+                WifiAwareStatus.ACTIVE_CHAIN
+            )
             bleChainLinkController.ensureActive(
                 session = backup,
                 runtimeContext = BleRuntimeContext(
                     localMemberId = effectiveLocalId,
                     meshParticipants = effectiveParticipants,
                     plannedChain = plan.orderedChain,
-                    isWifiAwareSupported = keepAwareAlive &&
-                        awareStatusNow !in setOf(
-                            WifiAwareStatus.UNSUPPORTED,
-                            WifiAwareStatus.MISSING_PERMISSION,
-                            WifiAwareStatus.DISABLED_WIFI_OFF,
-                            WifiAwareStatus.UNAVAILABLE,
-                            WifiAwareStatus.FAILED
-                        ),
+                    isWifiAwareSupported = awareUsableForBle,
                     activeAwarePeerTags = wifiAwareLinkController.activePeerMemberTags.value,
                     isLiveOfflineVoice = isLiveOfflineVoice
                 )
@@ -1253,6 +1292,7 @@ class MeshAutoSwitchManager(
         val deafened = runCatching { meshTransport.deafened.value }.getOrDefault(false)
         val curState = _localTransportState.value
         val prevState = lastNotifiedTransportState
+        val nowMs = clock.nowMs()
         if (curState != prevState) {
             lastNotifiedTransportState = curState
             val event = when (curState) {
@@ -1267,13 +1307,21 @@ class MeshAutoSwitchManager(
                         LocalTransportState.RECOVERY_FAILED
                     )
                 ) MeshStatusEvent.OFFLINE_ACTIVE else null
-                LocalTransportState.STARTING_ONLINE -> MeshStatusEvent.STARTING_ONLINE
+                LocalTransportState.STARTING_ONLINE -> {
+                    if (lastStartingOnlineCueMs == 0L || (nowMs - lastStartingOnlineCueMs) >= 12_000L) {
+                        lastStartingOnlineCueMs = nowMs
+                        MeshStatusEvent.STARTING_ONLINE
+                    } else null
+                }
                 LocalTransportState.ONLINE_ACTIVE -> if (prevState in setOf(
                         LocalTransportState.OFFLINE_ACTIVE,
                         LocalTransportState.STARTING_ONLINE,
                         LocalTransportState.RECOVERY_FAILED
                     )
-                ) MeshStatusEvent.ONLINE_RECOVERED else null
+                ) {
+                    lastStartingOnlineCueMs = 0L
+                    MeshStatusEvent.ONLINE_RECOVERED
+                } else null
                 else -> null
             }
             event?.let { notifier.notify(it, isDeafened = deafened) }
@@ -1286,10 +1334,12 @@ class MeshAutoSwitchManager(
         if (curAware != prevAware || curBle != prevBle) {
             lastNotifiedAwareStatus = curAware
             lastNotifiedBleStatus = curBle
-            if (curAware == WifiAwareStatus.DISABLED_WIFI_OFF &&
-                curBle in setOf(BleChainStatus.DISABLED_BT_OFF, BleChainStatus.UNSUPPORTED, BleChainStatus.IDLE)
-            ) {
-                notifier.notify(MeshStatusEvent.WIFI_OFF, isDeafened = deafened)
+            if (curAware == WifiAwareStatus.DISABLED_WIFI_OFF && prevAware != WifiAwareStatus.DISABLED_WIFI_OFF) {
+                val bleDown = curBle in setOf(BleChainStatus.DISABLED_BT_OFF, BleChainStatus.UNSUPPORTED, BleChainStatus.IDLE)
+                // Always post notification/alert when Wi-Fi turns off (suppress audio speech only if BLE keeps mesh alive).
+                notifier.notifyWifiOffStatus(bleBackupActive = !bleDown, isDeafened = deafened || !bleDown)
+            } else if (curAware != WifiAwareStatus.DISABLED_WIFI_OFF && prevAware == WifiAwareStatus.DISABLED_WIFI_OFF) {
+                notifier.clearWifiOffAlert()
             }
         }
     }

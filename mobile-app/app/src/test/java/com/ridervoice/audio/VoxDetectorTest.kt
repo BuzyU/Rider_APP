@@ -248,5 +248,112 @@ class VoxDetectorTest {
             com.ridervoice.utils.RvLog.lastLongestSilenceInTalkspurtMs.get() >= 900L
         )
     }
+
+    @Test
+    fun zeroFramesDuringMuteOrSetup_doNotCollapseNoiseFloorToMinFloor() {
+        val detector = VoxDetector(initialSampleRate = 16000)
+        detector.setFloor(450f)
+        repeat(200) {
+            detector.updateFloor(0f, frameDurationMs = 20)
+        }
+        assertEquals("Digital-mute zero frames must not collapse floor", 450f, detector.floor, 1f)
+    }
+
+    @Test
+    fun singleFrameDipDuringSpeechOnset_doesNotWipeAttackBuildup() {
+        val detector = VoxDetector(cfg = VoxConfig(attackMs = 60, holdMs = 900), initialSampleRate = 16000)
+        detector.setFloor(300f) // openThreshold = 900f
+        var now = 1_000L
+
+        // 50ms of 10ms speech onset frames (5 * 10ms) with a 1-frame consonant dip after 30ms:
+        // Leaky decay keeps net accumulated attack moving forward rather than resetting to 0.
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(2500f, now, false, 10L)) // 10ms
+        now += 10L
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(2500f, now, false, 10L)) // 20ms
+        now += 10L
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(2500f, now, false, 10L)) // 30ms
+        now += 10L
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(400f, now, false, 10L))  // 1-frame dip -> 20ms
+        now += 10L
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(2500f, now, false, 10L)) // 30ms
+        now += 10L
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(2500f, now, false, 10L)) // 40ms
+        now += 10L
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(2500f, now, false, 10L)) // 50ms
+        now += 10L
+        assertEquals(
+            "Gate must open cleanly after brief single-frame consonant dip",
+            VoxDetector.Decision.OPEN,
+            detector.evaluate(2500f, now, false, 10L)
+        )
+    }
+
+    @Test
+    fun agcCompressedSustainedSpeech_doesNotSelfPoisonFloorInOnFrame() {
+        val detector = VoxDetector(initialSampleRate = 16000)
+        var now = 1_000L
+        repeat(150) {
+            detector.onFrame(noiseFrame(300f), 16000, now, isOpen = false)
+            now += 20L
+        }
+        val baselineFloor = detector.floor
+        assertTrue(baselineFloor < 450f)
+
+        var open = false
+        repeat(5) {
+            if (detector.onFrame(noiseFrame(2800f), 16000, now, isOpen = open) == VoxDetector.Decision.OPEN) {
+                open = true
+            }
+            now += 20L
+        }
+        assertTrue("VOX must open on speech", open)
+
+        // Compressed speech varying slightly (~2500..3300 RMS, ratio ~1.32 < 1.45 old threshold) for 10 seconds
+        for (idx in 0 until 500) {
+            val lvl = if ((idx / 10) % 2 == 0) 3300f else 2500f
+            val dec = detector.onFrame(noiseFrame(lvl), 16000, now, isOpen = true)
+            assertFalse("Speech must not get killed at 8s by old 1.45x cutoff", dec == VoxDetector.Decision.CLOSE)
+            now += 20L
+        }
+        assertTrue(
+            "Floor must not poison upward during open speech (baseline=$baselineFloor, now=${detector.floor})",
+            detector.floor <= baselineFloor * 1.25f
+        )
+    }
+
+    @Test
+    fun sustainedFlatWindNoise_adaptsFloorAfterGuardInsteadOfLooping() {
+        val detector = VoxDetector(initialSampleRate = 16000)
+        detector.setFloor(200f)
+        var now = 1_000L
+
+        // Constant unmodulated wind/engine noise jumps to 800 RMS (> openThreshold 600)
+        var open = false
+        for (i in 0 until 10) {
+            if (detector.onFrame(noiseFrame(800f), 16000, now, isOpen = open) == VoxDetector.Decision.OPEN) {
+                open = true
+            }
+            now += 20L
+        }
+        assertTrue(open)
+
+        // Feed steady 800 RMS until max_open_guard closes (~8s = 400 frames)
+        var closedAt = -1
+        for (i in 0 until 450) {
+            if (detector.onFrame(noiseFrame(800f), 16000, now, isOpen = true) == VoxDetector.Decision.CLOSE) {
+                closedAt = i
+                break
+            }
+            now += 20L
+        }
+        assertTrue("Flat wind noise must close via max_open_guard", closedAt >= 0)
+
+        // Continue feeding flat 800 RMS while closed: floor must adapt upward above 500 so wind stops re-opening
+        for (i in 0 until 250) {
+            detector.onFrame(noiseFrame(800f), 16000, now, isOpen = false)
+            now += 20L
+        }
+        assertTrue("Noise floor must adapt upward for sustained flat wind noise (was ${detector.floor})", detector.floor > 450f)
+    }
 }
 

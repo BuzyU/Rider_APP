@@ -67,7 +67,9 @@ class ActiveRideRepository @Inject constructor(
 
     fun setConvoyMembershipSnapshot(snapshot: com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot?) {
         _state.update { current ->
-            current?.copy(convoyMembershipSnapshot = snapshot)
+            val updated = current?.copy(convoyMembershipSnapshot = snapshot)
+            if (updated != null) persist(updated)
+            updated
         }
     }
 
@@ -293,6 +295,7 @@ class ActiveRideRepository @Inject constructor(
         _voiceServiceError.value = null
         prefs?.saveString("active_ride_offline_backup_code", "")
         prefs?.saveString("active_ride_route_json", "")
+        prefs?.saveString("active_ride_convoy_members_json", "")
         prefs?.clearActiveRide()
     }
 
@@ -375,6 +378,11 @@ class ActiveRideRepository @Inject constructor(
                     val restoredHost = body.isHost ?: recent.isHost
                     val restoredName = body.convoyName ?: recent.displayName
                     val restoredId = body.roomId ?: recent.roomId
+                    val restoredSnapshot = buildMembershipSnapshot(
+                        roomId = restoredId,
+                        status = body,
+                        offlineEnabled = body.offlineMeshEnabled
+                    )
                     enterLobby(
                         roomId = restoredId,
                         name = restoredName,
@@ -383,8 +391,10 @@ class ActiveRideRepository @Inject constructor(
                         lkRoomName = body.lkRoomName,
                         hostUserId = body.host?.id
                     )
+                    if (restoredSnapshot != null) {
+                        setConvoyMembershipSnapshot(restoredSnapshot)
+                    }
                     if (livePhase == Phase.LIVE) {
-                        goLive()
                         runCatching {
                             val tokRes = api.getJoinToken(
                                 com.ridervoice.models.JoinTokenRequest(
@@ -406,8 +416,15 @@ class ActiveRideRepository @Inject constructor(
                                         testNumber = tb.testNumber
                                     )
                                 )
+                            } else if (!body.offlineBackupCode.isNullOrBlank()) {
+                                _state.update { s ->
+                                    val upd = s?.copy(offlineBackupCode = body.offlineBackupCode)
+                                    if (upd != null) persist(upd)
+                                    upd
+                                }
                             }
                         }
+                        goLive()
                     }
                     Result.success(
                         recent.copy(
@@ -477,8 +494,14 @@ class ActiveRideRepository @Inject constructor(
                         serverRoute != null -> serverRoute
                         else -> existingRoute
                     }
+                    val resolvedRoomId = status.roomId ?: savedRoomId
+                    val rebuiltSnapshot = buildMembershipSnapshot(
+                        roomId = resolvedRoomId,
+                        status = status,
+                        offlineEnabled = serverMeshEnabled && (effectiveConfig?.optOut != true)
+                    ) ?: _state.value?.takeIf { it.roomId == resolvedRoomId }?.convoyMembershipSnapshot
                     val activeRide = ActiveRide(
-                        roomId = status.roomId ?: savedRoomId,
+                        roomId = resolvedRoomId,
                         displayName = status.convoyName ?: savedRoomId,
                         isHost = status.isHost ?: isHost,
                         phase = if (status.isRideStarted == true) Phase.LIVE else phase,
@@ -486,6 +509,7 @@ class ActiveRideRepository @Inject constructor(
                         diagnosticsEnabled = status.diagnosticsEnabled ?: false,
                         joinCode = status.joinCode,
                         meshConfig = effectiveConfig,
+                        convoyMembershipSnapshot = rebuiltSnapshot,
                         route = mergedRoute,
                         hostUserId = status.host?.id?.takeIf { it.isNotBlank() }
                             ?: prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() },
@@ -554,6 +578,7 @@ class ActiveRideRepository @Inject constructor(
         val route = loadPersistedRoute()
         val savedHostUserId = prefs?.getString("active_ride_host_user_id", "")?.takeIf { it.isNotBlank() }
         val savedBackupCode = prefs?.getString("active_ride_offline_backup_code", "")?.takeIf { it.isNotBlank() }
+        val savedSnapshot = loadPersistedMembershipSnapshot(savedRoomId)
         return ActiveRide(
             roomId = savedRoomId,
             displayName = savedDisplayName,
@@ -561,9 +586,73 @@ class ActiveRideRepository @Inject constructor(
             phase = phase,
             lkRoomName = savedLkRoom,
             meshConfig = cfg,
+            convoyMembershipSnapshot = savedSnapshot,
             route = route,
             hostUserId = savedHostUserId,
             offlineBackupCode = savedBackupCode
+        )
+    }
+
+    private data class PersistedConvoyMember(val id: String, val role: String)
+
+    private fun loadPersistedMembershipSnapshot(roomId: String): com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot? {
+        val raw = prefs?.getString("active_ride_convoy_members_json", "")?.takeIf { it.isNotBlank() } ?: return null
+        return try {
+            val type = object : com.google.gson.reflect.TypeToken<List<PersistedConvoyMember>>() {}.type
+            val list: List<PersistedConvoyMember> = com.google.gson.Gson().fromJson(raw, type) ?: return null
+            if (list.isEmpty()) return null
+            val members = list.mapNotNull { item ->
+                if (item.id.isBlank()) null
+                else {
+                    val role = runCatching {
+                        com.ridervoice.mesh.convoy.MemberRole.valueOf(item.role)
+                    }.getOrDefault(com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT)
+                    com.ridervoice.mesh.convoy.ConvoyMember(item.id, role)
+                }
+            }
+            if (members.isEmpty()) return null
+            com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot.create(
+                com.ridervoice.mesh.convoy.ConvoyHash.stableSessionUuid(roomId),
+                members
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildMembershipSnapshot(
+        roomId: String,
+        status: com.ridervoice.models.LobbyStatus,
+        offlineEnabled: Boolean
+    ): com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot? {
+        if (roomId.isBlank()) return null
+        val seen = HashSet<String>()
+        val rawMembers = ArrayList<com.ridervoice.mesh.convoy.ConvoyMember>()
+        val hostId = status.host?.id?.takeIf { it.isNotBlank() }
+        if (hostId != null && seen.add(hostId)) {
+            val hostCapable = status.host.offlineConfigStatus == null || status.host.offlineConfigStatus == "READY"
+            val role = if (offlineEnabled && hostCapable) {
+                com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
+            } else {
+                com.ridervoice.mesh.convoy.MemberRole.NON_MESH_PARTICIPANT
+            }
+            rawMembers.add(com.ridervoice.mesh.convoy.ConvoyMember(hostId, role))
+        }
+        status.invites.filter { it.status == "ACCEPTED" }.forEach { inv ->
+            val uid = inv.invitee.id
+            if (uid.isNotBlank() && seen.add(uid)) {
+                val role = if (offlineEnabled && inv.offlineConfigStatus == "READY") {
+                    com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
+                } else {
+                    com.ridervoice.mesh.convoy.MemberRole.NON_MESH_PARTICIPANT
+                }
+                rawMembers.add(com.ridervoice.mesh.convoy.ConvoyMember(uid, role))
+            }
+        }
+        if (rawMembers.isEmpty()) return null
+        return com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot.create(
+            com.ridervoice.mesh.convoy.ConvoyHash.stableSessionUuid(roomId),
+            rawMembers
         )
     }
 
@@ -638,6 +727,11 @@ class ActiveRideRepository @Inject constructor(
             runCatching { com.google.gson.Gson().toJson(it) }.getOrNull()
         } ?: ""
         prefs?.saveString("active_ride_route_json", routeJson)
+        val membersJson = ride.convoyMembershipSnapshot?.members?.takeIf { it.isNotEmpty() }?.let { list ->
+            val serialized = list.map { PersistedConvoyMember(it.stableMemberId, it.role.name) }
+            runCatching { com.google.gson.Gson().toJson(serialized) }.getOrNull()
+        } ?: ""
+        prefs?.saveString("active_ride_convoy_members_json", membersJson)
     }
 
     private fun parseEpochSec(isoString: String): Long? {

@@ -78,6 +78,7 @@
         <!-- Full-Screen Intent Activities -->
         <activity android:name=".ui.screens.RideInviteActivity" android:showOnLockScreen="true" android:turnScreenOn="true" android:exported="false" />
         <activity android:name=".ui.screens.EmergencyAlertActivity" android:showOnLockScreen="true" android:turnScreenOn="true" android:exported="false" />
+        <activity android:name=".mesh.notification.WifiSettingsTrampolineActivity" android:theme="@android:style/Theme.NoDisplay" android:exported="false" android:excludeFromRecents="true" />
 
         <service android:name=".services.VoiceForegroundService" android:foregroundServiceType="microphone|location|connectedDevice" />
         <service android:name=".services.MeshForegroundService" android:foregroundServiceType="microphone" />

@@ -33,6 +33,8 @@ object MeshConfig {
     const val SOLO_OFFLINE_RECOVERY_DWELL_MS = 10_000L
     const val MESH_STATUS_CHANNEL_ID = "rv_mesh_status"
     const val MESH_STATUS_NOTIF_ID = 9821
+    const val MESH_WIFI_OFF_CHANNEL_ID = "rv_mesh_wifi_off"
+    const val MESH_WIFI_OFF_NOTIF_ID = 9822
 
     // Bus/Chain topology & Wi-Fi Aware link constants
     const val MAX_CHAIN_HOPS = 4

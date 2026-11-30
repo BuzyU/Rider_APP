@@ -236,13 +236,18 @@ class LobbyViewModel @Inject constructor(
                     com.ridervoice.mesh.link.ble.BleChainStatus.MISSING_PERMISSION
                 )
             if (keepBleAlive) {
+                val awareUsable = keepAwareAlive && awareSt in setOf(
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.ATTACHING,
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.DISCOVERING,
+                    com.ridervoice.mesh.link.aware.WifiAwareStatus.ACTIVE_CHAIN
+                )
                 bleChainLinkController.ensureActive(
                     session = session,
                     runtimeContext = com.ridervoice.mesh.link.ble.BleRuntimeContext(
                         localMemberId = localUid,
                         meshParticipants = participants,
                         plannedChain = participants,
-                        isWifiAwareSupported = cfgState.wifiAwareSupported || wifiAwareLinkController.isAwareAvailable.value,
+                        isWifiAwareSupported = awareUsable,
                         activeAwarePeerTags = wifiAwareLinkController.activePeerMemberTags.value,
                         isLiveOfflineVoice = false
                     )
@@ -406,8 +411,8 @@ class LobbyViewModel @Inject constructor(
                         syncChainForLobby(offlineEnabled = hostMeshEnabled)
 
                         if (body.isRideStarted == true) {
-                            activeRideRepository.goLive()
-                            syncLiveMeshGateMirror()
+                            // Provision token and offline backup secret BEFORE switching phase to LIVE
+                            // so UI navigation out of Lobby does not cancel in-flight token fetch.
                             if (activeRideRepository.state.value?.token.isNullOrBlank()) {
                                 try {
                                     val tokenRes = apiService.getJoinToken(
@@ -437,6 +442,8 @@ class LobbyViewModel @Inject constructor(
                                     }
                                 } catch (_: Exception) {}
                             }
+                            activeRideRepository.goLive()
+                            syncLiveMeshGateMirror()
                         }
                     } else {
                         val code = response.code()

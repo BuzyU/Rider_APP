@@ -1036,6 +1036,7 @@
     <string name="mesh_convoy_online_active">Convoy back on online voice</string>
     <string name="mesh_convoy_unavailable">Offline voice unavailable</string>
     <string name="mesh_convoy_wifi_off">Wi-Fi is off — offline voice stopped</string>
+    <string name="mesh_convoy_wifi_off_ble_active">Wi-Fi is off — BLE chain backup active (tap to turn on Wi-Fi)</string>
     <string name="mesh_convoy_p2p_unsupported">Automatic link needs Android %1$d+. Manual hotspot still available.</string>
     <string name="mesh_convoy_link_failed">Automatic link failed after %1$d attempts</string>
     <string name="mesh_link_level_auto_aware_ble_chain">Hybrid Wi-Fi Aware + BLE Chain (Default)</string>

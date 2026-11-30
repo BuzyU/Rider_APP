@@ -80,8 +80,13 @@ class AndroidBleChainLinkController(
         private const val TAG = "BleChainLink"
         private const val PEER_STALE_MS = 18_000L
         private const val PLANNER_TICK_MS = 1_200L
-        private const val CONNECT_COOLDOWN_MS = 3_000L
-        private const val POST_CONNECT_HCI_SETTLE_MS = 300L
+        private const val CONNECT_COOLDOWN_MS = 2_500L
+        private const val CONNECT_ATTEMPT_TIMEOUT_MS = 7_500L
+        private const val POST_CONNECT_HCI_SETTLE_MS = 250L
+        private const val SCAN_YIELD_MIN_INTERVAL_MS = 7_000L
+        private const val SCAN_YIELD_SETTLE_MS = 120L
+        private const val ADV_RETRY_MIN_MS = 2_000L
+        private const val ADV_RETRY_MAX_MS = 8_000L
         private const val SIMULTANEOUS_GLARE_WINDOW_MS = 4_000L
     }
 
@@ -182,6 +187,12 @@ class AndroidBleChainLinkController(
     @Volatile private var currentTxByteRate = 0
     @Volatile private var currentRxByteRate = 0
     @Volatile private var nextScanRetryMs = 0L
+    @Volatile private var nextAdvertiseRetryMs = 0L
+    @Volatile private var advFailureStreak = 0
+    @Volatile private var useSplitScanResponseAdvert = false
+    @Volatile private var lastScanYieldMs = 0L
+    @Volatile private var lastScanStartedMs = 0L
+    private val recentScanStartsMs = ArrayDeque<Long>()
     @Volatile private var activeConnectSocket: BluetoothSocket? = null
 
     private val btReceiver = object : BroadcastReceiver() {
@@ -233,7 +244,6 @@ class AndroidBleChainLinkController(
         synchronized(stateLock) {
             registerReceiverLocked()
             val sessionChanged = activeSession?.sessionId != session.sessionId
-            val oldAwareFlag = latestContext?.isWifiAwareSupported
             activeSession = session
             latestContext = runtimeContext
             localSessionTag = sessionTag
@@ -255,17 +265,17 @@ class AndroidBleChainLinkController(
 
             if (sessionChanged || serverSocket == null || serverPsm <= 0) {
                 nextScanRetryMs = 0L
+                nextAdvertiseRetryMs = 0L
+                advFailureStreak = 0
                 teardownBleLocked()
                 startBleRadioLocked(session, runtimeContext, sessionTag, memberTag)
             } else {
                 if (scanCallback == null && clock() >= nextScanRetryMs) {
                     btManager?.adapter?.let { startScanningLocked(it, sessionTag) }
                 }
-                // Do NOT restart BLE advertising when only isLiveOfflineVoice changes:
-                // stop/start rotates Android's BLE RPA MAC address right when offline connects start.
-                if (advertiseCallback == null ||
-                    oldAwareFlag != runtimeContext.isWifiAwareSupported
-                ) {
+                // Do NOT restart an active advertisement on flag toggles (Aware/live-voice):
+                // stopping & restarting legacy advertising rotates Android's BLE RPA MAC address.
+                if (advertiseCallback == null && clock() >= nextAdvertiseRetryMs) {
                     refreshAdvertisingLocked(runtimeContext, sessionTag, memberTag)
                 }
             }
@@ -434,30 +444,71 @@ class AndroidBleChainLinkController(
             .setConnectable(true)
             .build()
         val parcelUuid = ParcelUuid(BleChainProtocol.SERVICE_UUID)
-        val data = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .setIncludeTxPowerLevel(false)
-            .addServiceUuid(parcelUuid)
-            .addServiceData(parcelUuid, bytes)
-            .build()
+        val splitMode = useSplitScanResponseAdvert
+        val data = if (splitMode) {
+            AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addServiceUuid(parcelUuid)
+                .build()
+        } else {
+            AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addServiceUuid(parcelUuid)
+                .addServiceData(parcelUuid, bytes)
+                .build()
+        }
+        val scanResponse = if (splitMode) {
+            AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addManufacturerData(BleChainProtocol.MANUFACTURER_ID, bytes)
+                .build()
+        } else {
+            null
+        }
 
         val cb = object : AdvertiseCallback() {
             override fun onStartFailure(errorCode: Int) {
-                MeshLog.w(TAG, "BLE L2CAP advertise failed code=$errorCode")
+                MeshLog.w(TAG, "BLE L2CAP advertise failed code=$errorCode split=$splitMode")
                 _lastErrorDetail.value = "BLE_ADV_ERR_$errorCode"
+                synchronized(stateLock) {
+                    if (advertiseCallback === this) {
+                        advertiseCallback = null
+                    }
+                    if (errorCode == ADVERTISE_FAILED_DATA_TOO_LARGE) {
+                        useSplitScanResponseAdvert = true
+                        nextAdvertiseRetryMs = clock() + 500L
+                    } else {
+                        advFailureStreak = (advFailureStreak + 1).coerceAtMost(4)
+                        val backoff = (ADV_RETRY_MIN_MS shl (advFailureStreak - 1)).coerceAtMost(ADV_RETRY_MAX_MS)
+                        nextAdvertiseRetryMs = clock() + backoff
+                    }
+                }
             }
 
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                advFailureStreak = 0
+                nextAdvertiseRetryMs = 0L
                 if (_lastErrorDetail.value?.startsWith("BLE_ADV_") == true) {
                     _lastErrorDetail.value = null
                 }
-                MeshLog.d(TAG, "BLE L2CAP advertise started psm=$psm")
+                MeshLog.d(TAG, "BLE L2CAP advertise started psm=$psm split=$splitMode")
             }
         }
         advertiseCallback = cb
-        val advStart = runCatching { adv.startAdvertising(settings, data, cb) }
+        val advStart = runCatching {
+            if (scanResponse != null) {
+                adv.startAdvertising(settings, data, scanResponse, cb)
+            } else {
+                adv.startAdvertising(settings, data, cb)
+            }
+        }
         if (advStart.isFailure) {
             advertiseCallback = null
+            advFailureStreak = (advFailureStreak + 1).coerceAtMost(4)
+            nextAdvertiseRetryMs = clock() + ADV_RETRY_MIN_MS
             _lastErrorDetail.value = "BLE_ADV_${advStart.exceptionOrNull()?.javaClass?.simpleName ?: "ERR"}"
         }
     }
@@ -483,13 +534,18 @@ class AndroidBleChainLinkController(
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
                 val res = result ?: return
-                val svcData = res.scanRecord?.getServiceData(parcelUuid) ?: return
+                val rec = res.scanRecord ?: return
+                val svcData = rec.getServiceData(parcelUuid)
+                    ?: rec.getManufacturerSpecificData(BleChainProtocol.MANUFACTURER_ID)
+                    ?: return
                 val advert = BleChainProtocol.decodeAdvert(svcData) ?: return
                 if (!advert.sessionTag.contentEquals(expectedSessionTag)) return
                 val peerTagHex = advert.memberTagHex
                 if (peerTagHex == localMemberTagHex) return
                 val now = clock()
                 val existing = discoveredByTagHex[peerTagHex]
+                val addrChanged = existing != null &&
+                    (existing.device.address != res.device.address || existing.psm != advert.psm)
                 discoveredByTagHex[peerTagHex] = if (existing == null) {
                     DiscoveredBlePeer(
                         device = res.device,
@@ -504,7 +560,8 @@ class AndroidBleChainLinkController(
                         device = res.device,
                         psm = advert.psm,
                         isAwareCapable = advert.isAwareCapable,
-                        lastSeenMs = now
+                        lastSeenMs = now,
+                        nextRetryMs = if (addrChanged) 0L else existing.nextRetryMs
                     )
                 }
                 pruneDiscovered(now)
@@ -531,6 +588,13 @@ class AndroidBleChainLinkController(
         if (scanStart.isFailure) {
             scanCallback = null
             _lastErrorDetail.value = "BLE_SCAN_${scanStart.exceptionOrNull()?.javaClass?.simpleName ?: "ERR"}"
+        } else {
+            val scanStartedAt = clock()
+            lastScanStartedMs = scanStartedAt
+            recentScanStartsMs.addLast(scanStartedAt)
+            while (recentScanStartsMs.size > 10 || (recentScanStartsMs.isNotEmpty() && (scanStartedAt - recentScanStartsMs.first()) > 35_000L)) {
+                recentScanStartsMs.removeFirst()
+            }
         }
     }
 
@@ -549,10 +613,11 @@ class AndroidBleChainLinkController(
                 if (sTag != null && mTag != null) {
                     synchronized(stateLock) {
                         if (serverSocket != null && serverPsm > 0) {
-                            if (advertiseCallback == null) {
+                            val nowTick = clock()
+                            if (advertiseCallback == null && nowTick >= nextAdvertiseRetryMs) {
                                 refreshAdvertisingLocked(ctx, sTag, mTag)
                             }
-                            if (scanCallback == null && connectingTags.isEmpty() && clock() >= nextScanRetryMs) {
+                            if (scanCallback == null && connectingTags.isEmpty() && nowTick >= nextScanRetryMs) {
                                 btManager?.adapter?.let { startScanningLocked(it, sTag) }
                             }
                         }
@@ -614,17 +679,38 @@ class AndroidBleChainLinkController(
         var sock: BluetoothSocket? = null
         try {
             connectMutex.withLock {
-                // Keep scanner active across connect attempts: repeated stopScan/startScan hits Android's
-                // 5-scans-in-30s OS throttle and silently starves discovery on physical devices.
+                // Yield active LOW_LATENCY BLE scan when our Android scan-restart budget permits (>=7s apart)
+                // so single-radio BT HALs don't starve LE Create Connection while staying under the 5-per-30s limit.
+                var pausedScanForConnect = false
+                val nowAttempt = clock()
+                synchronized(stateLock) {
+                    val sc = scanner
+                    val cb = scanCallback
+                    while (recentScanStartsMs.isNotEmpty() && (nowAttempt - recentScanStartsMs.first()) > 35_000L) {
+                        recentScanStartsMs.removeFirst()
+                    }
+                    val recentStartsInWindow = recentScanStartsMs.count { (nowAttempt - it) < 28_000L }
+                    val yieldIntervalElapsed = (nowAttempt - lastScanYieldMs) >= SCAN_YIELD_MIN_INTERVAL_MS &&
+                        (nowAttempt - lastScanStartedMs) >= SCAN_YIELD_MIN_INTERVAL_MS
+                    if (sc != null && cb != null && yieldIntervalElapsed && recentStartsInWindow < 3) {
+                        runCatching { sc.stopScan(cb) }
+                        scanCallback = null
+                        pausedScanForConnect = true
+                    }
+                }
+                if (pausedScanForConnect) {
+                    delay(SCAN_YIELD_SETTLE_MS)
+                }
+                val timeoutMs = minOf(MeshConfig.BLE_CONNECT_TIMEOUT_MS, CONNECT_ATTEMPT_TIMEOUT_MS)
                 val created = peer.device.createInsecureL2capChannel(peer.psm)
                 sock = created
                 activeConnectSocket = created
                 val connectWatchdog = scope.launch {
-                    delay(MeshConfig.BLE_CONNECT_TIMEOUT_MS)
+                    delay(timeoutMs)
                     runCatching { created.close() }
                 }
                 try {
-                    withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
+                    withTimeout(timeoutMs) {
                         created.connect()
                     }
                     val hsOut = localMemberTag?.let { BleChainProtocol.buildHandshake(session, it) }
@@ -633,7 +719,7 @@ class AndroidBleChainLinkController(
                     created.outputStream.flush()
 
                     val hsInBytes = ByteArray(BleChainProtocol.HANDSHAKE_SIZE_BYTES)
-                    withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
+                    withTimeout(timeoutMs) {
                         DataInputStream(created.inputStream).readFully(hsInBytes)
                     }
                     val verified = BleChainProtocol.verifyHandshake(session, hsInBytes)
@@ -645,6 +731,17 @@ class AndroidBleChainLinkController(
                     connectWatchdog.cancel()
                     if (activeConnectSocket === created) {
                         activeConnectSocket = null
+                    }
+                    if (pausedScanForConnect) {
+                        lastScanYieldMs = clock()
+                        if (isBluetoothAdapterEnabled()) {
+                            synchronized(stateLock) {
+                                val sTag = localSessionTag
+                                if (scanCallback == null && sTag != null && activeSession?.sessionId == session.sessionId) {
+                                    btManager?.adapter?.let { startScanningLocked(it, sTag) }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -869,6 +966,10 @@ class AndroidBleChainLinkController(
         allChannels.forEach { closeChannelInstance(it) }
         discoveredByTagHex.clear()
         connectingTags.clear()
+        nextAdvertiseRetryMs = 0L
+        advFailureStreak = 0
+        useSplitScanResponseAdvert = false
+        lastScanYieldMs = 0L
     }
 
     private fun hasHardwareSupport(): Boolean {
@@ -893,7 +994,7 @@ class AndroidBleChainLinkController(
     private fun registerReceiverLocked() {
         if (receiverRegistered) return
         val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
-        runCatching { ContextCompat.registerReceiver(appContext, btReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED) }
+        runCatching { ContextCompat.registerReceiver(appContext, btReceiver, filter, ContextCompat.RECEIVER_EXPORTED) }
         receiverRegistered = true
     }
 

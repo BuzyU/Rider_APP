@@ -20,6 +20,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 object BleChainProtocol {
     val SERVICE_UUID: UUID = UUID.fromString("0000F4A1-0000-1000-8000-00805F9B34FB")
+    const val MANUFACTURER_ID = 0xF4A1
 
     const val VERSION_V1: Byte = 0x01
     const val ADVERT_SIZE_BYTES = 16

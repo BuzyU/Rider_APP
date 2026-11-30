@@ -4,7 +4,9 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.VibrationEffect
@@ -27,6 +29,10 @@ enum class MeshStatusEvent {
 
 interface StatusNotificationPort {
     fun notify(title: String, body: String)
+    fun notifyWifiOff(title: String, body: String) {
+        notify(title, body)
+    }
+    fun clearWifiOff() {}
 }
 
 interface HapticPort {
@@ -42,6 +48,7 @@ class AndroidStatusNotificationPort(
 ) : StatusNotificationPort {
     private val appContext = context.applicationContext ?: context
     @Volatile private var channelCreated = false
+    @Volatile private var wifiOffChannelCreated = false
 
     private fun ensureChannel() {
         if (channelCreated) return
@@ -55,8 +62,67 @@ class AndroidStatusNotificationPort(
         channelCreated = true
     }
 
+    private fun ensureWifiOffChannel() {
+        if (wifiOffChannelCreated) return
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            MeshConfig.MESH_WIFI_OFF_CHANNEL_ID,
+            channelNameProvider(),
+            NotificationManager.IMPORTANCE_HIGH
+        )
+        nm.createNotificationChannel(channel)
+        wifiOffChannelCreated = true
+    }
+
+    override fun notifyWifiOff(title: String, body: String) {
+        val intent = Intent(appContext, WifiSettingsTrampolineActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pi = runCatching {
+            PendingIntent.getActivity(
+                appContext,
+                9101,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }.getOrNull()
+        postInternal(
+            title = title,
+            body = body,
+            channelId = MeshConfig.MESH_WIFI_OFF_CHANNEL_ID,
+            notificationId = MeshConfig.MESH_WIFI_OFF_NOTIF_ID,
+            contentIntent = pi,
+            highPriority = true
+        )
+    }
+
+    override fun clearWifiOff() {
+        runCatching {
+            NotificationManagerCompat.from(appContext).cancel(MeshConfig.MESH_WIFI_OFF_NOTIF_ID)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     override fun notify(title: String, body: String) {
+        postInternal(
+            title = title,
+            body = body,
+            channelId = MeshConfig.MESH_STATUS_CHANNEL_ID,
+            notificationId = MeshConfig.MESH_STATUS_NOTIF_ID,
+            contentIntent = null,
+            highPriority = false
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postInternal(
+        title: String,
+        body: String,
+        channelId: String,
+        notificationId: Int,
+        contentIntent: PendingIntent?,
+        highPriority: Boolean
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 appContext,
@@ -64,17 +130,23 @@ class AndroidStatusNotificationPort(
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) return
         }
-        ensureChannel()
-        val notification = NotificationCompat.Builder(appContext, MeshConfig.MESH_STATUS_CHANNEL_ID)
+        if (highPriority) {
+            ensureWifiOffChannel()
+        } else {
+            ensureChannel()
+        }
+        val builder = NotificationCompat.Builder(appContext, channelId)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(title)
             .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setOnlyAlertOnce(true)
+            .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(!highPriority)
             .setAutoCancel(true)
-            .build()
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent)
+        }
         runCatching {
-            NotificationManagerCompat.from(appContext).notify(MeshConfig.MESH_STATUS_NOTIF_ID, notification)
+            NotificationManagerCompat.from(appContext).notify(notificationId, builder.build())
         }
     }
 }
@@ -122,7 +194,11 @@ class MeshStatusNotifier(
             MeshStatusEvent.LINK_FAILED -> stringResolver(R.string.mesh_convoy_link_failed, arrayOf(attempts))
         }
         val title = stringResolver(R.string.mesh_status_notif_channel_name, emptyArray())
-        notificationPort.notify(title, body)
+        if (event == MeshStatusEvent.WIFI_OFF) {
+            notificationPort.notifyWifiOff(title, body)
+        } else {
+            notificationPort.notify(title, body)
+        }
 
         when (event) {
             MeshStatusEvent.WIFI_OFF -> hapticPort.pulse(longArrayOf(0L, 50L, 60L, 50L, 60L, 50L))
@@ -132,6 +208,24 @@ class MeshStatusNotifier(
         }
 
         audioCuePlayer.playCue(event, body, isDeafened)
+    }
+
+    fun notifyWifiOffStatus(
+        bleBackupActive: Boolean,
+        isDeafened: Boolean = false
+    ) {
+        val body = stringResolver(
+            if (bleBackupActive) R.string.mesh_convoy_wifi_off_ble_active else R.string.mesh_convoy_wifi_off,
+            emptyArray()
+        )
+        val title = stringResolver(R.string.mesh_status_notif_channel_name, emptyArray())
+        notificationPort.notifyWifiOff(title, body)
+        hapticPort.pulse(longArrayOf(0L, 50L, 60L, 50L, 60L, 50L))
+        audioCuePlayer.playCue(MeshStatusEvent.WIFI_OFF, body, isDeafened)
+    }
+
+    fun clearWifiOffAlert() {
+        notificationPort.clearWifiOff()
     }
 
     fun release() {

@@ -131,9 +131,8 @@ class OfflineAudioCapture(
                     if (NoiseSuppressor.isAvailable()) {
                         ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
                     }
-                    if (AutomaticGainControl.isAvailable()) {
-                        agc = AutomaticGainControl.create(rec.audioSessionId)?.apply { enabled = true }
-                    }
+                    // Keep platform AutomaticGainControl disabled so quiet background chatter
+                    // is not boosted up into VOX speech thresholds during silence.
                 }
             }
             AndroidAudioRecordSource(rec)

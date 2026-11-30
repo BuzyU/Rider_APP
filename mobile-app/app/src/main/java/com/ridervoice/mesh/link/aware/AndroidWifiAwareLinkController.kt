@@ -131,11 +131,12 @@ class AndroidWifiAwareLinkController(
         val peerHandle: PeerHandle,
         val isInitiator: Boolean,
         val epoch: Int,
-        val establishedAtMs: Long,
+        @Volatile var establishedAtMs: Long,
         var socket: DatagramSocket? = null,
         var localPort: Int = 0,
         var network: Network? = null,
         @Volatile var ifaceName: String? = null,
+        @Volatile var resolvedScopeId: Int = 0,
         @Volatile var networkCallback: ConnectivityManager.NetworkCallback? = null,
         val unregistered: AtomicBoolean = AtomicBoolean(false),
         @Volatile var receiveJob: Job? = null,
@@ -313,21 +314,21 @@ class AndroidWifiAwareLinkController(
                 _status.value = WifiAwareStatus.DISABLED_WIFI_OFF
                 return
             }
+            // Hold low-latency Wi-Fi lock whenever Wi-Fi radio is on and offline session is armed,
+            // so OEM adaptive Wi-Fi power-saving does not turn Wi-Fi off when unassociated outdoors.
+            acquireWifiLockLocked()
             if (!hasRequiredPermissions()) {
                 unavailableSinceMs = 0L
                 _lastErrorDetail.value = "MISSING_PERMISSION"
-                releaseWifiLockLocked()
                 _status.value = WifiAwareStatus.MISSING_PERMISSION
                 return
             }
             if (!isLocationEnabledForAware()) {
                 unavailableSinceMs = 0L
                 _lastErrorDetail.value = "LOCATION_OFF"
-                releaseWifiLockLocked()
                 _status.value = WifiAwareStatus.UNAVAILABLE
                 return
             }
-            acquireWifiLockLocked()
 
             val avail = runCatching { awareManager?.isAvailable == true }.getOrDefault(false)
             _isAwareAvailable.value = avail
@@ -435,7 +436,7 @@ class AndroidWifiAwareLinkController(
         val sock = channel.socket ?: return false
         val rawPeerAddr = channel.peerIpv6 ?: return false
         val peerAddr = if (rawPeerAddr is Inet6Address && rawPeerAddr.isLinkLocalAddress && rawPeerAddr.scopeId == 0) {
-            scopeIpv6Address(rawPeerAddr, channel.ifaceName)
+            scopeIpv6Address(rawPeerAddr, channel.ifaceName, channel.resolvedScopeId)
         } else {
             rawPeerAddr
         }
@@ -519,7 +520,9 @@ class AndroidWifiAwareLinkController(
 
     private fun handleRadioUnavailable(targetStatus: WifiAwareStatus) {
         synchronized(stateLock) {
-            releaseWifiLockLocked()
+            if (targetStatus == WifiAwareStatus.DISABLED_WIFI_OFF || !isWifiRadioEnabled()) {
+                releaseWifiLockLocked()
+            }
             teardownAwareSessionsLocked()
             if (activeSession != null) {
                 _status.value = targetStatus
@@ -533,8 +536,12 @@ class AndroidWifiAwareLinkController(
     private fun acquireWifiLockLocked() {
         val wm = wifiManager ?: return
         if (wifiLock?.isHeld == true) return
-        @Suppress("DEPRECATION")
-        val mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
         runCatching {
             wifiLock = wm.createWifiLock(mode, "rider-aware-wifi").apply {
                 setReferenceCounted(false)
@@ -1157,6 +1164,25 @@ class AndroidWifiAwareLinkController(
         val existing = synchronized(channelLock) { channelsByPeerId[peerId] }
         if (existing != null) {
             if (existing.epoch == epoch && existing.state == AwareChainLinkPlanner.AwareLinkState.ACTIVE) return
+            if (existing.epoch == epoch &&
+                !existing.isInitiator &&
+                existing.state == AwareChainLinkPlanner.AwareLinkState.CONNECTING &&
+                (clock() - existing.establishedAtMs) < MeshConfig.AWARE_CONNECT_TIMEOUT_MS
+            ) {
+                // Initiator retry arrived while responder's requestNetwork is still arming;
+                // re-send CONNECT_ACK for the existing NDP instead of tearing it down mid-flight.
+                val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
+                val ackBytes = AwareSignalingMessage.ConnectAck(myTag, myIdx, existing.localPort, epoch).encode()
+                sendL2ToPeer(pub, true, peerHandle, ackBytes, peerId = peerId)
+                return
+            }
+            if (existing.epoch == epoch &&
+                existing.isInitiator &&
+                WifiAwareCredentials.isInitiatorByTags(myTag, peerTag)
+            ) {
+                // Deterministic epoch-1 glare tie-breaker: retain canonical initiator's outgoing NDP.
+                return
+            }
             evictChannel(peerId, sendTeardown = false, reasonCode = AwareSignalingMessage.REASON_REPLACED)
         }
 
@@ -1261,6 +1287,7 @@ class AndroidWifiAwareLinkController(
                 val hasReadyEndpoint = synchronized(channelLock) {
                     if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
                     channel.state = AwareChainLinkPlanner.AwareLinkState.ACTIVE
+                    channel.establishedAtMs = clock()
                     channel.activeEndpoint != null && !isUnscopedLinkLocal(channel.peerIpv6)
                 }
                 startReceiveLoop(channel)
@@ -1274,16 +1301,25 @@ class AndroidWifiAwareLinkController(
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                val iface = linkProperties.interfaceName?.takeIf { it.isNotBlank() } ?: return
+                val iface = linkProperties.interfaceName?.takeIf { it.isNotBlank() }
+                val lpScopeId = linkProperties.linkAddresses
+                    .firstNotNullOfOrNull { la ->
+                        (la.address as? Inet6Address)
+                            ?.takeIf { a -> a.isLinkLocalAddress && a.scopeId != 0 }
+                            ?.scopeId
+                    } ?: 0
+                if (iface == null && lpScopeId == 0) return
                 var endpointChanged = false
                 var readyPort = 0
+                var needsCapsCheck = false
                 synchronized(channelLock) {
                     if (channel.unregistered.get() || channelsByPeerId[peerId] !== channel) return
-                    channel.ifaceName = iface
+                    if (iface != null) channel.ifaceName = iface
+                    if (lpScopeId != 0) channel.resolvedScopeId = lpScopeId
                     val curAddr = channel.peerIpv6
                     if (curAddr is Inet6Address) {
                         val scoped = if (curAddr.isLinkLocalAddress && curAddr.scopeId == 0) {
-                            scopeIpv6Address(curAddr, iface)
+                            scopeIpv6Address(curAddr, channel.ifaceName, channel.resolvedScopeId)
                         } else {
                             curAddr
                         }
@@ -1306,11 +1342,18 @@ class AndroidWifiAwareLinkController(
                                 }
                             }
                         }
+                    } else {
+                        needsCapsCheck = true
                     }
                 }
                 if (endpointChanged) {
                     publishEndpointMetrics()
                     if (readyPort > 0) onEndpointReady?.invoke()
+                }
+                if (needsCapsCheck) {
+                    runCatching { connectivityManager?.getNetworkCapabilities(network) }
+                        .getOrNull()
+                        ?.let { caps -> updatePeerEndpointFromCapabilities(peerId, channel, caps) }
                 }
             }
 
@@ -1354,7 +1397,15 @@ class AndroidWifiAwareLinkController(
             val iface = channel.ifaceName
                 ?: runCatching { channel.network?.let { connectivityManager?.getLinkProperties(it)?.interfaceName } }.getOrNull()
                     ?.also { channel.ifaceName = it }
-            val scopedAddr = scopeIpv6Address(rawAddr, iface)
+            if (channel.resolvedScopeId == 0) {
+                runCatching {
+                    channel.network?.let { connectivityManager?.getLinkProperties(it)?.linkAddresses }
+                        ?.firstNotNullOfOrNull { la ->
+                            (la.address as? Inet6Address)?.takeIf { a -> a.isLinkLocalAddress && a.scopeId != 0 }?.scopeId
+                        } ?: 0
+                }.getOrDefault(0).takeIf { it > 0 }?.let { channel.resolvedScopeId = it }
+            }
+            val scopedAddr = scopeIpv6Address(rawAddr, iface, channel.resolvedScopeId)
             channel.peerIpv6 = scopedAddr
             val portFromInfo = runCatching { info.port }.getOrDefault(0)
             if (portFromInfo > 0 && (channel.isInitiator || channel.peerUdpPort <= 0)) {
@@ -1385,17 +1436,30 @@ class AndroidWifiAwareLinkController(
     private fun isUnscopedLinkLocal(addr: InetAddress?): Boolean =
         addr is Inet6Address && addr.isLinkLocalAddress && addr.scopeId == 0
 
-    private fun scopeIpv6Address(addr: Inet6Address, ifaceName: String?): Inet6Address {
-        if (!addr.isLinkLocalAddress || addr.scopeId != 0 || ifaceName.isNullOrBlank()) return addr
+    private fun scopeIpv6Address(
+        addr: Inet6Address,
+        ifaceName: String?,
+        cachedScopeId: Int = 0
+    ): Inet6Address {
+        if (!addr.isLinkLocalAddress || addr.scopeId != 0) return addr
+        if (ifaceName.isNullOrBlank() && cachedScopeId <= 0) return addr
         return runCatching {
-            val nif = runCatching { NetworkInterface.getByName(ifaceName) }.getOrNull()
+            val nif = ifaceName?.takeIf { it.isNotBlank() }?.let { name ->
+                runCatching { NetworkInterface.getByName(name) }.getOrNull()
+                    ?: runCatching {
+                        NetworkInterface.getNetworkInterfaces()?.asSequence()?.firstOrNull { it.name == name }
+                    }.getOrNull()
+            }
             if (nif != null) {
                 runCatching { Inet6Address.getByAddress(null, addr.address, nif) }.getOrNull()
                     ?.takeIf { it.scopeId != 0 }
                     ?.let { return@runCatching it }
             }
             val scopeId = (nif?.index ?: 0).takeIf { it > 0 }
-                ?: runCatching { android.system.Os.if_nametoindex(ifaceName) }.getOrDefault(0)
+                ?: ifaceName?.takeIf { it.isNotBlank() }
+                    ?.let { name -> runCatching { android.system.Os.if_nametoindex(name) }.getOrDefault(0) }
+                    ?.takeIf { it > 0 }
+                ?: cachedScopeId
             if (scopeId > 0) {
                 Inet6Address.getByAddress(null, addr.address, scopeId)
             } else {
@@ -1417,7 +1481,7 @@ class AndroidWifiAwareLinkController(
                     rxBytes.addAndGet(pkt.length.toLong())
                     val srcAddr = pkt.address ?: continue
                     val scopedSrcAddr = if (srcAddr is Inet6Address && srcAddr.isLinkLocalAddress && srcAddr.scopeId == 0) {
-                        scopeIpv6Address(srcAddr, channel.ifaceName)
+                        scopeIpv6Address(srcAddr, channel.ifaceName, channel.resolvedScopeId)
                     } else {
                         srcAddr
                     }

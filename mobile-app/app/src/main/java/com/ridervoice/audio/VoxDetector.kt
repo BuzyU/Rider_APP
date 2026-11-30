@@ -30,6 +30,8 @@ class NoiseFloorTracker(private val cfg: VoxConfig) {
     private var elapsedSinceSortMs = 0
 
     fun update(rms: Float, frameDurationMs: Int = cfg.analysisMs): Float {
+        // Skip digital-mute zero frames so muted mic / BT SCO setup never collapses floor to minFloor.
+        if (rms < 8f) return floor
         val dt = frameDurationMs.coerceAtLeast(1)
         accumWeightedSum += rms.toDouble() * dt
         accumMs += dt
@@ -149,6 +151,7 @@ class VoxDetector(
     private var envMinRms = Float.MAX_VALUE
     private var envMaxRms = 0f
     private var isUnmodulatedHighNoise = false
+    private var consecutiveFlatWindows = 0
 
     init {
         filter.updateSampleRate(initialSampleRate)
@@ -186,7 +189,10 @@ class VoxDetector(
     @Synchronized
     fun evaluate(rms: Float, now: Long, isOpen: Boolean, frameDurationMs: Long = cfg.analysisMs.toLong()): Decision {
         if (!isOpen) {
-            isUnmodulatedHighNoise = false
+            if (rms < closeThreshold) {
+                isUnmodulatedHighNoise = false
+                consecutiveFlatWindows = 0
+            }
             if (rms >= openThreshold) {
                 attackAccumMs += frameDurationMs
                 if (attackAccumMs >= cfg.attackMs) {
@@ -200,29 +206,37 @@ class VoxDetector(
                     envWindowStartMs = now
                     envMinRms = rms
                     envMaxRms = rms
+                    isUnmodulatedHighNoise = false
+                    consecutiveFlatWindows = 0
                     attackAccumMs = 0L
                     com.ridervoice.utils.RvLog.vox("open floor=$floor thr=$openThreshold speed=$speedExtra")
                     com.ridervoice.utils.RvLog.recordGateOpen(floor, openThreshold, speedExtra)
                     return Decision.OPEN
                 }
             } else {
-                attackAccumMs = 0L
+                // Decay attack gradually on brief single-frame dips (consonants/plosives)
+                // instead of wiping buildup to 0, while rejecting isolated clicks.
+                attackAccumMs = (attackAccumMs - frameDurationMs).coerceAtLeast(0L)
             }
         } else {
             if (rms > highestRmsDuringOpen) {
                 highestRmsDuringOpen = rms
             }
 
-            // Envelope variation over 1-second windows separates continuous modulated speech from flat wind/noise step-up
+            // Envelope variation over 1-second windows separates modulated human speech from steady noise step-up
             if (rms < envMinRms) envMinRms = rms
             if (rms > envMaxRms) envMaxRms = rms
             if (now - envWindowStartMs >= 1000L) {
-                val dynamicModulation = envMinRms > 0f && (envMaxRms / envMinRms) >= 1.45f && envMaxRms >= openThreshold
-                if (dynamicModulation) {
+                val dynamicModulation = envMinRms <= 0f || (envMaxRms / envMinRms) >= 1.25f
+                if (dynamicModulation && envMaxRms >= openThreshold) {
                     openStartTime = now
                     isUnmodulatedHighNoise = false
+                    consecutiveFlatWindows = 0
                 } else if (envMinRms >= closeThreshold) {
-                    isUnmodulatedHighNoise = true
+                    consecutiveFlatWindows++
+                    if (consecutiveFlatWindows >= 2) {
+                        isUnmodulatedHighNoise = true
+                    }
                 }
                 envWindowStartMs = now
                 envMinRms = rms
@@ -280,13 +294,25 @@ class VoxDetector(
         return Decision.NONE
     }
 
+    /**
+     * Updates the adaptive noise floor when ambient noise is safe to sample:
+     * while closed below openThreshold, or once sustained flat unmodulated noise
+     * (e.g., wind or engine hum) has persisted across >= 2 evaluation windows.
+     */
+    @Synchronized
+    fun maybeUpdateFloor(rms: Float, frameDurationMs: Int = cfg.analysisMs, isOpen: Boolean = false): Boolean {
+        val shouldTrack = (!isOpen && (rms < openThreshold || isUnmodulatedHighNoise)) ||
+            (isOpen && isUnmodulatedHighNoise)
+        if (!shouldTrack) return false
+        floorTracker.update(rms, frameDurationMs)
+        return true
+    }
+
     @Synchronized
     fun onFrame(pcm: ShortArray, sampleRate: Int, nowMs: Long, isOpen: Boolean): Decision {
         val r = rms(pcm, pcm.size, sampleRate)
         val frameMs = ((pcm.size * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
-        if (!isOpen || r < openThreshold || isUnmodulatedHighNoise) {
-            updateFloor(r, frameMs.toInt())
-        }
+        maybeUpdateFloor(r, frameMs.toInt(), isOpen)
         return evaluate(r, nowMs, isOpen, frameMs)
     }
 

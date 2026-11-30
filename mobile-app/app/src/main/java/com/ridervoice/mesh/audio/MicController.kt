@@ -88,7 +88,7 @@ class MicControllerImpl(
     @Volatile private var userOpenRatioOffset: Float = 0f
 
     private fun applyCombinedOpenRatio() {
-        voxDetector.openRatio = (routeOpenRatio + userOpenRatioOffset).coerceIn(1.8f, 4.8f)
+        voxDetector.openRatio = (routeOpenRatio + userOpenRatioOffset).coerceIn(2.35f, 5.2f)
     }
 
     override var onPreRollFrames: ((List<ByteArray>) -> Unit)? = null
@@ -175,13 +175,13 @@ class MicControllerImpl(
     }
 
     override fun setSensitivity(sensitivity: Float) {
-        val ratioFromSensitivity = 4.0f - 2.0f * sensitivity.coerceIn(0f, 1f)
+        val ratioFromSensitivity = 4.35f - 2.3f * sensitivity.coerceIn(0f, 1f)
         userOpenRatioOffset = ratioFromSensitivity - voxDetector.cfg.openRatio
         applyCombinedOpenRatio()
     }
 
     override fun setOpenRatio(ratio: Float) {
-        routeOpenRatio = ratio.coerceIn(1.8f, 4.8f)
+        routeOpenRatio = ratio.coerceIn(2.35f, 5.2f)
         applyCombinedOpenRatio()
     }
 

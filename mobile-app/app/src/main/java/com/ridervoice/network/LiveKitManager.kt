@@ -552,9 +552,11 @@ class LiveKitManager @Inject constructor(
         scope.launch { applyMic() }
     }
 
+    @Volatile var disableAutoGainForVox: Boolean = true
+
     private suspend fun applyMic() {
         if (silentProbeMode) return
-        val want = voiceGateOpen && !userMuted
+        val want = voiceGateOpen && !userMuted && !_deafened.value
         if (room?.localParticipant == null) return
         if (localAudioTrack == null) {
             if (_connectionState.value == ConnectionState.CONNECTED) {
@@ -614,7 +616,7 @@ class LiveKitManager @Inject constructor(
             if (ok) {
                 localAudioTrack = track
                 lastOptions = opts
-                track.enabled = voiceGateOpen && !userMuted
+                track.enabled = voiceGateOpen && !userMuted && !_deafened.value
                 _isMicEnabled.value = track.enabled
                 true
             } else {
@@ -635,7 +637,7 @@ class LiveKitManager @Inject constructor(
         return LocalAudioTrackOptions(
             noiseSuppression = profile.noiseSuppression && noiseSuppressionEnabled,
             echoCancellation = profile.echoCancellation,
-            autoGainControl = profile.autoGain,
+            autoGainControl = profile.autoGain && !disableAutoGainForVox,
             highPassFilter = profile.highPassHz > 0f,
             typingNoiseDetection = false
         )
@@ -659,7 +661,7 @@ class LiveKitManager @Inject constructor(
         }
 
         if (newOptions == lastOptions) {
-            currentTrack.enabled = voiceGateOpen && !userMuted
+            currentTrack.enabled = voiceGateOpen && !userMuted && !_deafened.value
             _isMicEnabled.value = currentTrack.enabled
             return
         }
@@ -717,6 +719,7 @@ class LiveKitManager @Inject constructor(
     fun setDeafened(d: Boolean) {
         _deafened.value = d
         applyDeafen()
+        scope.launch { applyMic() }
     }
 
     private fun ensureRemoteAudioTracksEnabled() {

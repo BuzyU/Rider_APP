@@ -312,6 +312,8 @@ class VoiceSessionCoordinator(
         if (!keepStandaloneMesh) {
             _activeKind.value = PeerTransportKind.ONLINE_LIVEKIT
             _activeTransport.value = liveKitTransport
+            runCatchingCancellable { meshTransport.setDeafened(false) }
+            runCatchingCancellable { liveKitTransport.setDeafened(false) }
             if (meshTransport.state.value != VoiceTransportState.STOPPED) {
                 runCatchingCancellable { meshTransport.stop() }
             }

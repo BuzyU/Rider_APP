@@ -125,9 +125,11 @@ class SourceJitterBuffer(
 
         val isSilenceMarker = pcmBytes.size <= 2
         if (!isSilenceMarker && lastWasSilence) {
-            primed = false
             lastWasSilence = false
-            shortenedPrimeTarget = 2
+            if (queue.isEmpty()) {
+                primed = false
+                shortenedPrimeTarget = 2
+            }
         }
 
         val diff = seqDiff(sequence, nextExpectedSeq, seqBits)
@@ -276,6 +278,9 @@ class SourceJitterBuffer(
             }
         }
     }
+
+    @Synchronized
+    fun peekPayload(sequence: Int): ByteArray? = queue[sequence]
 
     @Synchronized
     fun isExpired(nowMs: Long, timeoutMs: Long): Boolean =
@@ -444,7 +449,8 @@ class MultiSourceJitterBufferManager(
         }
 
         val activeContributingSpeakers = mutableSetOf<String>()
-        val framesWithWeight = mutableListOf<Pair<ByteArray, Float>>()
+        val sourceIsReal = ArrayList<Boolean>()
+        val framesWithWeight = ArrayList<Pair<ByteArray, Float>>()
         var anyMidTalkspurt = false
         var hasRealAudio = false
 
@@ -459,6 +465,7 @@ class MultiSourceJitterBufferManager(
                         }
                         val decoded = decoder.decode(frame.pcmBytes)
                         framesWithWeight.add(Pair(decoded, 1.0f))
+                        sourceIsReal.add(true)
                         activeContributingSpeakers.add(sourceId)
                         hasRealAudio = true
                     }
@@ -470,9 +477,15 @@ class MultiSourceJitterBufferManager(
                     val decoder = decoders.getOrPut(sourceId) {
                         if (sourceFormats[sourceId] == AudioFormatId.OPUS_16K_MONO_20MS) OpusVoiceDecoder() else PcmVoiceDecoder()
                     }
-                    val decoded = decoder.decode(null)
+                    val nextPayload = buffer.peekPayload(frame.missingSequence + 1)
+                    val decoded = if (nextPayload != null && nextPayload.size > 2 && decoder is OpusVoiceDecoder) {
+                        decoder.decodeFec(nextPayload)
+                    } else {
+                        decoder.decode(null)
+                    }
                     val weight = if (hasRealAudio) 0.25f else 1.0f
                     framesWithWeight.add(Pair(decoded, weight))
+                    sourceIsReal.add(false)
                 }
                 is PlayoutFrame.Buffering -> {
                     // Still buffering initial delay or idle
@@ -483,7 +496,7 @@ class MultiSourceJitterBufferManager(
 
         if (hasRealAudio) {
             for (i in framesWithWeight.indices) {
-                if (framesWithWeight[i].second == 1.0f && !activeContributingSpeakers.contains(buffers.keys.elementAtOrNull(i))) {
+                if (!sourceIsReal[i] && framesWithWeight[i].second == 1.0f) {
                     framesWithWeight[i] = Pair(framesWithWeight[i].first, 0.25f)
                 }
             }

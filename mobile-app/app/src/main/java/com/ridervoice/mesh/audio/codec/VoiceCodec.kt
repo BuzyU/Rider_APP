@@ -138,6 +138,23 @@ class OpusVoiceDecoder : VoiceDecoder {
     private var consecutiveConcealed = 0
 
     @Synchronized
+    fun decodeFec(nextPayload: ByteArray): ByteArray {
+        return try {
+            if (nextPayload.size <= 2) return decode(null)
+            consecutiveConcealed++
+            if (consecutiveConcealed > 3) {
+                return ByteArray(MeshConfig.BYTES_PER_FRAME)
+            }
+            val decodedSamples = decoder.decode(nextPayload, 0, nextPayload.size, outShorts, 0, MeshConfig.SAMPLES_PER_FRAME, true)
+            shortsToBytes(outShorts, decodedSamples)
+        } catch (_: Exception) {
+            decode(null)
+        } catch (_: AssertionError) {
+            decode(null)
+        }
+    }
+
+    @Synchronized
     override fun decode(payload: ByteArray?): ByteArray {
         return try {
             if (payload == null) {

@@ -1036,6 +1036,7 @@
     <string name="mesh_convoy_online_active">ताफा परत ऑनलाइन व्हॉइसवर आला</string>
     <string name="mesh_convoy_unavailable">ऑफलाइन व्हॉइस अनुपलब्ध आहे</string>
     <string name="mesh_convoy_wifi_off">Wi-Fi बंद आहे — ऑफलाइन व्हॉइस थांबला</string>
+    <string name="mesh_convoy_wifi_off_ble_active">Wi-Fi बंद आहे — BLE साखळी बॅकअप सुरू आहे (Wi-Fi सुरू करण्यासाठी टॅप करा)</string>
     <string name="mesh_convoy_p2p_unsupported">स्वयंचलित लिंकसाठी Android %1$d+ आवश्यक आहे. मॅन्युअल हॉटस्पॉट उपलब्ध आहे.</string>
     <string name="mesh_convoy_link_failed">%1$d प्रयत्नांनंतर स्वयंचलित लिंक अयशस्वी झाली</string>
     <string name="mesh_link_level_auto_aware_ble_chain">हायब्रिड Wi-Fi Aware + BLE साखळी (डीफॉल्ट)</string>

@@ -233,8 +233,7 @@ open class VoxEngine @Inject constructor(
                     _currentAmplitude.value = rms
                     val frameMs = ((read * 1000L) / SAMPLE_RATE).coerceAtLeast(1L)
 
-                    if (!pttOverride && !_isMicOpen.value) {
-                        detector.updateFloor(rms, frameMs.toInt())
+                    if (!pttOverride && rms >= 10f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value)) {
                         _noiseFloor.value = detector.floor
                     }
 
@@ -320,9 +319,10 @@ open class VoxEngine @Inject constructor(
 
         if (!pttOverride && voxEnabled) {
             val frameMs = ((numSamples * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
-            if (!_isMicOpen.value) {
-                detector.updateFloor(rms, frameMs.toInt())
+            if (rms >= 10f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value)) {
                 _noiseFloor.value = detector.floor
+            }
+            if (!_isMicOpen.value) {
                 if (evaluator.activePath == "adm") {
                     when (detector.evaluate(rms, now, isOpen = false, frameDurationMs = frameMs)) {
                         VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
@@ -330,11 +330,6 @@ open class VoxEngine @Inject constructor(
                     }
                 }
             } else {
-                // Only update floor during active talkspurt pauses when signal is below open threshold
-                if (rms < detector.openThreshold) {
-                    detector.updateFloor(rms, frameMs.toInt())
-                    _noiseFloor.value = detector.floor
-                }
                 when (detector.evaluate(rms, now, isOpen = true, frameDurationMs = frameMs)) {
                     VoxDetector.Decision.CLOSE -> closeMic()
                     else -> {}
@@ -377,17 +372,17 @@ open class VoxEngine @Inject constructor(
     @Volatile private var routeOpenRatio: Float = VoxDetector.DEFAULT_OPEN_RATIO
 
     private fun applyCombinedOpenRatio() {
-        detector.openRatio = (routeOpenRatio + userOpenRatioOffset).coerceIn(2.0f, 5.0f)
+        detector.openRatio = (routeOpenRatio + userOpenRatioOffset).coerceIn(2.35f, 5.2f)
     }
 
     fun setSensitivity(sensitivity: Float) {
-        val ratioFromSensitivity = 4.0f - 2.0f * sensitivity.coerceIn(0f, 1f)
+        val ratioFromSensitivity = 4.35f - 2.3f * sensitivity.coerceIn(0f, 1f)
         userOpenRatioOffset = ratioFromSensitivity - VoxDetector.DEFAULT_OPEN_RATIO
         applyCombinedOpenRatio()
     }
 
     fun setOpenRatio(ratio: Float) {
-        routeOpenRatio = ratio.coerceIn(2.0f, 5.0f)
+        routeOpenRatio = ratio.coerceIn(2.35f, 5.2f)
         applyCombinedOpenRatio()
     }
 

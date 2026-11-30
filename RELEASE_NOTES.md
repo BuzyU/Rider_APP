@@ -1,3 +1,23 @@
+## RiderVoice v0.0.3.33 Release Notes
+
+RiderVoice **v0.0.3.33** fixes offline BLE L2CAP and Wi-Fi Aware peer connectivity, restores calibrated VOX speech detection and clear Mic/Deafen coupling, eliminates switch voice cue cutouts, fixes jitter-buffer mixing and Opus FEC audio glitches, stabilizes automatic online↔offline switching, and prevents Wi-Fi auto-off drops during active convoys.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.33` |
+| **Version Code** | `3033` |
+| **Release Tag** | `v0.0.3.33` |
+| **Download APK** | `Rider_APP-v0.0.3.33.apk` |
+
+### What's new
+- **Offline Peer Connections (Aware + BLE L2CAP + Mixed Convoys)**: Fixed `AndroidBleChainLinkController` `onStartFailure` callback reset, added `0xF4A1` split scan-response fallback on `ADVERTISE_FAILED_DATA_TOO_LARGE`, stopped restarting healthy BLE adverts on transient Aware changes (preventing RPA MAC rotation), gated BLE scan yields with a 30s sliding-window quota guard + `RECEIVER_EXPORTED` BT state receiver, prevented `AndroidWifiAwareLinkController` `CONNECT_REQ` retries from evicting connecting NDPs and resolved epoch-1 glare deterministically, removed premature `lastUdpAliveMs` capability stamps so zombie NDP detection remains real, added `LinkProperties` IPv6 `scopeId` fallback, persisted `convoyMembershipSnapshot` across restarts/rejoins, and initialized `convoyCoordinator` cleanly when late snapshots arrive on `Phase.LIVE` without resetting mid-ride hysteresis
+- **Usable VOX + Accurate Mic & Deafen Representation**: Disabled platform `AGC` in `OfflineAudioCapture` and WebRTC `autoGainControl` when VOX is active, stopped zero-PCM frames from collapsing `NoiseFloorTracker`, replaced full attack wipe with leaky consonant-dip decay, restored modulated-speech protection alongside sustained flat wind/noise floor adaptation, raised offline VOX floor/ratio calibration (`minFloor=140f`, `openRatio=3.1f`), unified `preDeafenUserMuted` across online↔offline transitions and cleared deafen state in `OfflineMeshVoiceTransport.stop()`, made tapping Mic while deafened un-deafen & unmute, and synced `settings_open_mic` in `RoomViewModel.applyAudioSettings()`
+- **Clear Switch Voice Cues & Glitch-Free Offline Audio**: Switched `AndroidMeshAudioCuePlayer` to `ttsInitDeferred` readiness wait + extended BT HFP/SCO settle & silence padding + synchronized `MODE_STATIC` `AudioTrack` playback draining via `playbackHeadPosition` + superseded stale `STARTING_*` cues on completion, fixed `MultiSourceJitterBufferManager` active-speaker gain scaling (`buffers.values` index mismatch), kept non-empty `SourceJitterBuffer` primed on DTX markers, and enabled Opus `decodeFec` recovery on packet gaps
+- **Calm Switching & Wi-Fi Keep-Alive / Recovery**: Kept `MeshAutoSwitchManager` `collectLatest` stable during mid-ride code/member updates, checked `AudioOwner.OFFLINE_MESH` on `RunRecovery` rollback, throttled `STARTING_ONLINE` alert spam, upgraded Wi-Fi lock to `WIFI_MODE_FULL_LOW_LATENCY` retained across transient non-radio glitches, and added a dedicated high-priority 1-tap Wi-Fi recovery notification (`WifiSettingsTrampolineActivity`) with BLE-active vs stopped copy
+- **Verification**: Full debug unit test suite (`testDebugUnitTest`), `lintDebug`, `assembleDebug`, `assembleRelease`, `verifyReleaseOfflineMeshFlags`, `mesh-commit-guard`, and `mesh-invariants` verified at `0.0.3.33` (`3033`)
+
+---
+
 ## RiderVoice v0.0.3.32 Release Notes
 
 RiderVoice **v0.0.3.32** fixes offline Wi-Fi Aware and BLE L2CAP peer discovery/connections across mixed and non-Aware devices, restores clear Mic/Deafen status and calibrated VOX gating, eliminates switch cue cutouts, and hardens ride-to-ride audio cleanup.

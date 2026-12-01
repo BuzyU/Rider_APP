@@ -136,7 +136,6 @@ flowchart TD
     Home --> InvitesInbox([InvitesInboxScreen])
     Home --> Squad([SquadScreen])
     Home --> Settings([SettingsScreen])
-    Home --> RoutePlanner([RoutePlannerScreen])
     Home --> RideStats([RideStatsScreen])
     Home --> DeviceSetup([DeviceSetupScreen])
 
@@ -386,5 +385,5 @@ erDiagram
 | **Offline mesh voice intercom** | `OfflineMeshVoiceTransport`, `VoiceSessionCoordinator`, and `AutomaticSwitchStateMachine` (8-state FSM) provide zero-infrastructure ad-hoc Wi-Fi/UDP multi-hop voice mesh on port `45454` with mutual-exclusion Audio HAL management (`AudioOwnershipArbiter`), monotonic 20ms playout pacing, and encrypted 8-hour backup session persistence (`EncryptedPrefsBackupSessionStore`) when internet connectivity drops |
 | **In-App OTA updater & bypass** | `UpdateManager` delivers reliable updates with weak-reference foreground `Activity` dispatch, avoiding Android 10–14 OEM background launch drops, with smart APK caching, signing certificate validation, and dynamic `FileProvider` URI permission grants |
 | **Regional SOS emergency resolution** | `EmergencyNumbers` resolves local emergency dispatch (e.g. 911 in US/CA, 112 in EU/India, 999 in UK, 000 in AU) using user-configured country preference (`emergency_country`) or device locale region without `TelephonyManager` carrier inspection (ensuring Google Play Protect compliance) |
-| **Offline tactical radar HUD** | `TacticalRadarCanvas` provides a zero-dependency aviation/military HUD canvas with 360° radar sweep and waypoint vectors, serving as a crash-proof fallback when Mapbox tokens or cellular coverage are missing |
+| **Convoy Live Map & Multi-Leg Routing** | Google Maps Compose + Places and Directions REST (`ConvoyLiveMapOverlay`, `ConvoyMapViewModel`, `GooglePlacesRouteService`, `RouteLegStateMachine`) handles shared convoy routes with per-rider Leg 1→Leg 2 state and offline cached Leg 2 + approximate Leg 1 fallback (Mapbox SDK removed; no Mapbox token required) |
 | **Battery & CPU optimization engine** | Opus DTX silence suppression, stationary GPS sleep (>120s parked), Compose leaf-only recomposition for VU meters, and hardware `AudioRecord` read loop suspension in PTT idle |

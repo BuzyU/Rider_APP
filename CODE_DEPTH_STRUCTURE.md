@@ -217,7 +217,7 @@ The Android module follows a Compose UI plus MVVM/Clean Architecture style. UI s
 
 #### Screens
 
-`ui/screens/` contains the user-facing flows: `SplashScreen`, `LoginScreen`, `RegisterScreen`, `HomeScreen`, `AccountScreen`, `HostSetupScreen`, `InviteFriendsScreen`, `InvitesInboxScreen`, `JoinRoomScreen`, `LobbyScreen`, `DeviceSetupScreen`, `HeadsetSettingsScreen`, `RoomScreen`, `SosScreen`, `EmergencyAlertActivity`, `RoutePlannerScreen`, `RideStatsScreen`, `RideReplayScreen`, `PostRideSummaryScreen`, and `SettingsScreen`.
+`ui/screens/` contains the user-facing flows: `SplashScreen`, `LoginScreen`, `RegisterScreen`, `HomeScreen`, `AccountScreen`, `HostSetupScreen`, `InviteFriendsScreen`, `InvitesInboxScreen`, `JoinRoomScreen`, `LobbyScreen`, `DeviceSetupScreen`, `RoomScreen`, `SosScreen`, `EmergencyAlertActivity`, `RideStatsScreen`, `RideReplayScreen`, `PostRideSummaryScreen`, and `SettingsScreen`.
 
 #### ViewModels
 

@@ -33,7 +33,7 @@ RiderVoice is a Jetpack Compose Android application designed for motorcycle conv
 - **LiveKit WebRTC Voice Engine (v0.0.3.5)** – Conflict-free WebRTC audio transmission with zero hardware lock contention, dedicated HAL capture ownership, instant PTT unmute without Opus DTX clipping, and crystal-clear helmet intercom playout.
 - **In-App OTA Updates (v0.0.3.4)** – Loop-proof firmware updater with foreground Activity-anchored installer dispatch (preventing Android 10–14 OEM background launch drops), explicit FileProvider URI permission grants, smart local APK caching (skips 55MB redownloads), instant resume upon return from Settings, and an interactive "Retry Installer" action.
 - **Operator Dossier (Account Page)** – Tactical profile management displaying call-sign `@handle`, high-resolution avatar with dynamic initial fallback, phone number, assigned bike model, bio, and a live "Calibrate Dossier" editor.
-- **Tactical Waypoint Radar & Route Planner (v0.0.3.3)** – Crash-proof offline aviation/military radar HUD Canvas with 360° sweep, concentric range rings (5km–25km), live squad blips, waypoint trajectory vectors, elevation/distance badges, and in-HUD toggle with Mapbox Satellite/Vector navigation.
+- **Convoy Live Map & Multi-Leg Navigation** – Google Maps Compose + Places and Directions REST (`ConvoyLiveMapOverlay`, `RouteLegStateMachine`) with shared convoy routes, per-rider Leg 1→Leg 2 auto-advancement, and offline cached Leg 2 + approximate straight-line Leg 1 fallback. No Mapbox SDK or token is required.
 - **Regional SOS Emergency Alerting (v0.0.3.2 / v0.0.3.19)** – Broadcasts emergency distress alerts with coordinates and dynamically dials local emergency numbers (e.g., **911** in US/Canada, **112** across Europe/India, **999** in the UK, **000** in Australia, **110/119** in Japan) using user-configured country preference (`emergency_country`) or device locale region (with zero `TelephonyManager` carrier inspection for Google Play Protect compliance).
 - **Push-to-Talk (PTT) Voice Engine** – Low-latency group voice over LiveKit WebRTC. Engineered for helmet intercoms, Bluetooth SCO/A2DP, wired headsets, and handlebar media buttons.
 - **Battery & Audio Optimization Engine (v0.0.3.2)** – WebRTC Opus DTX silent packet suppression, stationary GPS sleep (lowers power by 93% when parked >120s), 50 Hz Compose leaf-only recomposition, and hardware `AudioRecord` suspension during PTT idle.
@@ -66,7 +66,7 @@ You can download the latest signed APK directly from GitHub Releases:
 | **Dependency Injection**  | Dagger Hilt 2.48, KSP                                                    |
 | **Networking & HTTP**     | Retrofit 2, OkHttp 4, Gson                                               |
 | **Voice & Signaling**     | LiveKit Android SDK 2.25, WebRTC                                         |
-| **Mapping & Geospatial**  | Google Maps Compose + Google Places/Directions REST (Geocoder / Nominatim / OSRM fallback); legacy Mapbox 11.2 retained pending removal decision |
+| **Mapping & Geospatial**  | Google Maps Compose + Places and Directions REST (Geocoder / Nominatim / OSRM fallback); no Mapbox token needed |
 | **Authentication & Push** | Firebase Authentication (Google Sign-In), Firebase Cloud Messaging (FCM) |
 | **Local Persistence**     | Room Database 2.6, EncryptedSharedPreferences                            |
 | **Backend REST API**      | Node.js, Express 4, Prisma ORM 5                                         |

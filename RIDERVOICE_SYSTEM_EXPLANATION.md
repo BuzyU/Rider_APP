@@ -101,7 +101,7 @@ graph TB
 
 ### The 4 Core Subsystems
 1. **Android Client (`mobile-app/`):**
-   - Built with **Kotlin**, **Jetpack Compose**, **Hilt (Dependency Injection)**, **Coroutines & Flows**, **Room Local Database**, **Mapbox Maps SDK**, and the **LiveKit Android WebRTC SDK**.
+   - Built with **Kotlin**, **Jetpack Compose**, **Hilt (Dependency Injection)**, **Coroutines & Flows**, **Room Local Database**, **Google Maps Compose + Places and Directions REST**, and the **LiveKit Android WebRTC SDK**.
    - Runs a dedicated Android Foreground Service with an acquire-capped `PARTIAL_WAKE_LOCK` to keep the audio stream and GPS active while the screen is locked inside a pocket or tank bag.
 2. **Backend API (`backend/`):**
    - Built with **Node.js**, **Express**, **Prisma ORM**, and **Firebase Admin SDK**.
@@ -234,7 +234,7 @@ flowchart LR
     TacticalRadar --> Display["Offline 360° Military Radar HUD\n- Rotating Compass Ring\n- Participant Distance Vector\n- Color-coded Proximity Blips"]
 ```
 
-- When riding through remote canyons or mountain passes, cellular coverage often drops to 2G or zero bars, causing Mapbox and Google Maps vector tile rendering to fail.
+- When riding through remote canyons or mountain passes, cellular coverage often drops to 2G or zero bars, causing online map vector tile rendering to fail; `RouteLegStateMachine` retains the cached Leg 2 polyline and falls back to approximate straight-line Leg 1 distance and bearing on local GPS.
 - **Offline Radar Canvas:**
   - [TacticalRadarCanvas.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/components/TacticalRadarCanvas.kt) provides a vector-based, mathematical 360° circular radar sweep that requires **zero map tiles and zero internet**.
   - Using [GeoUtils.kt](./mobile-app/app/src/main/java/com/ridervoice/utils/GeoUtils.kt), it calculates the relative distance (meters) and bearing (degrees) of each convoy rider relative to the host's heading and draws directional blips on the HUD.
@@ -445,7 +445,7 @@ Located at: `mobile-app/app/src/main/java/com/ridervoice/`
   - [SosScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/SosScreen.kt) & [EmergencyAlertActivity.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/EmergencyAlertActivity.kt): Emergency distress interface with auto-countdown, local emergency dialer, and squad alert dispatch.
   - [SettingsScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/SettingsScreen.kt): App settings containing audio preferences (VOX sensitivity, hold time), battery tips, and the OTA update trigger.
   - [SquadScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/SquadScreen.kt): Manages friends, riding buddies, and squad rosters.
-  - [RoutePlannerScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/RoutePlannerScreen.kt), [RideStatsScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/RideStatsScreen.kt), [RideReplayScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/RideReplayScreen.kt), [PostRideSummaryScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/PostRideSummaryScreen.kt): Pre-ride planning, real-time statistics, post-ride metrics, and route replay.
+  - [RideStatsScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/RideStatsScreen.kt), [RideReplayScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/RideReplayScreen.kt), [PostRideSummaryScreen.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/screens/PostRideSummaryScreen.kt): Real-time statistics, post-ride metrics, and route replay.
 - **UI Components (`ui/components/`):**
   - [TacticalRadarCanvas.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/components/TacticalRadarCanvas.kt): Zero-dependency 360° radar canvas.
   - [ParticipantCard.kt](./mobile-app/app/src/main/java/com/ridervoice/ui/components/ParticipantCard.kt): Displays rider speaking status, connection quality, and battery level.

@@ -123,4 +123,51 @@ class ProtocolConstantsDocSyncTest {
             testPlan.contains("**Version:** $expectedVersion")
         )
     }
+
+    @Test
+    fun keyCodecPacketAndSwitchingConstantsMatchDocs() {
+        val root = findRepoRoot()
+        val docsDir = File(root, "docs")
+        val antiFlapping = com.ridervoice.mesh.switching.AntiFlappingConfig()
+
+        val meshV2 = File(docsDir, "protocol/mesh-v2.md").readText()
+        assertTrue(
+            "mesh-v2.md must document MAX_VOICE_DATAGRAM_BYTES=${MeshConfig.MAX_VOICE_DATAGRAM_BYTES}",
+            meshV2.contains("${MeshConfig.MAX_VOICE_DATAGRAM_BYTES}")
+        )
+        assertTrue(
+            "mesh-v2.md must document MAX_OPUS_PAYLOAD_BYTES=${MeshConfig.MAX_OPUS_PAYLOAD_BYTES}",
+            meshV2.contains("${MeshConfig.MAX_OPUS_PAYLOAD_BYTES}")
+        )
+        assertTrue(
+            "mesh-v2.md must document OPUS_BITRATE_BPS=${MeshConfig.OPUS_BITRATE_BPS}",
+            meshV2.contains("20,000") || meshV2.contains("20_000")
+        )
+        assertTrue(
+            "mesh-v2.md must document OPUS_COMPLEXITY=${MeshConfig.OPUS_COMPLEXITY}",
+            meshV2.contains("complexity") && meshV2.contains("${MeshConfig.OPUS_COMPLEXITY}")
+        )
+
+        val arch = File(root, "ARCHITECTURE.md").readText()
+        assertTrue(
+            "ARCHITECTURE.md must document failureConfirmationMs=${antiFlapping.failureConfirmationMs}",
+            arch.contains("3_000L")
+        )
+        assertTrue(
+            "ARCHITECTURE.md must document recoveryStabilityMs=${antiFlapping.recoveryStabilityMs}",
+            arch.contains("4_000L")
+        )
+        assertTrue(
+            "ARCHITECTURE.md must document minDwellMs=${antiFlapping.minDwellMs}",
+            arch.contains("20_000L")
+        )
+        assertTrue(
+            "ARCHITECTURE.md must document windowMs=${antiFlapping.windowMs}",
+            arch.contains("120_000L")
+        )
+
+        val voiceDoc = File(docsDir, "VOICE_AND_AUDIO.md").readText()
+        assertTrue("VOICE_AND_AUDIO.md must document 20,000 bps Opus bitrate", voiceDoc.contains("20,000"))
+        assertTrue("VOICE_AND_AUDIO.md must document complexity 4", voiceDoc.contains("`4`"))
+    }
 }

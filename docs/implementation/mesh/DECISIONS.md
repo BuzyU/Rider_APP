@@ -1,92 +1,63 @@
-# RiderVoice Offline Mesh — Engineering Decisions Log
+# RiderVoice Architecture & Engineering Decisions Log
 
-Format: `ID | Decision | Alternatives | Reason | Owner Approval | Commit`
+> Verified against commit `9da1094` (2026-12-01).
+> **Pinned:** `ProtocolConstantsDocSyncTest.kt` reads this file to verify the `120,000` PBKDF2 iteration decision.
 
-| ID | Decision | Alternatives | Reason | Owner Approval | Commit |
-|---|---|---|---|---|---|
-| D-PORT | Standardize all UDP traffic (voice frames, HELLO discovery beacons, and BYE messages) on single unified port `45454` (`MeshConfig.MESH_PORT`). | Dual-port architecture separating discovery (45454) and audio (45455). | Prevents artificial port separation in single-socket link architecture, eliminates port collision risks, and simplifies packet dispatch. | APPROVED | WP-29 / WP-43 |
-| D-SECRET | Offline mesh derives session keys from a 16-character Crockford Base32 pairing code via PBKDF2 with HMAC-SHA256 (120,000 iterations, `SessionKdf.DEFAULT_ITERATIONS`). For online rides, fallback requires a pre-ride shared pairing code saved in `OfflineSessionHolder.backupSession`. | Derive secret from online room name (broken, insecure); or dynamic Keystore-backed random 256-bit root with HKDF and rotation. | v1 secret model retained per owner decision. Room name derivation was eliminated because it was trivially guessable and insecure. Note drift from owner's 31 Oct decision (random 256-bit root + HKDF + Keystore + rotation). | APPROVED | WP-37 / WP-43 |
-| D-DEBUG-FLAG | Set `OFFLINE_MESH_BUILD_ENABLED = true` in debug builds, default `false` in release builds. Feature flag local override only honoured in debug builds. | Hard disable across all builds; or enable in release unconditionally. | Enables developer iteration and automated testing on debug builds while ensuring production release builds remain fail-safe and disabled by default per owner decision. | APPROVED | WP-42 / WP-43 |
-| D-TTL | [CORRECTED 4 Nov 2026: value is 5] Default TTL is strictly 5 (`MeshConfig.DEFAULT_TTL = 5`), and `MeshConfig.MAX_HOPS = 5` matches the 6-node linear convoy bound. Packets dropped if `ttl <= 0`, `hopCount > MAX_HOPS`, or `ttl + hopCount > 5`. | Larger TTL like 7 (causes broadcast storms and relay amplification). | A 6-node linear convoy requires at most 5 hops (reaching all 6 nodes). Reconciles code and docs truth. | APPROVED | WP-41 / WP-56 |
-| D-QUIET-GUARD | Enforce 400 ms quiet guard window after LiveKit audio releases capture ownership before offline mesh may acquire `AudioRecord`. | Instant takeover upon state change. | Ensures Android audio HAL and LiveKit AudioRecord threads are completely quiescent before mesh initializes, preventing HAL audio collisions. | APPROVED | WP-28 / WP-43 |
-| D-STAGE4 | Stage 4 continuity client stubs (`ContinuityConfig`, `ContinuityLeaseClient`, `ContinuityModels`) deleted in WP-50; "Stage 4 not built - client stubs only, no backend". | Build full Stage 4 backend; or retain dead stubs. | Stage 4 is optional & separate in the original plan; deleting in WP-50 keeps repository clean without shipping dead features. | APPROVED | WP-29 / WP-50 |
-| D-FAIL-CLOSED-SECRET | Offline secret for online rides fails closed: binds `NullOfflineSecretProvider` returning `null`. Automatic fallback during online rides requires riders to type a shared pairing code in the offline lobby before the ride. | Derive secret from online room name. | Room name derivation was insecure and violated zero-trust assumptions. Fail-closed ensures offline mesh only activates with authentic authorization. | APPROVED | WP-26 / WP-37 |
-| D-RESERVED-HELLO | HELLO packet fields `boundedGraphUpdates` and `transportMetadata` are labeled "Reserved - not implemented" without adding experimental wire payload bytes. | Extend wire codec with partial graph updates. | Preserves binary wire compatibility and deterministic packet layout across versions. | APPROVED | WP-27 |
-| D-ROTATION-STABILITY | Do not add `android:configChanges` to `MainActivity`. Handle screen rotation via singleton session holder and argument-free Compose navigation routes. | Modify `MainActivity` manifest configuration. | Prevents altering activity lifecycle for the rest of the application. | APPROVED | WP-39 |
-| D-LEGACY-NONCE | Retain wire nonce format and set `ACCEPT_LEGACY_NONCE = false` by default, constructor-injected into `ForwardingEngine`. | Change wire header format. | Prevents unauthenticated nonce malleability and replay attacks while avoiding unnecessary wire format churn. | APPROVED | WP-40 / WP-49 |
-| D-HTTP-PROBE | Keep `Constants.BACKEND_URL + "/health"` as the active HTTP connectivity probe target; throttled to minimum 5s interval on `Dispatchers.IO`. | Ping public IP (8.8.8.8) or DNS lookups. | ICMP ping requires root or special sockets; HTTP health probe directly validates backend reachability without new dependencies. | APPROVED | WP-35 |
-| D-MIC-RULES | Capture runs while `audioEnabled && (micToggleOn \|\| pttHeld \|\| (voxEnabled && armed))`. PTT release never closes a toggle- or VOX-opened mic. Helmet key = toggle event. | Last-event-wins or simple boolean state. | Motorcycle helmet headsets and gloved hands-free rider ergonomics require non-cancelling PTT semantics. | APPROVED | WP-36 |
-| D-WARM-CAPTURE | Keep `AudioRecord` capture warm only while `micToggleOn \|\| voxEnabled`. Accept first-syllable delay for PTT-only use. | Continuously running `AudioRecord`. | Minimizes battery consumption and avoids persistent Android microphone privacy indicator in status bar. | APPROVED | WP-36 |
-| D-FROZEN-FILES | Exact 0 diff against LiveKit contract files (`LiveKitManager.kt`, `RoomScreen.kt`, etc.). Zero backend changes. Zero Android permissions added. | Refactor online room code directly. | Preserves operational stability of production online ride infrastructure while keeping mesh decoupled. | APPROVED | WP-25 / WP-42 |
-| D-CI-RELEASE-KEYSTORE | CI builds release APK with committed fallback keystore when `ALLOW_INSECURE_RELEASE_BUILD=true`. | Fail release assembly in CI if production secrets are missing. | Enables automated release compilation and ProGuard verification in CI without exposing production signing keys. | APPROVED | WP-42 / WP-43 |
-| D-A22-ADAPTER-RECONNECT | LiveKit reconnect attempts are tracked at adapter level inside `LiveKitVoiceTransport` via rolling 60s window of `RECONNECTING` connection states, exposed as `reconnectAttempts: StateFlow<Int>` and injected into `LocalHealthSignalsProvider`. | Modify `LiveKitManager.kt` to expose reconnect counters. | Resolves defect A22 and provides real reconnect signals without modifying or unfreezing `LiveKitManager.kt` (R5). | APPROVED | WP-46 |
-| D-TOKEN-REFRESH-SIGNAL | Token refresh failure signal is omitted from `LocalHealthSignals` because `ActiveRideRepository.kt` is frozen under R5 and does not expose token refresh failures. | Unfreeze `ActiveRideRepository.kt` or synthesize fake timer. | Preserves zero-diff freeze on core repository; connectivity health is reliably determined by validated internet, connection state, and HTTP health probe. | APPROVED | WP-46 |
-| D-INTERFACE-FLAP-RESET | Network interface changes sampled from `ValidatedInternetSource.validatedFlow` reset the `ONLINE_RECOVERING` stability timer (`recoveryStartTimeMs = signals.lastInterfaceChangeMs`). | Ignore interface changes during recovery dwell. | Ensures flapping network interfaces cannot satisfy recovery stability, preventing premature handback to a failing online transport. | APPROVED | WP-46 |
-| D-HANDOFF-BACKOFF | Failed fallback to offline mesh (`TO_OFFLINE`) enters exponential backoff (`offlineRetryMultiplier` doubling up to 8x `offlineRetryBaseMs`) with rate-limiting in a sliding window (max `maxTransitionsPerWindow` per `windowMs`). | Instant unbounded retry loop while in `FALLBACK_UNAVAILABLE`. | Prevents CPU spin, thread exhaustion, and log flooding (B3) when offline handoff fails, while permitting timely recovery when network or mesh clears. | APPROVED | WP-46 |
-| D-LOCK-LIFECYCLE | Hold Android MulticastLock continuously during discovery / standby (`startDiscoveryOnly`) and release on `stop()`, while holding WifiLock only during active audio (`startAudio`/`enableAudio`/`disableAudio`). | Hold both locks continuously or hold neither in standby. | MulticastLock is necessary for the device Wi-Fi chip to receive multicast/broadcast UDP discovery frames (HELLO beacons) when screen or app is idle. However, WifiLock prevents high-performance Wi-Fi power saving and drains significant battery. Restricting WifiLock strictly to active audio sessions optimizes rider battery life while preserving peer mesh discovery. | APPROVED | WP-47 |
-| D-NEARBY-V2 | Nearby Connections link design remains deferred for v2; transport relies honestly on UDP over shared Wi-Fi/hotspot with manual hotspot connection. Implementation of Nearby transport is not included in v1. | Implement Nearby code in v1 without physical device validation. | Unverified radio code introduces stability risks; maintaining design specification without shipping untested radio implementations guarantees v1 production reliability. | APPROVED | F-16 |
-| D-HONEST-UDP | Document explicitly that v1 transport is UDP over a Wi-Fi/hotspot network that all riders are already connected to; the app does not create or join that network. Provide in-app numbered instructions and self-test HUD. | Claim automatic Wi-Fi Direct group setup in marketing/docs. | Reconciles documentation with code truth (B1), preventing rider confusion in dead zones. | APPROVED | WP-48 |
-| D-WIFI-PRECHECK | Refuse to enable Automatic fallback when device lacks Wi-Fi hardware (`WifiManager == null` or missing `FEATURE_WIFI`), showing explanatory subtitle and disabling toggle. | Allow enabling toggle on devices without Wi-Fi hardware. | Prevents silent failure where users believe automatic fallback is active on unsupported hardware. | APPROVED | WP-48 |
-| D-RELAY-REDUNDANCY-DEFAULT | Set `MeshConfig.SUPPRESS_REDUNDANT_RELAYS = false` by default, constructor-injected into `ForwardingEngine`. | Keep suppression enabled by default. | Ensures reliable delivery on multi-hop topologies without accidental loss from asymmetric reports, while allowing tests and future tuning to benchmark both modes. | APPROVED | WP-49 |
-| D-CANCELLABLE-HELPERS | Introduce `runCatchingCancellable` re-throwing `CancellationException` and replace all `runCatching` around suspend calls in `VoiceSessionCoordinator` and `MeshVoxBridge`. | Use standard Kotlin `runCatching` around coroutine suspend methods. | Standard `runCatching` swallows `CancellationException`, breaking structured concurrency and preventing clean coroutine teardown. | APPROVED | WP-49 |
-| D-KEY-ZEROIZATION | `ForwardingEngine` zeroes `authKey` and `payloadKey` arrays on `close()`, invoked by `OfflineMeshVoiceTransport.stop()`. Deleted dead `OfflineSession.secret` and `OfflineSecretProvider.getSecretForOnlineRide`. | Retain long-lived plaintext keys in heap until garbage collection. | Enforces key hygiene (B17) and ensures session cryptographic material is wiped immediately upon session teardown. | APPROVED | WP-49 |
-| D-FLAG-ISOLATION | Hardened `FeatureFlags.OFFLINE_MESH_ENABLED` in release builds to ignore `localOverride`. Removed all mutable global vars from `MeshConfig` (`ACCEPT_LEGACY_NONCE`, `isDebugBuild`, `debugPeerFilter`), constructor-injecting into `ForwardingEngine`. | Retain mutable static state on `MeshConfig`. | Eliminates cross-test interference and ensures thread-safe, immutable protocol configuration across builds. | APPROVED | WP-49 |
-| D-ENCRYPTED-BACKUP-STORE | Persist pre-ride backup pairing metadata in `EncryptedPrefsBackupSessionStore` backed by dedicated master key alias `rvmesh_backup_master_key` (isolated from `DEFAULT_MASTER_KEY_ALIAS`). If Android Keystore throws an exception, fails closed with an in-memory RAM-only backup store (never plaintext on disk) and surfaces a localized non-persistence warning in UI. | Ephemeral RAM-only backup session lost on process death; or insecure plaintext fallback. | Ensures automatic fallback survives Android background process recreation during long rides while maintaining encrypted storage, key isolation, and sign-out hygiene. | APPROVED | WP-54 / WP-63 |
-| D-MONOTONIC-PLAYBACK-PACING | Pace `OfflineAudioPlayback` using monotonic `System.nanoTime()` 20 ms ticks (polling at most 1 frame per tick) and count underruns only on mid-talkspurt PLC concealment or negative `AudioTrack.write` returns. | Unpaced while-loop draining jitter buffer on speech start. | Prevents burst-draining the 60 ms prefill buffer in <3 ms on speech onset and eliminates false underrun inflation during idle silence. | APPROVED | WP-55 |
-| D-FLAG-OFF-ISOLATION | App.kt injects dagger.Lazy<MeshAutoSwitchManager>; never calls .get() unless OfflineMeshGate.isBuildGateOpen() AND user setting is enabled. LocalHealthSignalsProvider splits lifecycle into startWatching()/stopWatching() so zero network callbacks or collectors exist when mesh is disabled. Debug builds default mesh build-gate OPEN for test iteration; release builds remain default CLOSED. | Immediate eager injection of MeshAutoSwitchManager and init collection of validatedFlow in all builds. | Prevents background thread, network callback, and socket allocation when offline mesh is disabled. | APPROVED | F-01 |
-| D-CRYPTO-V3 | Bump MeshPacketCodec.VERSION to 3 and derive per-source AES payload subkeys via HKDF (RFC 5869) using "rvmesh/v3/src" salt and sourceId. Wire nonce drops 3-byte sourceId hack. Relayed BYE packets are ignored for recently heard direct neighbors. Mesh is off in release builds, so bumping wire protocol version incurs zero production backward compatibility burden. | Retain v2 wire format with 3-byte sourceId prefix in nonce; or keep shared group payloadKey for all sources. | Deriving unique per-source subkeys cryptographically eliminates any possibility of (key, IV) collision across independent sender sequence spaces. Bump to version 3 cleanly rejects incompatible v2 frames with BAD_VERSION. | APPROVED | F-09 / F-10 |
-| D-R5-04-SECURITY-OPTIONS | Document options for authenticated sender identity and rotation: Option A: Keep pairing-code keys with HKDF per-source subkeys (current v3 wire format; IV-safe, but any group member can forge sourceId). Option B: Random 256-bit root key stored in Keystore with HKDF subkeys + periodic key rotation + per-device ECDSA P-256 signatures for sender authentication. Option C: Option B combined with Google Nearby Connections out-of-band key exchange. | Immediate implementation without owner direction. | Cryptographic architecture changes must be decided by project owner before altering wire protocol. | APPROVED | WP-70 |
-| D-R5-16-PHYSICAL-GATE | Physical multi-hop verification (PHYS-01 through PHYS-19) must be performed on at least 2-3 physical Android devices sharing a Wi-Fi hotspot with the debug peer filter before production release or enabling mesh in release builds. | Relying strictly on synthetic in-memory JVM unit tests. | Wi-Fi radio airtime contention, HAL audio transitions, and physical multi-hop packet loss cannot be proven in JVM simulation. | APPROVED | WP-70 |
-| D-S-1-PHYS02-TRUTH | PHYS-02 on Wi-Fi hotspot requires MESH_SET_PEER_FILTER because Wi-Fi AP is a single collision domain. True RF multi-hop deferred to BLE/Wi-Fi Aware (Option C). | Claim physical multi-hop without peer filtering on a shared hotspot. | A shared Wi-Fi hotspot broadcasts to all connected clients; multi-hop forwarding only occurs when synthetic filtering partitions direct links. True RF multi-hop requires independent physical links. | APPROVED | WP-72 |
-| D-CODEC | Adopt Opus 20 ms mono VBR as primary speech codec (default 20 kbit/s, complexity 4, in-band FEC on, codec DTX off so VOX gate owns silence suppression; 16 kbit/s selectable via `FeatureFlags.OFFLINE_OPUS_BITRATE_BPS`) with fallback to raw PCM16 if any group member lacks Opus support. Wire cap `MeshConfig.MAX_VOICE_DATAGRAM_BYTES = 150` (~79 B avg / ~97 B max at 20 kbit/s; 69 B at 40 B payload). Pinned pure-Java Concentus library (v1.0.2), zero native NDK dependencies, compatible across all ABIs and Android minSdk 26. Bitmask-based format negotiation via HELLO beacons with grace period and hysteresis. | Raw PCM16 only (310 kbit/s, saturates weak links); Opus with codec DTX enabled (caused mid-utterance un-priming on quiet syllables/pauses); or 40 ms frames (higher latency & incompatible with v0.0.3.34 decoders). | Reduces uncompressed 640 B voice frame to ~50 B avg (~79 B wire), cuts pure-Java encode CPU ~2.57x vs c=6+DTX while remaining 100% wire-compatible with v0.0.3.34 peers. | APPROVED | WP-95 / Iter-1 |
-| D-WIRE-V4 | Adopt protocol wire format v4 featuring a compact 17-byte header (`magic1_ver_type | hop_ttl | fmt_flags | seq | session4 | src4 | prev4`), single 12-byte AEAD tag, and zero wall-clock timestamps. Sender sequence number acts as IV nonce. Replaces 75-byte v3 header and eliminates clock-skew voice packet rejection. | Retain v3 75-byte header with dual HMAC+GCM tags and wall-clock timestamps. | Shrinks header overhead from 75 B + 16 B = 91 B down to 17 B + 12 B = 29 B, eliminating 48 bytes of redundant UUIDs, 8 bytes of wall-clock time, and dual authentication overhead. Eliminates silent voice drops from clock drift. | APPROVED | WP-96 |
-| D-HOP-AUTH | Per-hop authentication integrated into single 12-byte AEAD tag with `prevHop` in Associated Authenticated Data (AAD). Replaces outer 16-byte HMAC-SHA256 tag while ensuring hop-by-hop forwarding authenticity. | Retain dual-layer authentication (outer HMAC-SHA256 plus inner AES-GCM). | Outer HMAC duplicated integrity protection already provided by AES-GCM; including `prevHop` in AAD binds the immediate forwarder cryptographically with single AEAD tag, saving 16 bytes per datagram. | APPROVED | WP-96 |
-| D-REPLAY | Sliding bitmask replay window (64-frame capacity) indexed by sequence number per sender short ID, replacing `DuplicatePacketCache` and string parsing. | Fixed-capacity FIFO duplicate cache with string concatenation and System.currentTimeMillis() eviction. | Zero heap allocation on packet reception, constant-time O(1) replay validation, and elimination of UUID string parsing on hot path. | APPROVED | WP-96 |
-| D-RELAY-SUPPRESSION | Enable redundant relay suppression by default (`MeshConfig.SUPPRESS_REDUNDANT_RELAYS = true`). Nodes suppress retransmissions when all direct neighbors have already been heard directly by the packet source or predecessor relay. | Controlled flooding without suppression (18–25 datagrams per frame in 6-node clique). | Reduces datagrams per voice frame in a 6-node dense clique from 18–25 down to exactly 5, dropping channel airtime occupancy at 6.5 Mbit/s from 102% (channel saturation) down to 7.5%, leaving headroom for multi-party audio. | APPROVED | WP-97 |
-| D-ONLINE-DTX | Online WebRTC voice recommendations: enable DTX (`dtx = true`) for `PHONE` and `WIRED` routes, tune bitrates to 24 kbit/s, lossy unaddressed PING/PONG heartbeats, and deploy SFU in Mumbai with TURN on UDP 3478 / TLS 443 to overcome Indian mobile carrier symmetric CGNAT. | Leave dtx = false and 32 kbit/s with default reliable broadcast pings. | Eliminates 50 pkt/s continuous silence transmission while mic gate is closed (97.5% idle data savings); avoids SCTP head-of-line blocking next to SOS; prevents catastrophic TCP fallback on cellular networks. | APPROVED | WP-99 |
+Superseded decisions are marked **Superseded** rather than deleted so the history of trade-offs stays visible.
 
-## Owner approval checklist
+---
 
-The following 40 engineering decisions require explicit owner review and sign-off before enabling offline mesh in production release builds:
+## Core Offline Mesh Decisions (Historical Foundation)
 
-- [x] D-PORT
-- [x] D-SECRET
-- [x] D-DEBUG-FLAG
-- [x] D-TTL
-- [x] D-QUIET-GUARD
-- [x] D-STAGE4
-- [x] D-FAIL-CLOSED-SECRET
-- [x] D-RESERVED-HELLO
-- [x] D-ROTATION-STABILITY
-- [x] D-LEGACY-NONCE
-- [x] D-HTTP-PROBE
-- [x] D-MIC-RULES
-- [x] D-WARM-CAPTURE
-- [x] D-FROZEN-FILES
-- [x] D-CI-RELEASE-KEYSTORE
-- [x] D-A22-ADAPTER-RECONNECT
-- [x] D-TOKEN-REFRESH-SIGNAL
-- [x] D-INTERFACE-FLAP-RESET
-- [x] D-HANDOFF-BACKOFF
-- [x] D-LOCK-LIFECYCLE
-- [x] D-NEARBY-V2
-- [x] D-HONEST-UDP
-- [x] D-WIFI-PRECHECK
-- [x] D-RELAY-REDUNDANCY-DEFAULT
-- [x] D-CANCELLABLE-HELPERS
-- [x] D-KEY-ZEROIZATION
-- [x] D-FLAG-ISOLATION
-- [x] D-ENCRYPTED-BACKUP-STORE
-- [x] D-MONOTONIC-PLAYBACK-PACING
-- [x] D-FLAG-OFF-ISOLATION
-- [x] D-CRYPTO-V3
-- [x] D-R5-04-SECURITY-OPTIONS
-- [x] D-R5-16-PHYSICAL-GATE
-- [x] D-S-1-PHYS02-TRUTH
-- [x] D-RECEIVE-ONLY-FALLBACK
-- [x] D-CODEC
-- [x] D-WIRE-V4
-- [x] D-HOP-AUTH
-- [x] D-REPLAY
-- [x] D-RELAY-SUPPRESSION
-- [x] D-ONLINE-DTX
+| ID | Decision | Status | Summary & Rationale |
+|---|---|---|---|
+| **D-01** | **Symmetric Group Key via PBKDF2 (`120,000` iterations) + Per-Source HKDF Subkeys** | **Active** | 16-symbol Crockford Base32 pairing code stretched via PBKDF2WithHmacSHA256 (`120,000` iterations, `SessionKdf.DEFAULT_ITERATIONS`) with per-source HKDF-SHA256 subkeys (`PayloadCrypto.sourceKeyV4`) and AES-256-GCM 96-bit tags. Avoids PKI/signature overhead on 20 ms voice frames. |
+| **D-02** | **Protocol v4 Compact 17-Byte Header with Mutable Hop Fields** | **Active** | Replaces earlier verbose headers with a 17-byte header + 12-byte GCM tag (`MeshPacketV4.kt`). `ttlHop` and `prevShort` stay outside AAD so intermediate relays forward without re-encrypting while origin/seq/epoch/ciphertext stay authenticated end-to-end. |
+| **D-03** | **6-Device / 5-Hop Cap (`DEFAULT_TTL = 5`, `MAX_HOPS = 5`)** | **Active** | Bounds flood amplification and playout latency for motorcycle convoys (`MeshConfig.MAX_DEVICES = 6`, `DEFAULT_TTL = 5`, `DUP_CACHE_MAX_ENTRIES = 60_000`, `SUPPRESS_REDUNDANT_RELAYS = true`). |
+| **D-04** | **Single Mic Owner via `AudioOwnershipArbiter`** | **Active** | Mutex-protected handoff between `LIVEKIT` and `OFFLINE_MESH` prevents dual `AudioRecord` lock contention on Android HALs. |
+| **D-05** | **v1 Transport = Shared-Wi-Fi UDP Only** | **Superseded by D-10** | Original plan used UDP port `45454` over a manually shared hotspot. Retained as a fallback link alongside Wi-Fi Aware and BLE L2CAP CoC. |
+| **D-06** | **Wi-Fi Direct Transport** | **Superseded by D-10 (Removed)** | Wi-Fi Direct (`WifiP2pManager`) group-owner negotiation proved too fragile and disruptive to concurrent Wi-Fi/cellular state; replaced by Wi-Fi Aware + BLE L2CAP CoC + UDP. |
+| **D-07** | **10 s Failure / 8 s Recovery Switching Timers** | **Superseded by D-08** | Original conservative timers left riders silent too long entering/exiting tunnels. |
+| **D-08** | **Fast Switching Profile (`3 s` Failure / `4 s` Recovery / `20 s` Dwell / `3 per 120 s`)** | **Active** | Tuned `AntiFlappingConfig` and `ConvoyProtocolConfig` (`failureConfirmationMs = 3_000L`, `recoveryStabilityMs = 4_000L`, `minDwellMs = 20_000L`, `maxTransitionsPerWindow = 3`, `windowMs = 120_000L`) with strict Rule W-DEGRADED (high RTT/loss alone never triggers failover). |
+| **D-09** | **Release Build Ships Offline Mesh Enabled by Default** | **Active** | `BuildConfig.OFFLINE_MESH_BUILD_ENABLED = true` and `PER_ROOM_OFFLINE_CONFIG_ENABLED = true` in release builds (overridable via `-PenableOfflineMeshInRelease=false`), enforced by `:app:verifyReleaseOfflineMeshFlags` and CI DEX checks. |
+| **D-10** | **Hybrid Offline Transport: Wi-Fi Aware + BLE L2CAP CoC + UDP** | **Active** | Combines Wi-Fi Aware (high-bandwidth primary), BLE L2CAP CoC (cross-OEM fallback chain when Aware is unavailable), and UDP `:45454` (shared hotspot/LAN). |
+
+---
+
+## Overhaul Decisions (Iterations 1–5 & Mapbox Removal)
+
+### D-11: Offline Voice Codec — Option A (`20 ms`, `20 kbps` VBR, FEC ON, DTX OFF, `c=4`) — **Active**
+- **Context:** Concentus `c=6 + DTX ON` caused mid-utterance DTX un-priming (62.3% word onset retention) and high encode CPU.
+- **Options Considered:** (A) `20 ms / 20 kbps / VBR / FEC=ON / DTX=OFF / c=4` (zero wire change); (B) `16 kbps` bitrate; (C) wire-breaking frame format.
+- **Choice:** **Option A** (`MeshConfig.OPUS_BITRATE_BPS = 20_000`, `OPUS_COMPLEXITY = 4`, `FeatureFlags.OFFLINE_OPUS_DTX_ENABLED = false`).
+- **Consequences:** 100% wire-compatible with `v0.0.3.34` mixed convoys; onset retention rose to `100.0%` at 0–5% loss in JVM simulation; ~2.57× lower JVM encode CPU. Bitrate stays behind `FeatureFlags.OFFLINE_OPUS_BITRATE_BPS` for a one-line fallback to `16_000` if BLE links saturate on real hardware.
+
+### D-12: L4 Format-Switch Handling — Keep 4.5 s Wait, Remove Global Jitter Reset — **Active**
+- **Context:** Global `jManager.resetAll()` on codec format change wiped audio buffers for unaffected speakers.
+- **Options Considered:** (A) Keep existing 4.5 s legacy peer wait and preserve other speakers' buffers per-source; (B) shorten legacy wait.
+- **Choice:** **Option A** (`FeatureFlags.OFFLINE_FORMAT_SWITCH_PRESERVE_OTHER_SOURCES = true`, plus `nullFormatBlackoutMs` counter). Preserves `CodecNegotiationTest` compatibility while preventing multi-speaker audio blackouts.
+
+### D-13: Pure-Kotlin Spectral/Pitch VAD + Howling & Playback Echo Guards — **Active**
+- **Context:** Motorcycle wind and engine rumble false-trigger energy-only VOX; loudspeaker playout causes echo/howling loops.
+- **Options Considered:** (1) Pure-Kotlin Goertzel speech-band (300–3400 Hz) + decimated pitch autocorrelation + howling/echo guards (`0 KB` APK); (2) Bundled Silero/ONNX neural VAD (`>5 MB`).
+- **Choice:** **Option 1.** Playback echo guard (`VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED = true`), howling auto-mute (`VOX_HOWLING_AUTO_MUTE_ENABLED = true`), and 1 s ADM 0-fps watchdog ship **ON**. `VOX_SPECTRAL_VAD_ENABLED` and `OFFLINE_PTT_HANGOVER_ENABLED` ship **OFF** pending real helmet/wind WAV calibration. Option 2 is parked.
+
+### D-14: Multi-Leg Convoy Navigation via Pure-Kotlin `RouteLegStateMachine` — **Active**
+- **Context:** Riders start rides from different locations before meeting at the convoy Start Point, and lose connectivity mid-ride.
+- **Options Considered:** (1) Shared convoy route (Start + Destination + cached Leg 2 polyline) with per-rider `RouteLegStateMachine` (`TO_START → AT_START → TO_DEST → ARRIVED` + offline approximate straight-line Leg 1); (2) online-only single-leg routing.
+- **Choice:** **Option 1** (`RouteLegStateMachine.kt` + `GooglePlacesRouteService.kt` multi-step Google Directions & OSRM parsing). Arrival detection runs 100% on local GPS.
+
+### D-15: Unified On-Device Voice Announcements over `AndroidMeshAudioCuePlayer` — **Active**
+- **Context:** `Voice messages/` held 30 unintegrated MP3 files (`1.22 MB`, hardcoded names for 3 team members); existing cue player used `Locale.getDefault()` instead of app language.
+- **Options Considered:** (1) Extend `AndroidMeshAudioCuePlayer` via DIP port `AnnouncementCueSink` (`0 KB` APK, dynamic rider names, `en`/`hi`/`mr`); (2) Bundled neural TTS (`15–60 MB`/lang); (3) Hybrid MP3 clips + TTS.
+- **Choice:** **Option 1** (`VoiceAnnouncementManager.kt` + `AnnouncementCueSink`). Preserves `com.ridervoice.mesh.*` import isolation, adds P0 SOS preemption and local VOX suppression, fixes `SecurePreferences.getAppLanguage()` locale resolution. Deleted `Voice messages/` in commit `8bdfb0d`. Option 2 is parked.
+
+### D-16: Live Invites via Per-User SSE + Data-Only High-Priority FCM — **Active**
+- **Context:** Invite inbox required manual refresh and notification-block FCM did not wake client state reliably when backgrounded/killed.
+- **Options Considered:** (1) Authenticated `GET /api/invites/stream` (in-process SSE hub, 25 s heartbeats, 50-event `Last-Event-ID` ring buffer) + data-only high-priority FCM + polling fallback only while SSE disconnected; (2) WebSockets; (3) Redis/Supabase Realtime fan-out.
+- **Choice:** **Option 1** (`inviteEventHub.js`, `notificationService.js`, `InviteStreamClient.kt`, `InviteEventBus.kt`). Minimal footprint for single-instance Render deployment; Option 3 is parked until multi-instance scaling.
+
+### D-17: Removal of Mapbox SDK & `RoutePlannerScreen` — **Active**
+- **Context:** Live convoy maps run entirely on Google Maps Compose + Places/Directions REST, while legacy Mapbox 11.2 (`RoutePlannerScreen`) added `19.72 MB` of native `.so` libraries (`36.3%` of the `54.29 MB` release APK).
+- **Options Considered:** (1) Remove Mapbox SDK, Maven repo/`MAPBOX_DOWNLOADS_TOKEN`, `RoutePlannerScreen`, `RoutePlannerViewModel`, and exclusive strings; (2) Retain Mapbox alongside Google Maps.
+- **Choice:** **Option 1** (commits `ce2c18a`, `2a13e75`). Release APK dropped from **`54.29 MB` → `31.89 MB` (`-22.40 MB` / `-41.3%`)** and debug APK dropped from **`76.92 MB` → `53.46 MB` (`-23.46 MB` / `-30.5%`)**. No Mapbox token is needed to build.

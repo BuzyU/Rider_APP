@@ -1,39 +1,62 @@
-# RiderVoice Settings Contract
+# RiderVoice Settings & Preferences Contract
 
-This document provides the authoritative contract for all persistent settings in RiderVoice, specifying default values, valid ranges, consumers, application timing, persistence rules, and test coverage.
+> Verified against commit `9da1094` (2026-12-01).
+> **Storage Backend:** `SecurePreferences` (`mobile-app/app/src/main/java/com/ridervoice/security/SecurePreferences.kt`) backed by `EncryptedSharedPreferences` (`AES256_SIV` keys / `AES256_GCM` values, file `secure_prefs`) with self-healing corruption recovery to `secure_prefs_unencrypted_fallback`.
+> **Decorative Settings Audit:** **0 decorative settings remain.** Dead `autoHudMode` and `gloveMode` toggles were removed in commit `494d04e`; every user-facing setting below is actively read by production code.
 
-## Authoritative Settings Matrix
+---
 
-| Setting Name | Key | Default | Allowed Values | Runtime Consumer | Apply Timing | Dependencies | Reset on Logout | Verification Test |
-|---|---|---|---|---|---|---|---|---|
-| **App Language** | `app_language` | `"system"` | `"system"`, `"en"`, `"hi"`, `"mr"` | `LocaleHelper`, `MainActivity`, `LocalContext` | **Live** (via `CompositionLocalProvider` & Activity recreation) | Strings XML per locale | **No** (Preserved across logout & force-stop) | `StringResourceParityTest`, `SecurePreferencesTest` |
-| **Dark Theme** | `dark_theme_enabled` | `false` | `true`, `false` | `ThemeState`, `RiderVoiceTheme` | **Live** (via Compose state) | None | No | `ThemeStateTest` |
-| **VOX Sensitivity** | `settings_vox_sensitivity` | `"Medium"` | `"Low"`, `"Medium"`, `"High"` | `VoxEngine.setSensitivity` (0.2f, 0.5f, 0.8f) | **Live** (via `AudioSettingsApplier`) | `RECORD_AUDIO` permission | Yes | `AudioSettingsApplierTest` |
-| **Voice Activation (VOX)** | `settings_open_mic` | `true` | `true`, `false` | `VoxEngine.setVoxEnabled` | **Live** (via `AudioSettingsApplier`) | `RECORD_AUDIO` permission | Yes | `AudioSettingsApplierTest` |
-| **Noise Cancellation** | `settings_noise_cancellation` | `true` | `true`, `false` | `LiveKitManager.noiseSuppressionEnabled` | **Live** (via `AudioSettingsApplier`) | LiveKit Audio Module | Yes | `AudioSettingsApplierTest` |
-| **Hardware PTT (Helmet Button)** | `settings_hardware_ptt` | `true` | `true`, `false` | `VoxEngine.setHardwarePttEnabled`, `HardwarePTTManager` | **Live** (via `AudioSettingsApplier`) | Bluetooth headset button / key events | Yes | `AudioSettingsApplierTest` |
-| **Hybrid VOX + PTT Mode** | `settings_hybrid_vox` | `true` | `true`, `false` | `VoxEngine.setHybridVoxMode` | **Live** (via `AudioSettingsApplier`) | None | Yes | `AudioSettingsApplierTest` |
-| **Network Diagnostics (Rider)** | `network_diagnostics_enabled` | `false` | `true`, `false` | `NetworkDiagnosticsCollector` | **Live** | Consent disclosure | Yes | `DiagnosticUploadManagerTest` |
-| **Share Diagnostics When Host Enables** | `share_diagnostics_host_enabled` | `true` | `true`, `false` | `NetworkDiagnosticsCollector` | **On ride join/start** | Host diagnostics enabled | Yes | `DiagnosticsCollectorTest` |
-| **Diagnostics Consent Shown** | `diagnostics_consent_shown` | `false` | `true`, `false` | `RoomViewModel` consent dialog | On dialog dismissal | None | Yes | `DiagnosticsDialogTest` |
-| **Active Ride Room** | `active_ride_room` | `null` | String (Room ID) | `ActiveRideRepository` | On start/join | Server room record | Cleared on ride end/leave/isolation | `ActiveRideRepositoryTest` |
-| **Active Ride LK Room** | `active_ride_lk_room` | `null` | String (`rv_${roomId}`) | `LiveKitManager`, `JwtRoomClaimDecoder` | On connection verification | P0-A canonical room format | Cleared on ride end/leave/isolation | `RoomIdentityVerificationTest` |
-| **Device Configured** | `device_configured` | `false` | `true`, `false` | `AuthViewModel`, `NavGraph` | App startup | None | No | `DeviceSetupTest` |
-| **Emergency Country** | `emergency_country` | `null` (auto-detect device locale region) | ISO-3166 alpha-2 country (e.g. `"IN"`, `"US"`, `"GB"`) or empty for auto | `EmergencyNumbers.resolve`, `SosScreen`, `EmergencyAlertActivity` | **Live** on SOS / Emergency resolution | None (TelephonyManager strictly omitted for Play Protect safety) | **No** (Preserved across logout) | `EmergencyNumbersTest` |
-| **Offline Mesh Intercom** | `offline_mesh_enabled` | `false` | `true`, `false` | `MeshRuntimeSettings`, `OfflineMeshGate`, `MeshSettingsViewModel`, `OfflineMeshLobbyScreen`, `MeshForegroundService` | **Live** | Wi-Fi / Hotspot active | **No** (Preserved across logout) | `OfflineMeshGateTest`, `MeshSettingsViewModelTest` |
-| **Auto Fallback to Mesh** | `auto_fallback_enabled` | `false` | `true`, `false` | `MeshRuntimeSettings`, `AutomaticSwitchStateMachine`, `MeshSettingsViewModel`, `MeshAutoSwitchManager` | **Live** | `offline_mesh_enabled == true` && Wi-Fi hardware present | **No** (Preserved across logout) | `MeshSettingsViewModelTest`, `FailedHandoffBackoffTest` |
-| **Warm Standby Discovery** | `warm_standby_enabled` | `false` | `true`, `false` | `MeshRuntimeSettings`, `OfflineMeshGate`, `VoiceSessionCoordinator`, `MeshAutoSwitchManager` | **Live** | `offline_mesh_enabled == true` | **No** (Preserved across logout) | `MeshSettingsViewModelTest` |
-| **Haptic Feedback** | `haptic_feedback_enabled` | `true` | `true`, `false` | `RideErgonomicsSettings`, `TalkControls`, `MeshControls` | **Live** | None | **No** (Preserved across logout) | `RideErgonomicsTest` |
-| **Keep Screen On During Ride** | `keep_screen_on_during_ride` | `true` | `true`, `false` | `RideErgonomicsSettings`, `KeepRideScreenOnEffect`, `TalkControls`, `OfflineRoomScreen` | **Live** | Active ride composable | **No** (Preserved across logout) | `RideErgonomicsTest` |
-| **Voice Announcements (Master)** | `announcements_enabled` | `true` | `true`, `false` | `VoiceAnnouncementManager`, `SettingsViewModel`, `SettingsScreen` | **Live** | On-device Android TTS / AudioTrack | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
-| **Announcement Volume** | `announcements_volume` | `0.85f` | `0.2f..1.0f` (`0.50f` Low, `0.85f` Normal, `1.0f` Loud) | `AndroidMeshAudioCuePlayer`, `SettingsViewModel`, `SettingsScreen` | **Live** | None (P0 SOS always plays at 1.0f) | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
-| **Announce Connection & GPS** | `announcements_cat_connection` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
-| **Announce Convoy Riders** | `announcements_cat_riders` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
-| **Announce Route & Legs** | `announcements_cat_navigation` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
-| **Announce System & Battery** | `announcements_cat_system` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
+## 1. User-Configurable Settings (`SecurePreferences`)
 
-## Removed Decorative Controls
+| Preference Key | Type | Default | Readers (Source Files) | UI Location | Survives `clear()` (Logout)? |
+|---|---|---|---|---|---|
+| `app_language` | `String` (`"system"`, `"en"`, `"hi"`, `"mr"`) | `"system"` | `LocaleHelper.kt`, `MainActivity.kt`, `VoiceAnnouncementManager.kt`, `AndroidMeshAudioCuePlayer.kt`, `SettingsViewModel.kt` | Settings → Language | **Yes** |
+| `dark_theme_enabled` | `Boolean` | `false` | `MainActivity.kt`, `EmergencyAlertActivity.kt`, `RideInviteActivity.kt`, `SettingsViewModel.kt` | Settings → Appearance | **Yes** |
+| `haptic_feedback_enabled` | `Boolean` | `true` | `SettingsViewModel.kt`, Compose haptic controls | Settings → Ride Ergonomics | **Yes** |
+| `keep_screen_on_during_ride` | `Boolean` | `true` | `SettingsViewModel.kt`, active ride HUD (`KeepScreenOn`) | Settings → Ride Ergonomics | **Yes** |
+| `emergency_country` | `String?` (ISO-2 uppercase) | `null` (locale fallback) | `EmergencyNumbers.kt`, `SosScreen.kt`, `SettingsViewModel.kt` | Settings → Safety / SOS | **Yes** |
+| `device_configured` | `Boolean` | `false` | `HomeViewModel.kt`, `DeviceSetupViewModel.kt`, `SecurePreferences.kt` | Device Setup flow | **Yes** |
+| `device_name` | `String?` | `null` | `DeviceSetupViewModel.kt`, `HomeViewModel.kt`, `SecurePreferences.kt` | Device Setup flow | **Yes** |
+| `announcements_enabled` | `Boolean` | `true` | `VoiceAnnouncementManager.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
+| `announcements_volume` | `Float` (`0.2f..1.0f`) | `0.85f` | `AndroidMeshAudioCuePlayer.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
+| `announcements_cat_connection` | `Boolean` | `true` | `VoiceAnnouncementManager.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
+| `announcements_cat_riders` | `Boolean` | `true` | `VoiceAnnouncementManager.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
+| `announcements_cat_navigation` | `Boolean` | `true` | `VoiceAnnouncementManager.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
+| `announcements_cat_system` | `Boolean` | `true` | `VoiceAnnouncementManager.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
+| `settings_open_mic` | `Boolean` | `true` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `MeshModule.kt`, `SettingsViewModel.kt` | Settings → Audio / Room | **No** (cleared on logout) |
+| `settings_vox_sensitivity` | `String` (`LOW`/`MEDIUM`/`HIGH`) | `"MEDIUM"` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
+| `settings_noise_cancellation` | `Boolean` | `true` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
+| `settings_hardware_ptt` | `Boolean` | `false` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
+| `settings_hybrid_vox` | `Boolean` | `false` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
+| `network_diagnostics_enabled` | `Boolean` | `false` | `SettingsViewModel.kt`, `VoiceForegroundService.kt`, `DiagnosticsManager` | Settings → Diagnostics | **No** |
+| `share_diagnostics_host_enabled` | `Boolean` | `true` | `SettingsViewModel.kt`, `HostSetupViewModel.kt` | Settings → Diagnostics | **No** |
+| `diagnostics_consent_shown` | `Boolean` | `false` | `SettingsViewModel.kt` | Diagnostics consent prompt | **No** |
+| `has_seen_diag_disclosure` | `Boolean` | `false` | `SettingsViewModel.kt` | Diagnostics consent dialog | **No** |
 
-Per the P4-C audit:
-- `settings_auto_hud` (High-Contrast Mode) and `settings_glove_mode` (Glove Mode) had zero runtime consumers in the codebase and were purely decorative toggles. They have been cleanly removed from the UI. Touch targets throughout Room and Lobby action bars are unconditionally gloved-hand friendly (PTT 72dp > 56dp minimum, SOS 52dp > 48dp minimum).
-- Hardcoded `CH-01 / Default` in `ProfileDrawer` has been removed.
+---
+
+## 2. Offline Mesh Runtime Settings (`MeshRuntimeSettings.kt`)
+
+| Preference Key | Type | Default | Readers | UI Location | Survives `clear()`? |
+|---|---|---|---|---|---|
+| `offline_mesh_enabled` | `Boolean` | `true` | `MeshRuntimeSettings.kt`, `MeshSettingsViewModel.kt` | Settings → Offline Intercom | Separate mesh prefs (not cleared by auth `clear()`) |
+| `auto_fallback_enabled` | `Boolean` | `true` | `MeshRuntimeSettings.kt`, `MeshSettingsViewModel.kt` | Settings → Offline Intercom | Separate mesh prefs |
+| `warm_standby_enabled` | `Boolean` | `true` | `MeshRuntimeSettings.kt`, `MeshSettingsViewModel.kt` | Settings → Offline Intercom | Separate mesh prefs |
+| `display_name` | `String` | Fallback `"Rider"` | `MeshModule.kt`, `MeshIdentityRepository.kt` | Offline Mesh Lobby / Profile | Separate mesh prefs |
+
+---
+
+## 3. Session, Auth & Active-Ride Ephemeral Keys (Cleared on Logout / Ride End)
+
+All keys below are internal state in `SecurePreferences` (no direct Settings toggle) and are wiped on `SecurePreferences.clear()` (logout) or `clearActiveRide()` (ride end):
+- **Auth & Last Room:** `token`, `last_room`, `installed_version_name`.
+- **Active Ride State (`ActiveRideRepository.kt`):** `active_ride_room`, `active_ride_display_name`, `active_ride_is_host`, `active_ride_lk_room`, `active_ride_phase`, `active_ride_host_user_id`, `active_ride_route_json`, `active_ride_convoy_members_json`, `active_ride_offline_backup_code`, `active_ride_mesh_present`, `active_ride_mesh_enabled`, `active_ride_mesh_auto`, `active_ride_mesh_warm`, `active_ride_mesh_opt_out`, `active_ride_mesh_completed`, `active_ride_mesh_status`, `active_ride_mesh_link_level`, `active_ride_mesh_wifi_aware`, `active_ride_mesh_ble_chain`.
+- **Recent Convoy Rejoin Metadata:** `recent_convoy_room_id`, `recent_convoy_display_name`, `recent_convoy_join_code`, `recent_convoy_is_host`, `recent_convoy_phase`.
+
+---
+
+## 4. Language Handling (`en` / `hi` / `mr`)
+
+- `SecurePreferences.saveAppLanguage(lang)` accepts `"en"`, `"hi"`, `"mr"`, or `"system"`.
+- Both Compose UI (`LocaleHelper.kt`) and on-device spoken announcements (`VoiceAnnouncementManager.kt` + `AndroidMeshAudioCuePlayer.kt`) resolve language strictly from `SecurePreferences.getAppLanguage()` rather than blindly using `Locale.getDefault()`. When `"system"`, `AnnouncementPhrases.normalizeLang()` inspects the OS language (`hi` → Hindi, `mr` → Marathi, otherwise English).
+- Logout survival of all device/announcement/UI keys is verified by `StabilizationContractsTest.kt`.

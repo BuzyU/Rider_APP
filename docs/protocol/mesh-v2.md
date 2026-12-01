@@ -1,173 +1,147 @@
-# RiderVoice Offline Mesh Intercom Protocol Specification (v4)
+# RiderVoice Offline Mesh Protocol Specification (Protocol v4)
 
-**Version:** 4.0.0  
-**Status:** Implemented and Audited  
-**Transport:** UDP Broadcast / Multicast / Unicast on Port 45454 (`MeshConfig.MESH_PORT`)  
-**Target Topology:** Up to 6 motorcycling intercom devices in ad-hoc P2P mesh  
-
----
-
-## 1. Architectural Principles
-
-1. **Zero Centralized Infrastructure:** Operates entirely over local radio links without internet, cellular reception, or cloud relays. (v1 transport = UDP over a Wi-Fi/hotspot network that all riders are already connected to. The app does not create or join that network.)
-2. **Daisy-Hop Routing:** Messages are forwarded over multi-hop paths using BFS shortest-path routing, bounded to at most 6 nodes and 5 hops.
-3. **Single Authenticated Encryption Tag & Zero-AES Mutable Forwarding:**
-   - **Single AEAD Tag:** Double authentication (outer HMAC + inner GCM) has been replaced by a single 96-bit (12-byte) AES-256-GCM authentication tag.
-   - **Subkey Derivation:** Per-source, per-epoch subkeys are derived via HKDF-SHA256 (`salt = "rvmesh/v4/src"`, `info = srcShort(4) || epoch(4)`).
-   - **Deterministic Nonce (12 bytes):** `epoch(4) || srcShort(4) || seq(3) || typeCode(1)`.
-   - **AAD Binding (12 bytes):** `vtf(1) || srcShort(4) || epoch(4) || seq(3)`.
-   - **Zero-AES Forwarding:** Mutable hop fields (`ttlHop` and `prevShort`) are outside AAD, permitting intermediate relays to decrement TTL, increment hop count, and rewrite previous hop in-place without re-encrypting or running AES.
-4. **Airtime Hygiene & Relay Suppression:**
-   - Redundant relay suppression is implemented in `ForwardingEngine` (`MeshConfig.SUPPRESS_REDUNDANT_RELAYS`) to eliminate duplicate multi-path transmissions.
-   - Voice datagram cap is ≤ 150 bytes (`MeshConfig.MAX_VOICE_DATAGRAM_BYTES = 150`; Opus 20 ms VBR at 20 kbit/s default, complexity 4, `useDTX = false`, in-band FEC enabled averages ~79 bytes total / max ~97 bytes; 16 kbit/s fallback averages ~70 bytes, and 40-byte payload vector = 69 bytes).
-5. **Replay Protection without Wall Clocks:**
-   - Wall clocks are eliminated from wire packets, preventing desync drops due to clock drift.
-   - Replay is defeated by a 128-bit bitmap replay window (`ReplayWindow`) per `(srcShort, epoch, type)` stream, tracking sequence numbers modulo 2^24.
-   - Epoch pinning: on receiving the first valid authenticated packet from `srcShort`, receiver pins the epoch; packets with differing epochs are rejected.
-6. **Short Node Identifiers:**
-   - 4-byte `srcShort` and `prevShort` identifiers replace 16-byte UUIDs on the wire.
-   - `ShortIdDirectory` associates `srcShort` with full 16-byte UUID advertised in `HELLO` messages (whose payload begins with 16-byte full UUID).
-7. **Session Isolation:**
-   - Sessions are identified by a 128-bit UUID derived from a 16-symbol pairing code.
-   - Keys are derived via Slow KDF (`PBKDF2WithHmacSHA256`, 120,000 iterations, salt `"rvmesh/v2/session"`, 80-byte output).
+> Verified against commit `9da1094` (2026-12-01).
+> **Version:** 4.0.0 (`MeshPacketCodec.VERSION = 4`, `0x04`)
+> **Path note:** Retained at `docs/protocol/mesh-v2.md` because `ProtocolConstantsDocSyncTest.kt` pins this file path.
 
 ---
 
-## 2. Wire Packet Format
+## 1. Packet v4 Wire Layout (17 Bytes Total Header + Ciphertext + 12-Byte Tag)
 
-Every datagram transmitted on the network adheres to the binary big-endian layout below. All multi-byte integers are encoded in **Big-Endian (Network Byte Order)**.
+All multi-byte integer fields are big-endian (network byte order). Source: `MeshPacketV4.kt`, `MeshPacketCodec.kt`, `MeshConfig.kt`.
 
-```
- 0                   1                   2                   3
- 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|      vtf      |     ttlHop    |           srcShort            |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|   srcShort    |           prevShort           |     epoch     |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|         epoch (cont.)         |             seq               |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|       seq     |       Ciphertext ...                          |
-+-+-+-+-+-+-+-+-+                                               +
-|                                                               |
-+                               +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                               |       GCM Tag (12 bytes)      |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+                               +
-|                       GCM Tag (cont.)                         |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-```
+| Offset | Width | Field | Mutability | Meaning |
+|---|---|---|---|---|
+| `0` | `1 B` | `vtf` | Immutable (AAD) | `version(3 bits) = 4 (0x04)` \| `type(2 bits)` \| `fmt(3 bits)` |
+| `1` | `1 B` | `ttlHop` | **Mutable on relay** | `ttl(4 bits)` \| `hopCount(4 bits)` |
+| `2` | `4 B` | `srcShort` | Immutable (AAD) | Upper 32 bits of origin `deviceId` UUID (`msb >>> 32`) |
+| `6` | `4 B` | `prevShort` | **Mutable on relay** | Upper 32 bits of transmitting hop `deviceId` UUID (excluded from AAD) |
+| `10` | `4 B` | `epoch` | Immutable (AAD) | 32-bit random transport epoch (nonce/subkey isolation) |
+| `14` | `3 B` | `seq` | Immutable (AAD) | 24-bit unsigned sequence counter (`mod 2^24`, wraps `0xFFFFFF → 0x000000`) |
+| `17` | `N B` | `ciphertext` | Encrypted | AES-256-GCM ciphertext (`N = datagram.size - 17 - 12`) |
+| `17 + N` | `12 B` | `tag` | Auth Tag | 96-bit AES-256-GCM authentication tag (`MeshPacketV4.TAG_LEN = 12`) |
 
-### 2.1 Header Field Definitions (17 Bytes Total)
+### Packet Size Bounds (`MeshPacketV4.kt`, `MeshConfig.kt`)
+- `HEADER_LEN = 17` (`17 (Header)` bytes)
+- `TAG_LEN = 12` (`MeshConfig.GCM_TAG_BYTES = 12`)
+- `MIN_PACKET_LEN = 29` bytes (`17 + 12`, e.g., empty-payload `BYE`)
+- `MAX_OPUS_PAYLOAD_BYTES = 120` bytes
+- `MAX_VOICE_DATAGRAM_BYTES = 150` bytes (`17 + 120 + 12 = 149 B`, capped at `150 B`)
+- `MAX_VOICE_PAYLOAD_BYTES = 700` bytes (allows legacy 640 B raw PCM16 fallback)
+- `MAX_CONTROL_PAYLOAD_BYTES = 400` bytes
+- `MAX_PAYLOAD_BYTES = 1_200` bytes (maximum datagram `17 + 1200 + 12 = 1229 B`)
 
-| Offset | Field | Type | Description |
+---
+
+## 2. Packet Types, Audio Formats & Hop Rules
+
+### Packet Type Codes (`vtf` bits `4..3`, `MeshPacketType` in `MeshPacket.kt`)
+
+| Type | `codeV4` | `vtf` Base (`fmt=0`) | Payload |
 |---|---|---|---|
-| 0 | `vtf` | uint8 | Version (3 bits) = 4 (`0x04`), Type (2 bits: 0=VOICE, 1=HELLO, 2=BYE), Audio Format (3 bits: 0=NONE, 1=PCM, 2=OPUS16). |
-| 1 | `ttlHop` | uint8 | TTL (high 4 bits) \| Hop Count (low 4 bits). Mutable during forwarding. |
-| 2..5 | `srcShort` | uint32 | First 4 bytes of originator's UUID. |
-| 6..9 | `prevShort` | uint32 | First 4 bytes of transmitting node's UUID. Mutable during forwarding. |
-| 10..13 | `epoch` | uint32 | Transport epoch counter generated at startup. |
-| 14..16 | `seq` | uint24 | Monotonically incrementing 24-bit sequence counter. |
-| 17..N | `Ciphertext` | bytes | Sealed AES-256-GCM ciphertext (`datagram.length - 17 - 12`). |
-| N..N+12 | `GCM Tag` | 12 bytes | 96-bit AES-GCM authentication tag. |
+| `VOICE` | `0` (`0b00`) | `0x80` (`+ fmt`) | Encoded 20 ms audio frame (`fmt = 1` PCM16 or `2` Opus) |
+| `HELLO` | `1` (`0b01`) | `0x88` | `HelloPayload` (UUID, display name, graph version, neighbors, TLVs) |
+| `BYE` | `2` (`0b10`) | `0x90` | 0-byte clean leave notification (`29 B` total datagram) |
+| `CONTROL` | `3` (`0b11`) | `0x98` | Encrypted `ConvoyStatePayload` (see [`convoy-switching-v1.md`](convoy-switching-v1.md)) |
 
-**Total Datagram Sizes:**  
-- **Opus 20 ms Voice (20 kbit/s default, VBR, FEC on, DTX off, c=4):** `17 (Header) + ~50 avg (<=120 max) (Opus) + 12 (GCM Tag) = ~79 bytes avg (cap 150 bytes; 40-byte 16 kbit/s vector = 69 bytes)`.
-- **PCM Voice (fallback):** `17 (Header) + 640 (PCM) + 12 (GCM Tag) = 669 bytes`.
-- **BYE:** `17 (Header) + 0 + 12 (GCM Tag) = 29 bytes`.
+### Audio Format IDs (`vtf` bits `2..0`, `AudioFormatId` in `MeshPacket.kt`)
+- `0` (`NONE`): Used by `HELLO`, `BYE`, `CONTROL`.
+- `1` (`PCM16_16K_MONO`): Raw 16 kHz mono 16-bit PCM (`640 B` payload, `669 B` datagram; fallback for legacy peers).
+- `2` (`OPUS_16K_MONO_20MS`): Opus 16 kHz mono 20 ms frame (default negotiated format; `vtf = 0x82`).
 
----
-
-## 3. The Forwarding & Ingestion Pipeline
-
-Upon receiving a UDP packet on port 45454, every node executes the following deterministic pipeline:
-
-1. **Datagram Sizing:** Verify `datagram.length >= 17 + 12 = 29 bytes` (header + tag). If smaller, reject (`TOO_SHORT`).
-2. **Version Validation:** Extract `version` from high 3 bits of byte 0 (`vtf ushr 5`). Must equal `0x04`. If mismatch, reject (`BAD_VERSION`).
-3. **Packet Type Validation:** Extract `type` from middle 2 bits of byte 0. Must be 0 (`VOICE`), 1 (`HELLO`), 2 (`BYE`), or 3 (`CONTROL`).
-4. **Length & Budget Bounds:** For voice packets with Opus format, verify size <= 150 bytes (`MeshConfig.MAX_VOICE_DATAGRAM_BYTES`). Oversized packets are dropped.
-5. **Self-Origin Suppression:** Verify `srcShort != localShortId`. Packets originated locally are dropped.
-6. **Short ID & Epoch Pinning:**
-   - If packet is not `HELLO`, verify `srcShort` is known in `ShortIdDirectory`. Unknown sources are dropped.
-   - Verify `epoch` matches pinned epoch for `srcShort`. Mismatched epochs are dropped.
-7. **Replay Window Check:** Query bitmap replay window (`ReplayWindow`) for `(srcShort, epoch, type)`. If duplicate or out of window, reject (`DUPLICATE`).
-8. **AEAD Decryption & Verification:**
-   - Derive source subkey `K_src = HKDF-SHA256(payloadKey, salt="rvmesh/v4/src", info=srcShort||epoch)`.
-   - Reconstruct 12-byte Nonce (`PayloadCrypto.nonceV4`): `typeCode(1) || seq(3) || 0x00000000(4) || epoch(4)` (big-endian).
-   - Reconstruct 12-byte AAD (`PayloadCrypto.aadV4`): `vtf(1) || srcShort(4) || epoch(4) || seq(3)` (big-endian).
-   - Decrypt and verify 96-bit AES-GCM tag. If tag verification fails, reject (`BAD_TAG`).
-9. **Commit Replay Sequence:** On successful AEAD verification, commit sequence into `ReplayWindow`.
-10. **Dispatch by Packet Type:**
-    - If `HELLO`: Payload begins with 16-byte full `deviceId`. Register `srcShort -> fullDeviceId` in `ShortIdDirectory`. Decode remaining topology discovery into `MeshGraphRepository`.
-    - If `BYE`: Evict sender from active routing table.
-    - If `VOICE`: Submit decrypted audio frame to jitter buffer.
-11. **TTL & Hop Count Policy Enforcement:**
-    - Reject if `ttl <= 0`, `hopCount > MAX_HOPS` (5), or `ttl + hopCount > DEFAULT_TTL` (5).
-    - If `ttl <= 1` or `hopCount >= MAX_HOPS` (5), do not forward.
-12. **Zero-AES Mutable Forwarding:**
-    - Candidate neighbor selection: Direct radio neighbors excluding `prevShort` and `srcShort`.
-    - Mutate byte 1: `newTtl = ttl - 1`, `newHop = hopCount + 1`, `ttlHop = (newTtl shl 4) or newHop`.
-    - Mutate bytes 6..9: `prevShort = localShortId`.
-    - Forward exact byte buffer directly to candidates with zero AES encryption.
+### TTL, Hop Forwarding, Replay & 24-Bit Wrap (`MeshConfig.kt`, `ForwardingEngine.kt`, `ReplayWindow.kt`)
+- **TTL & Hops:** Initial `DEFAULT_TTL = 5`, `HELLO_TTL = 5`, `MAX_HOPS = 5` (reaches all `MAX_DEVICES = 6` riders across a 5-hop linear chain). Relays call `MeshPacketV4.rewriteMutableFieldsForForward()` to decrement `ttl`, increment `hopCount`, and overwrite `prevShort = selfShort` without re-encrypting.
+- **Deduplication & Rate Budget:** Duplicate cache holds up to `DUP_CACHE_MAX_ENTRIES = 60_000` entries; per-source forwarding budget is `FORWARD_BUDGET_PER_SEC = 120` packets/sec (`MeshConfig.kt`). Redundant relay suppression (`SUPPRESS_REDUNDANT_RELAYS = true`) skips forwarding to neighbors that already directly hear the source or previous hop.
+- **Replay Window & 24-Bit Wrap:** `ReplayWindow` tracks a 128-bit bitmap per `(srcShort, epoch, type)` (`REPLAY_WINDOW_MAX_ENTRIES = 16`) with modular 24-bit signed sequence difference across `0xFFFFFF → 0x000000` (zero wall-clock dependency).
 
 ---
 
-## 4. Cryptographic Key Derivation
+## 3. Cryptographic Derivation & AEAD Construction
 
-Sessions are established using a 16-character alphanumeric code formatted as `XXXX-XXXX-XXXX-XXXX` using Crockford's Base32 alphabet.
+Source: `SessionKdf.kt`, `PayloadCrypto.kt`, `MeshPacketV4.kt`.
 
-### 4.1 Pairing Code Normalization
-- Alphabet: `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (32 characters, excluding I, L, O, U).
-- Normalization: `i/I -> 1`, `l/L -> 1`, `o/O -> 0`, lowercase converted to uppercase, hyphens and whitespace stripped.
-
-### 4.2 Key Derivation Pipeline
-1. **Salt:** Fixed domain-separated salt:
-   `salt = "rvmesh/v2/session".toByteArray(UTF_8)`.
-2. **PBKDF2 Output (80 bytes):**
-   `derivedBytes = PBKDF2WithHmacSHA256(normalizedCode, salt, iterations = 120_000, keyLength = 640 bits = 80 bytes)`.
-3. **Session ID (UUID):**
-   `sessionId = UUID from derivedBytes[0..15]`.
-4. **Wire Authentication Key:**
-   `authKey = derivedBytes[16..47]` (32 bytes).
-5. **Payload Encryption Key:**
-   `payloadKey = derivedBytes[48..79]` (32 bytes).
-6. **Per-Source Subkey (Wire v4):**
-   `sourceKey = HKDF-SHA256(payloadKey, salt = "rvmesh/v4/src", info = srcShort || epoch)` (32 bytes).
-
----
-
-## 5. Specification Test Vectors
-
-Inputs:
-- Master `payloadKey`: `0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20`
-- Device ID: `11111111-1111-4111-8111-111111111111` (`srcShort = 0x11111111`)
-- Epoch: `1`
-- Sequence: `1`
-- TTL: `5`, Hop Count: `0` (`ttlHop = 0x50`)
-
-### 5.1 Voice Packet (Opus 16k, 40-byte audio payload, 69 bytes total)
-```
-8250111111111111111100000001000001fd1eab64dcd0c2490875ea8fb3ffc59284c325110d750f0cb032114907e9d5ad0328ac0db646c6937501d53308b213b05cdd5298
-```
-
-### 5.2 Hello Packet (57 bytes total)
-```
-8850111111111111111100000001000001e35d3186fa192364b2f517c95ac4a6c9d2056296e12a707d1e9dc2dc588febe4aba0dfa967f9eb734974323657
-```
-
-### 5.3 Bye Packet (29 bytes total)
-```
-90501111111111111111000000010000017f49d34882e571ae898a49d6
-```
+1. **Session Key Derivation (`SessionKdf.kt`):**
+   - 16-symbol Crockford Base32 pairing code (`OfflineSession.CODE_LENGTH = 16`) is normalized and stretched via **PBKDF2WithHmacSHA256** with **`120,000` iterations** (`SessionKdf.DEFAULT_ITERATIONS = 120_000`) into a 256-bit master key, then split into distinct session keys (`payloadKey`, `authKey`).
+2. **Per-Source HKDF Subkey (`PayloadCrypto.sourceKeyV4`):**
+   ```text
+   PRK       = HMAC-SHA256(key = "rvmesh/v4/src", msg = payloadKey)
+   sourceKey = HMAC-SHA256(key = PRK, msg = srcShort(4 B BE) || epoch(4 B BE) || 0x01)[0..31]
+   ```
+   Cached in an LRU map (`max 16` entries).
+3. **Deterministic 12-Byte GCM Nonce (`PayloadCrypto.nonceV4`):**
+   ```text
+   nonce(12 B) = typeCode(1 B) || seq(3 B BE) || 0x00000000(4 B) || epoch(4 B BE)
+   ```
+4. **12-Byte AAD (`PayloadCrypto.aadV4`):**
+   ```text
+   aad(12 B)   = vtf(1 B) || srcShort(4 B BE) || epoch(4 B BE) || seq(3 B BE)
+   ```
+   `ttlHop` and `prevShort` are intentionally excluded from AAD so intermediate relays can decrement TTL and update `prevShort` in-place while preserving end-to-end authentication of origin, sequence, epoch, type, format, and ciphertext.
 
 ---
 
-## 6. Hybrid Transport Discovery (Wi-Fi Aware + BLE L2CAP + UDP) & Cadence Timeouts
+## 4. HELLO Payload, TLVs & Format Bitmask Negotiation
 
-- **Hybrid Chain Transport (`CompositeMeshLink`):** Automatic peer discovery and multi-hop forwarding operate over a unified hybrid stack combining **Wi-Fi Aware (`AndroidWifiAwareLinkController`)**, **BLE L2CAP CoC (`AndroidBleChainLinkController`)**, and **UDP (`UdpMeshLink` on port `45454`)** without Wi-Fi Direct. Devices lacking Wi-Fi Aware hardware automatically bridge through BLE L2CAP or shared Wi-Fi/hotspot UDP.
-- **BLE Outbound Priority Separation (Flag-Gated):** `BlePriorityOutboundQueue` (controlled by `FeatureFlags.OFFLINE_BLE_PRIORITY_QUEUE_ENABLED`) isolates control/HELLO/BYE traffic from bounded voice frames (max 16 queued voice frames) so discovery and membership heartbeats never starve under BLE congestion.
-- **Cadence-Aware Neighbor & Report Timeouts (`CadenceTimeoutPolicy`):**
-  - `BOOST` (`750 ms` HELLO): `2_500 ms` direct neighbor / `4_000 ms` remote report timeout.
-  - `ACTIVE` (`1_500 ms` HELLO): `5_000 ms` direct neighbor / `8_000 ms` remote report timeout.
-  - `STANDBY` (`5_000 ms` HELLO): `15_000 ms` direct neighbor / `18_000 ms` remote report timeout.
-  - Tightening (`STANDBY` -> `BOOST`/`ACTIVE`) holds the previous timeout for `CADENCE_TIGHTEN_GRACE_MS` (`6_000 ms`) while sending an immediate HELLO wakeup via `cadenceWakeSignal`.
-- **Reserved Group B Control Discriminators:** Control packets (`type=3`) carry convoy-switching extensions (`ConvoyProtocolConfig.EXT_VERSION = 1`) and position/chain telemetry without altering the 17-byte v4 wire header.
+Source: `HelloCodec.kt`, `MeshConfig.kt`, `OfflineMeshVoiceTransport.kt`.
+
+| Field | Width | Description |
+|---|---|---|
+| `deviceId` | `16 B` | Origin full UUID (`msb \|\| lsb`, mapped to `srcShort` in `ShortIdDirectory`) |
+| `nameLen` + `name` | `1 B + <= 96 B` | Sanitized UTF-8 display name |
+| `graphVersion` | `4 B` | Monotonic local topology version |
+| `neighborCount` + `neighborIds` | `1 B + (N * 16 B)` | Up to `MAX_NEIGHBORS_IN_HELLO = 5` direct neighbor UUIDs |
+| TLV `0xA1` (optional) | `2 B + 8 B` | `[0xA1][0x08][onlineIdTag]` — 8-byte online identity correlation tag |
+| TLV `0x02` (optional) | `2 B + 4 B` | `[0x02][0x04][supportedFormatsMask]` — bit `0` = PCM16 (`1`), bit `1` = Opus (`2`), `BITMASK_ALL = 3` |
+
+- **Format Negotiation:** Nodes advertise `supportedFormats = 3` (PCM16 + Opus). If all known members advertise Opus, the transmitter sends `OPUS_16K_MONO_20MS`. Peers with unknown/missing format TLVs trigger a 4.5 s (3 × `HELLO_INTERVAL_MS = 1_500L`) legacy wait before falling back to PCM16; mid-stream format switches preserve other speakers' jitter buffers (`FeatureFlags.OFFLINE_FORMAT_SWITCH_PRESERVE_OTHER_SOURCES = true`).
+
+---
+
+## 5. Shipped Codec Parameters & Measured Frame Sizes
+
+Source: `MeshConfig.kt`, `FeatureFlags.kt`, `OpusVoiceCodec.kt`, Iteration 1 JVM simulation (`OfflineVoiceSimulationTest`).
+
+| Parameter | Shipped Value | Source / Flag |
+|---|---|---|
+| Sample rate / channels / frame | `16,000 Hz`, mono, `20 ms` (`320` samples) | `MeshConfig.SAMPLE_RATE`, `FRAME_MS`, `SAMPLES_PER_FRAME` |
+| Target bitrate | **`20,000 bps` (20 kbps) VBR** | `MeshConfig.OPUS_BITRATE_BPS` / `FeatureFlags.OFFLINE_OPUS_BITRATE_BPS` |
+| Encoder complexity | **`4`** (Concentus 1.0.2; ~2.57× lower JVM encode CPU than `c=6+DTX`) | `MeshConfig.OPUS_COMPLEXITY` / `FeatureFlags.OFFLINE_OPUS_COMPLEXITY` |
+| In-band FEC | **Enabled** (`OPUS_SET_INBAND_FEC = true`) | `OpusVoiceCodec.kt` |
+| Concentus internal DTX | **Disabled (`false`)** — VOX owns silence suppression | `FeatureFlags.OFFLINE_OPUS_DTX_ENABLED = false` |
+| Measured silence payload (DTX=OFF, VBR) | Zero input: avg `8.8 B` (min `7`, max `40`); ambient noise: avg `49.7 B` (min `45`, max `57`) | JVM measurement (Iter 1); on-device helmet silence `unverified` |
+| Typical speech datagram (20 kbps) | ~`79 B` (`17 + ~50 + 12`), bounded `<= 150 B` | `MeshConfig.MAX_VOICE_DATAGRAM_BYTES = 150` |
+
+---
+
+## 6. Link Layer Transports & BLE Priority Queue
+
+RiderVoice uses a hybrid multi-transport link layer (Wi-Fi Direct is **not** used):
+
+1. **Wi-Fi Aware (`AndroidWifiAwareLinkController.kt`, `AwareChainLinkPlanner.kt`):** Peer-to-peer NAN discovery + L2 data-path IPv6/UDP transport (`MAX_CHAIN_HOPS = 4`, `AWARE_CONNECT_TIMEOUT_MS = 12_000L`, `AWARE_ZOMBIE_GRACE_MS = 6_000L`, `AWARE_BEACON_TTL_MS = 12_000L`). Primary transport where hardware supports Aware.
+2. **BLE L2CAP CoC (`AndroidBleChainLinkController.kt`, `BleChainProtocol.kt`):** Connection-oriented channel chain fallback (`BLE_AWARE_HEADSTART_GRACE_MS = 4_000L`, `BLE_CONNECT_TIMEOUT_MS = 10_000L`, `BLE_MAX_FRAME_BYTES = 1_400`, `BLE_MAX_LINKS = 2`, `BLE_MAX_LINKS_MAKE_BEFORE_BREAK = 3`).
+   - **BLE Priority Queue:** Gated behind `FeatureFlags.OFFLINE_BLE_PRIORITY_QUEUE_ENABLED` (default `false`, flip after device test). When enabled, `HELLO` and `CONTROL` frames drain ahead of a bounded voice queue so peer discovery never starves under voice load.
+3. **Shared-Wi-Fi / Hotspot UDP (`UdpMeshLink.kt`):** Broadcast/unicast UDP on port `45454` (`MeshConfig.MESH_PORT = 45454`) with `WifiManager.MulticastLock` when peers share a LAN/hotspot.
+4. **Endpoint Failover:** Gated behind `FeatureFlags.OFFLINE_VOICE_ENDPOINT_FAILOVER_ENABLED` (default `false`, flip after device test) to fail over originated voice to a secondary neighbor endpoint if primary send returns `false`.
+
+---
+
+## 7. Normative Hex Test Vectors (`ProtocolSpecVectorTest.kt`)
+
+Verified by `mobile-app/app/src/test/java/com/ridervoice/mesh/audit/ProtocolSpecVectorTest.kt` (`payloadKey = 0102...20`, `devA = 11111111-1111-4111-8111-111111111111`, `epoch = 1`, `seq = 1`, `ttl = 5`, `hop = 0`):
+
+- **VOICE (Opus 16k, 40 B payload of `0x55`, 69 B wire):**
+  ```text
+  8250111111111111111100000001000001fd1eab64dcd0c2490875ea8fb3ffc59284c325110d750f0cb032114907e9d5ad0328ac0db646c6937501d53308b213b05cdd5298
+  ```
+- **HELLO (`name = "Alice"`, `graphVersion = 1`, `neighborIds = []`, `supportedFormats = 3`):**
+  ```text
+  8850111111111111111100000001000001e35d3186fa192364b2f517c95ac4a6c9d2056296e12a707d1e9dc2dc588febe4aba0dfa967f9eb734974323657
+  ```
+- **BYE (0 B payload, 29 B wire):**
+  ```text
+  90501111111111111111000000010000017f49d34882e571ae898a49d6
+  ```
+
+### Statements Pinned by Automated Tests
+- `ProtocolConstantsDocSyncTest.kt` reads this file directly and asserts: PBKDF2 `120,000` iterations, protocol version `4` (`0x04` / `Version: 4.0.0`), header length `17` bytes (`17 Bytes Total` / `17 (Header)`), and absence of forbidden legacy phrases.
+- `ProtocolSpecVectorTest.kt` pins `MESH_PORT = 45454`, `VERSION = 4`, `HEADER_LEN = 17`, `TAG_LEN = 12`, `BYTES_PER_FRAME = 640`, `DEFAULT_ITERATIONS = 120_000`, `CODE_LENGTH = 16`, and the 3 hex vectors above.

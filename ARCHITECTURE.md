@@ -1,389 +1,198 @@
-# Architecture – Rider Voice
+# RiderVoice System Architecture
 
-This document describes the current technical architecture of the Rider Voice project. It covers the high-level system design, the internal structure of each major component, and the key data flows.
+> Verified against commit `9da1094` (2026-12-01).
+
+This document is the single authoritative architectural reference for RiderVoice (`mobile-app/` and `backend/`). Detailed subsystem specifications are linked from each section so constants and wire formats live in one place.
 
 ---
 
 ## 1. System Overview
 
 ```mermaid
-graph TB
-    subgraph Mobile["📱 Android App"]
-        App["Rider Voice App\n(Kotlin / Compose)"]
+flowchart TB
+    subgraph Riders["Android Clients (mobile-app/)"]
+        UI["Jetpack Compose UI + Hilt ViewModels"]
+        Online["LiveKitManager (WebRTC SFU)"]
+        Mesh["OfflineMeshVoiceTransport (Wi-Fi Aware / BLE L2CAP / UDP :45454)"]
+        Coord["VoiceSessionCoordinator + AutomaticSwitchStateMachine + ConvoyCoordinator"]
+        Audio["AudioDeviceRouter + AudioFocusManager + VoxEngine + VoiceAnnouncementManager"]
+        Maps["ConvoyLiveMapOverlay + ConvoyMapViewModel + RouteLegStateMachine"]
+        Invites["InviteStreamClient (SSE) + FcmService + InviteEventBus"]
+        LocalDB["Room (RideDatabase, DiagnosticsDatabase) + EncryptedSharedPreferences"]
     end
 
-    subgraph Backend["☁️ Backend (Render.com)"]
-        API["Express REST API\n(Node.js)"]
-        Prisma["Prisma ORM"]
+    subgraph Cloud["Cloud Services"]
+        API["Backend API (Node.js / Express / Prisma on Render)"]
+        PG[("PostgreSQL (Supabase)")]
+        LK["LiveKit Cloud SFU"]
+        FCM["Firebase Auth & Cloud Messaging (FCM)"]
+        GMaps["Google Maps SDK + Places / Directions REST (+ OSRM/Nominatim fallback)"]
     end
 
-    subgraph Data["🗄️ Data Layer"]
-        DB[("PostgreSQL\n(Supabase)")]
-    end
+    UI --> Coord
+    Coord --> Online
+    Coord --> Mesh
+    Online --> Audio
+    Mesh --> Audio
+    UI --> Maps
+    UI --> Invites
+    UI --> LocalDB
 
-    subgraph Auth["🔐 Firebase"]
-        FirebaseAuth["Firebase Auth\n(Google Sign-In)"]
-        FCM["Firebase Cloud\nMessaging (FCM)"]
-    end
-
-    subgraph Voice["🎙️ Voice Layer"]
-        LK["LiveKit Server\n(WebRTC)"]
-    end
-
-    subgraph Web["🌐 Web (Vercel)"]
-        NextJS["Marketing Site\n(Next.js 14)"]
-    end
-
-    App -- "REST + Firebase ID Token" --> API
-    App -- "WebRTC / WS" --> LK
-    App -- "Google Sign-In" --> FirebaseAuth
-    App -- "Push Notifications" --> FCM
-
-    API -- "Prisma queries" --> Prisma
-    Prisma --> DB
-    API -- "Admin SDK" --> FirebaseAuth
-    API -- "FCM Admin SDK" --> FCM
-    API -- "Issues JWT tokens" --> LK
+    Online <-->|"WebRTC Opus + DataChannel"| LK
+    Mesh <-->|"AES-256-GCM Protocol v4 (Peer-to-Peer)"| Mesh
+    UI <-->|"HTTPS REST"| API
+    Invites <-->|"GET /api/invites/stream (SSE)"| API
+    Maps -->|"Directions / Places"| GMaps
+    API --> PG
+    API -->|"Mint Room JWT / Webhook"| LK
+    API -->|"Data-Only High-Priority Push"| FCM
+    FCM --> Invites
 ```
 
 ---
 
-## 2. Android App Architecture
+## 2. Mobile Module & Package Map (`mobile-app/app/src/main/java/com/ridervoice/`)
 
-The app follows **MVVM + Clean Architecture** with Hilt for dependency injection.
-
-```mermaid
-graph TB
-    subgraph UI["UI Layer (Compose)"]
-        Screens["Screens\n(20 composables)"]
-        VMs["ViewModels\n(Hilt-injected)"]
-    end
-
-    subgraph Domain["Domain / Data Layer"]
-        Repos["Repositories\n(SquadRepo, RideRepo, AuthRepo)"]
-        ApiSvc["ApiService\n(Retrofit interface)"]
-        LKMgr["LiveKitManager\n(WebRTC session)"]
-        RoomDB["Room Database\n(local ride storage)"]
-        SecPrefs["SecurePreferences\n(EncryptedSharedPrefs)"]
-        UpdateMgr["UpdateManager\n(OTA updater & APK cache)"]
-        EmergNum["EmergencyNumbers\n(regional SOS resolver)"]
-    end
-
-    subgraph Services["Android Services"]
-        VoiceSvc["VoiceForegroundService\n(persistent audio + WakeLock)"]
-        MeshSvc["MeshForegroundService\n(offline mesh mic FGS)"]
-        LocSvc["LocationService\n(GPS + stationary sleep)"]
-        RideRec["RideRecorder\n(session + batched events)"]
-        MsgSvc["FcmService\n(data-only FCM + InviteEventBus)"]
-        SseClient["InviteStreamClient\n(foreground SSE + backoff)"]
-        Watchdog["ServiceWatchdog\n(crash recovery)"]
-    end
-
-    subgraph Audio["Audio Engine"]
-        AudioRouter["AudioDeviceRouter\n(BT / wired / speaker)"]
-        VoxEngine["VoxEngine\n(130Hz HPF + spectral VAD + howling guard + ADM watchdog)"]
-        PTT["HardwarePTTManager\n(headset button)"]
-        AudioFocus["AudioFocusManager"]
-        Announce["VoiceAnnouncementManager\n(offline TTS/chimes over MeshAudioCuePlayer)"]
-        Coord["VoiceSessionCoordinator &\nAudioOwnershipArbiter"]
-        Mesh["OfflineMeshVoiceTransport\n(Wi-Fi Aware + BLE L2CAP + UDP hybrid mesh)"]
-        Handoff["AutomaticSwitchStateMachine\n(8-state cellular ↔ offline fallback)"]
-    end
-
-    subgraph NavHUD["Convoy Navigation"]
-        GoogleMapHUD["ConvoyLiveMapOverlay\n(Google Maps Compose + RouteLegStateMachine)"]
-        PlacesSvc["GooglePlacesRouteService\n(Places/Directions + Nominatim/OSRM fallback)"]
-    end
-
-    Screens -- "observe state" --> VMs
-    VMs -- "call" --> Repos
-    Repos -- "HTTP" --> ApiSvc
-    Repos -- "query" --> RoomDB
-    Repos -- "read/write" --> SecPrefs
-    VMs -- "connect/disconnect" --> LKMgr
-    VMs -- "check/install" --> UpdateMgr
-    VMs -- "resolve dialer" --> EmergNum
-    LKMgr -- "audio events" --> VoiceSvc
-    VoiceSvc -- "controls" --> AudioRouter
-    AudioRouter --> VoxEngine
-    AudioRouter --> PTT
-    AudioRouter --> AudioFocus
-    AudioRouter --> Mesh
-    AudioRouter --> Handoff
-    LocSvc -- "coordinates" --> RideRec
-    LocSvc -- "live GPS" --> GoogleMapHUD
-    PlacesSvc -- "multi-leg polylines & steps" --> GoogleMapHUD
-    MsgSvc -- "invite push" --> Screens
-    SseClient -- "live SSE events" --> Screens
-    Watchdog -- "monitors" --> VoiceSvc
-    Watchdog -- "monitors" --> LocSvc
-```
+| Package | Files | Role & Key Classes |
+|---|---|---|
+| *(root)* | `App.kt`, `MainActivity.kt` | Hilt `Application` entry point; single-activity Compose host, `onNewIntent` `NAV_ROUTE` deep-link handling, locale wrapper. |
+| `announcements/` | 1 | `VoiceAnnouncementManager`, `AnnouncementCueSink`, `AnnouncementChime`, `RiderNamePronouncer` (on-device `en`/`hi`/`mr` voice cues). |
+| `audio/` | 9 | `AudioDeviceRouter`, `AudioRouteDecisionEngine`, `AudioFocusManager`, `AudioProfile`, `AudioSettingsApplier`, `HardwarePTTManager`, `VoxDetector` (+ `SpectralVoiceClassifier`, `HowlingDetector`), `VoxEngine`. |
+| `data/` | 4 | Room `RideDatabase` (`RideSessionEntity`, `RawWaypointEntity`), `SquadRepository`, `SquadSyncBus`. |
+| `di/` | 2 | `AppModule` (Retrofit, OkHttp, Room, Auth, LiveKit, Preferences), `MeshModule` (offline mesh graph, `AnnouncementCueSink` binding). |
+| `diagnostics/` | 18 | `DiagnosticsDatabase` (Room), `DiagSessionDao`/`DiagSampleDao`/`DiagOutboxDao`, `DeltaLossCalculator`, `PowerProbe`, `DiagnosticUploadWorker`, `DiagnosticApiService`. |
+| `engine/` | 1 | `OfflineRoomEnginePort` (DIP boundary isolating online UI/state from `com.ridervoice.mesh.*`). |
+| `invites/` | 2 | `InviteEventBus` (shared reactive invite event flow), `InviteStreamClient` (foreground OkHttp SSE client with backoff + `Last-Event-ID`). |
+| `mesh/` | 94 | Offline intercom subsystem: `MeshConfig`, `FeatureFlags`, `protocol/` (Packet v4, AES-GCM), `audio/` (capture, Concentus Opus, `SourceJitterBuffer`, mixer, playback), `link/` (Wi-Fi Aware, BLE L2CAP, UDP), `discovery/`, `routing/`, `forwarding/`, `switching/`, `convoy/`, `transport/`, `notification/` (`AndroidMeshAudioCuePlayer`), `ui/`. |
+| `models/` | 1 | `Models.kt` — REST DTOs for auth, lobby, invites, friends, rooms, rides, SOS. |
+| `navigation/` | 5 | `Routes`, `NavGraph`, `DeepLinkHolder`, `GooglePlacesRouteService`, `RouteLegStateMachine`. |
+| `network/` | 5 | `ApiService`, `LiveKitManager`, `ConnectionState`, `NetworkObserver`, `NetworkResilienceManager`. |
+| `permissions/` | 2 | `PermissionManager`, `MandatoryLocationGate`. |
+| `security/` | 2 | `AuthRepository`, `SecurePreferences` (self-healing `EncryptedSharedPreferences`). |
+| `services/` | 11 | `VoiceForegroundService`, `MeshForegroundService`, `FcmService`, `FcmTokenManager`, `LocationService`, `LocationPolicy`, `RideRecorder`, `ServiceWatchdog`, `SosDeliveryWorker`, `RideInviteActivity` helpers. |
+| `state/` | 4 | `ActiveRideRepository`, `RoomViewModel`, `AppEvents`, `RoomFault`. |
+| `ui/` | 72 | Compose screens (`ui/screens/`, `ui/screens/room/`, `ui/screens/map/`), ViewModels (`ui/viewmodels/`), shared components (`ui/components/`), theme/motion (`ui/theme/`). |
+| `update/` | 4 | `UpdateManager`, `AppVersion`, `ReleaseNotesParser`, `UpdateModels` (SHA-256 + signing-cert verified OTA updater). |
+| `utils/` | 7 | `Constants`, `EmergencyNumbers`, `JwtRoomClaimDecoder`, `LocaleHelper`, `Logger`, `OEMBatteryWarning`, `RvLog`. |
 
 ---
 
-## 3. Navigation Flow
+## 3. Screen & Navigation Map (`Routes.kt` & `NavGraph.kt`)
 
-```mermaid
-flowchart TD
-    Splash([SplashScreen])
+Every constant in `Routes.kt` is registered in `NavGraph.kt` (22 routes total; 0 dead/unregistered routes after Mapbox `RoutePlannerScreen` removal):
 
-    Splash -->|"not logged in"| Login([LoginScreen])
-    Splash -->|"logged in"| Home([HomeScreen])
-
-    Login -->|"sign-in success"| Home
-
-    Home --> HostSetup([HostSetupScreen])
-    Home --> InvitesInbox([InvitesInboxScreen])
-    Home --> Squad([SquadScreen])
-    Home --> Settings([SettingsScreen])
-    Home --> RideStats([RideStatsScreen])
-    Home --> DeviceSetup([DeviceSetupScreen])
-
-    subgraph "HOST PATH"
-        HostSetup -->|"convoy created"| InviteFriends([InviteFriendsScreen])
-        InviteFriends -->|"invites sent"| Lobby([LobbyScreen])
-        Lobby -->|"start ride"| DeviceSetup
-    end
-
-    subgraph "JOIN PATH"
-        InvitesInbox -->|"invite accepted"| DeviceSetup
-    end
-
-    DeviceSetup -->|"ready"| RoomScreen([RoomScreen\nActive Ride HUD])
-    RoomScreen -->|"leave ride"| Home
-    RoomScreen --> SOS([SosScreen])
-    RoomScreen --> PostRide([PostRideSummaryScreen])
-
-    subgraph "OFFLINE MESH PATH"
-        Settings -->|"offline mesh enabled"| OfflineLobby([OfflineMeshLobbyScreen\nPeer Pairing])
-        OfflineLobby -->|"session ready"| OfflineHUD([OfflineRoomScreen\nActive Mesh HUD])
-        RoomScreen -.->|"cellular loss (auto-switch)"| OfflineHUD
-        OfflineHUD -.->|"cellular recovered (handback)"| RoomScreen
-    end
-```
+| Route Constant | Pattern | Screen | Transition Policy (`RvMotion.kt`) |
+|---|---|---|---|
+| `SPLASH` | `splash` | `SplashScreen` | `TOP_LEVEL_TAB` |
+| `LOGIN` | `login` | `LoginScreen` | `TOP_LEVEL_TAB` |
+| `REGISTER` | `register` | `RegisterScreen` | `DRILL_DOWN` |
+| `HOME` | `home` | `HomeScreen` | `TOP_LEVEL_TAB` |
+| `SQUAD` | `squad` | `SquadScreen` | `TOP_LEVEL_TAB` |
+| `SQUAD_REQUESTS` | `squad_requests` | `SquadRequestsScreen` | `DRILL_DOWN` |
+| `RIDE_STATS` | `ride_stats` | `RideStatsScreen` | `TOP_LEVEL_TAB` |
+| `SETTINGS` | `settings` | `SettingsScreen` | `TOP_LEVEL_TAB` |
+| `ACCOUNT` | `account` | `AccountScreen` | `TOP_LEVEL_TAB` |
+| `HOST_SETUP` | `host_setup` | `HostSetupScreen` | `DRILL_DOWN` |
+| `INVITE_FRIENDS` | `invite_friends/{convoyName}` | `InviteFriendsScreen` | `DRILL_DOWN` |
+| `LOBBY` | `lobby/{convoyName}?name={name}` | `LobbyScreen` | `DRILL_DOWN` |
+| `INVITES_INBOX` | `invites_inbox` | `InvitesInboxScreen` | `DRILL_DOWN` |
+| `DEVICE_SETUP` | `device_setup/{convoyName}/{isHost}` | `DeviceSetupScreen` | `DRILL_DOWN` |
+| `ACTIVE_RIDE_HUD` | `active_ride_hud/{roomName}/{userName}` | `ConvoyRoomWithMapHost` (`RoomScreen` + `ConvoyLiveMapOverlay`) | `RIDE_CRITICAL` |
+| `SOS` | `sos/{roomName}` | `SosScreen` | `RIDE_CRITICAL` |
+| `POST_RIDE_SUMMARY` | `post_ride_summary` | `PostRideSummaryScreen` | `DRILL_DOWN` |
+| `JOIN_ROOM` | `join_room` | `JoinRoomScreen` | `DRILL_DOWN` |
+| `JOIN_VIA_TOKEN` | `join_via_token/{token}` | `JoinViaToken` handler → Lobby/DeviceSetup | `DRILL_DOWN` |
+| `RIDE_REPLAY` | `ride_replay/{rideId}` | `RideReplayScreen` | `DRILL_DOWN` |
+| `OFFLINE_MESH_LOBBY` | `offline_mesh_lobby` | `OfflineMeshLobbyScreen` | `RIDE_CRITICAL` |
+| `OFFLINE_MESH_HUD` | `offline_mesh_hud` | `OfflineRoomScreen` | `RIDE_CRITICAL` |
 
 ---
 
-## 4. Convoy Creation & Join Flow (Sequence)
+## 4. Online Voice Path End-to-End
 
-```mermaid
-sequenceDiagram
-    actor Host
-    actor Joiner
-    participant App as Android App
-    participant API as Backend API
-    participant DB as PostgreSQL
-    participant FCM as Firebase FCM
-    participant LK as LiveKit
-
-    Host->>App: Names convoy, taps "Create"
-    App->>API: POST /api/lobby/create
-    API->>DB: INSERT Room
-    DB-->>API: roomId
-    API-->>App: { roomId, convoyName }
-
-    Host->>App: Selects friends, taps "Invite"
-    App->>API: POST /api/invites/invite (x N)
-    API->>DB: INSERT RideInvite (PENDING)
-    API->>FCM: Send push notification to each invitee
-    FCM-->>Joiner: Push notification
-
-    Joiner->>App: Opens invite, taps "Accept"
-    App->>API: POST /api/invites/respond { status: ACCEPTED }
-    API->>DB: UPDATE RideInvite status=ACCEPTED
-
-    Host->>App: Polls LobbyScreen
-    App->>API: GET /api/lobby/:roomName/status
-    API->>DB: Query invites with status
-    API-->>App: { acceptedCount, invites[] }
-
-    Host->>App: Taps "Start Ride"
-    App->>API: POST /api/lobby/:roomName/start
-    API->>LK: Validate & issue JWT token (host)
-    API-->>App: { token, livekitUrl }
-    App->>LK: Connect (WebRTC)
-
-    Joiner->>App: Taps "Join" after accepting
-    App->>API: POST /api/lobby/join-token
-    API->>DB: Verify ACCEPTED invite
-    API->>LK: Issue JWT token (joiner)
-    API-->>App: { token, livekitUrl }
-    App->>LK: Connect (WebRTC)
-
-    Note over Host,Joiner: Both are now in the LiveKit room — PTT voice is live
-```
+1. **Token & Room Entry:** Client requests a room JWT (`POST /api/rooms/room/token` or lobby start/join flow). Server verifies membership (`ACCEPTED`), issues a 2-hour LiveKit `AccessToken` bound to canonical room `rv_<roomId>`.
+2. **Audio Routing & Focus:** `AudioDeviceRouter` + `AudioRouteDecisionEngine` select the active route (`BT_LE` / `BT_SCO` / `WIRED` / `PHONE`). `AudioFocusManager` acquires communication audio focus; `AudioProfile.forRoute(route, filterLevel)` configures NS/AEC/AGC, high-pass cutoff, bitrate, DTX, and VOX ratio.
+3. **Foreground Lifecycle:** `VoiceForegroundService` holds `FOREGROUND_SERVICE_TYPE_MICROPHONE` (+ `LOCATION` + `CONNECTED_DEVICE` dynamically per runtime permissions) and a `PARTIAL_WAKE_LOCK` capped at `4 hours` (`4 * 60 * 60 * 1000L`, `VoiceForegroundService.kt:281`).
+4. **Capture, PTT & VOX:** `LiveKitManager` publishes local Opus audio via WebRTC ADM. In VOX mode, `VoxEngine` consumes live transmit PCM from `JavaAudioDeviceModule.setSamplesReadyCallback` (with a `1 s` 0-fps watchdog falling back to `AudioRecord`) and gates transmission through `VoxDetector` (adaptive floor, optional spectral/pitch VAD, playback echo guard, and howling auto-mute).
+5. **Deep Dive:** Exact audio parameters and VOX constants live in [`docs/VOICE_AND_AUDIO.md`](docs/VOICE_AND_AUDIO.md).
 
 ---
 
-## 5. Audio Device Routing
+## 5. Offline Voice Path End-to-End (`com.ridervoice.mesh`)
 
-```mermaid
-flowchart LR
-    subgraph Inputs["Audio Input Sources"]
-        BT["Bluetooth\n(A2DP / HFP)"]
-        Wired["Wired Headset\n(3.5mm / USB-C)"]
-        PTTBtn["Hardware PTT\nButton"]
-        Speaker["Device Speaker\n(fallback)"]
-    end
-
-    AudioRouter["AudioDeviceRouter"]
-    VoxEngine["VoxEngine\n(VAD / PTT)"]
-    AudioFocus["AudioFocusManager"]
-
-    BT --> AudioRouter
-    Wired --> AudioRouter
-    PTTBtn --> AudioRouter
-    Speaker --> AudioRouter
-
-    AudioRouter --> VoxEngine
-    AudioRouter --> AudioFocus
-
-    VoxEngine -->|"audio stream"| LKManager["LiveKitManager\n(WebRTC track)"]
-
-    subgraph Fallback["Connectivity Fallback"]
-        Handoff["AutomaticSwitchStateMachine\n(cellular ↔ offline fallback)"]
-        Mesh["OfflineMeshVoiceTransport\n(ad-hoc Wi-Fi / UDP mesh)"]
-    end
-
-    LKManager -->|"poor / lost connectivity"| Handoff
-    Handoff -->|"offline active"| Mesh
+```text
+AudioRecord (16 kHz mono PCM16, 20 ms / 320 samples / 640 B)
+  → MicController (PTT / VOX gate + optional 200 ms PTT hangover)
+  → Concentus OpusEncoder (20 kbps VBR, in-band FEC ON, DTX OFF, complexity 4, <= 120 B)
+  → MeshPacketV4.encode (17 B header + ciphertext + 12 B AES-256-GCM tag, <= 150 B voice cap)
+  → ForwardingEngine (TTL=5, hopCount++, 60k dup cache, 120 pkt/s/src budget, relay suppression)
+  → Hybrid Transport: Wi-Fi Aware L2/UDP | BLE L2CAP CoC (<= 2 links, 3 MBB) | Shared-Wi-Fi UDP :45454
+  → MeshPacketV4.decode + ReplayWindow (128-bit bitmap, 24-bit wrap) + ShortIdDirectory
+  → MultiSourceJitterBufferManager (per-source 24-bit wrap, pre-roll burst resilience, Opus FEC/PLC)
+  → Saturating PCM16 Mixer → AudioTrack (16 kHz mono, dedicated URGENT_AUDIO thread)
 ```
+
+- **Key Constants (`MeshConfig.kt`):** `MESH_PORT = 45454`, `MAX_DEVICES = 6`, `DEFAULT_TTL = 5`, `MAX_HOPS = 5`, `SAMPLE_RATE = 16_000`, `FRAME_MS = 20`, `OPUS_BITRATE_BPS = 20_000`, `OPUS_COMPLEXITY = 4`, `MAX_OPUS_PAYLOAD_BYTES = 120`, `MAX_VOICE_DATAGRAM_BYTES = 150`, `DUP_CACHE_MAX_ENTRIES = 60_000`, `FORWARD_BUDGET_PER_SEC = 120`, `SESSION_LIFETIME_MS = 8 hours`.
+- **Deep Dive:** Wire layout, crypto, and test vectors live in [`docs/protocol/mesh-v2.md`](docs/protocol/mesh-v2.md); audio/jitter details live in [`docs/VOICE_AND_AUDIO.md`](docs/VOICE_AND_AUDIO.md).
 
 ---
 
-## 6. Backend Structure
+## 6. Online ↔ Offline Switching Architecture
 
-```mermaid
-graph TB
-    Client["Android App\n(Retrofit)"]
+Two cooperating state machines govern automatic switching:
 
-    subgraph Express["Express Server"]
-        MW_Rate["Rate Limiter"]
-        MW_Auth["Auth Middleware\n(verify Firebase ID token)"]
-        MW_Err["Error Middleware"]
-
-        subgraph Routes["Route Handlers"]
-            Health["/api/health"]
-            Rooms["/api/rooms\n(legacy token)"]
-            Users["/api/users\n(FCM token, profile)"]
-            Friends["/api/friends\n(list, request)"]
-            Invites["/api/invites\n(send, respond, list)"]
-            Lobby["/api/lobby\n(create, status, start, join-token)"]
-            Rides["/api/rides\n(history)"]
-        end
-
-        subgraph Services["Services"]
-            TokenSvc["tokenService\n(LiveKit JWT)"]
-            NotifSvc["notificationService\n(FCM push)"]
-        end
-    end
-
-    Client --> MW_Rate
-    MW_Rate --> MW_Auth
-    MW_Auth --> Routes
-
-    Lobby --> TokenSvc
-    Rooms --> TokenSvc
-    Invites --> NotifSvc
-
-    Routes --> Prisma["Prisma ORM"]
-    Prisma --> DB[("PostgreSQL\n(Supabase)")]
-```
+1. **Per-Device Switching (`AutomaticSwitchStateMachine` in `mesh/switching/`):**
+   - **8 States (`AutoSwitchState`):** `ONLINE`, `ONLINE_SUSPECT`, `STARTING_OFFLINE_MESH`, `OFFLINE_ACTIVE`, `ONLINE_RECOVERING`, `HANDING_BACK_TO_LIVEKIT`, `FALLBACK_UNAVAILABLE`, `SESSION_ENDED`.
+   - **Local Health Rule (`LocalHealthSignals.isTotalLoss()`):** Only confirmed total loss triggers failover (`!isValidatedInternet && !isLiveKitConnected && !isHealthProbeSuccessful`). High packet loss or high RTT alone never triggers failover (Rule W-DEGRADED).
+   - **Anti-Flapping Timers (`AntiFlappingConfig`, `SwitchingModels.kt:124-133`):**
+     - `failureConfirmationMs = 3_000L` (3 s)
+     - `recoveryStabilityMs = 4_000L` (4 s)
+     - `minDwellMs = 20_000L` (20 s)
+     - `maxTransitionsPerWindow = 3` per `windowMs = 120_000L` (120 s)
+     - `offlineRetryBaseMs = 10_000L` (10 s)
+     - `soloOfflineRecoveryDwellMs = 10_000L` (`MeshConfig.SOLO_OFFLINE_RECOVERY_DWELL_MS`)
+2. **Convoy-Wide Coordination (`ConvoyCoordinator` in `mesh/convoy/`):**
+   - Synchronizes failover and recovery across up to 6 mesh participants via encrypted `CONTROL` packets (`codeV4 = 3`, [`docs/protocol/convoy-switching-v1.md`](docs/protocol/convoy-switching-v1.md)) using monotonic `generation`, `rosterHash8`, `readinessLeaseMs = 6_000L`, `commitHoldMs = 1_500L`, and `proposalTtlMs = 6_000L` (`ConvoyProtocolConfig`, `ConvoyModels.kt:273-293`).
+3. **Audio Ownership Handoff:** `VoiceSessionCoordinator` + `AudioOwnershipArbiter` (mutex-protected) guarantee single active mic owner (`LIVEKIT` vs `OFFLINE_MESH`) with clean stop-before-start teardown.
 
 ---
 
-## 7. Data Model (Entity Relationship)
+## 7. Maps, Announcements & Live Invites (Architectural Summary)
 
-```mermaid
-erDiagram
-    User {
-        string id PK "Firebase UID"
-        string email
-        string phone
-        string handle "e.g. @NightRider99"
-        string displayName
-        string bikeModel
-        string bio
-        datetime createdAt
-    }
-
-    DeviceToken {
-        string id PK
-        string userId FK
-        string token
-        string platform "android / ios"
-        datetime updatedAt
-    }
-
-    Friendship {
-        string id PK
-        string requesterId FK
-        string addresseeId FK
-        enum status "PENDING/ACCEPTED/BLOCKED"
-        datetime createdAt
-    }
-
-    Room {
-        string id PK
-        string name "convoy name (unique)"
-        string ownerId FK
-        datetime createdAt
-    }
-
-    RideInvite {
-        string id PK
-        string roomId FK
-        string inviterId FK
-        string inviteeId FK
-        enum status "PENDING/ACCEPTED/DECLINED"
-        datetime createdAt
-    }
-
-    RideSession {
-        string id PK
-        string riderId FK
-        datetime startTime
-        datetime endTime
-        float distanceKm
-        string privacyState "PRIVATE/SQUAD/PUBLIC"
-        string routeJson "GeoJSON LineString"
-    }
-
-    ConvoyEvent {
-        string id PK
-        string rideId FK
-        string type "STOP/RECONNECT/SPLIT/HIGH_SPEED"
-        float lat
-        float lng
-        datetime timestamp
-    }
-
-    User ||--o{ DeviceToken : "has"
-    User ||--o{ Friendship : "sends"
-    User ||--o{ Friendship : "receives"
-    User ||--o{ RideInvite : "invites"
-    User ||--o{ RideInvite : "receives"
-    User ||--o{ RideSession : "records"
-    Room ||--o{ RideInvite : "has"
-    RideSession ||--o{ ConvoyEvent : "logs"
-```
+- **Multi-Leg Navigation:** `ConvoyMapViewModel` feeds GPS fixes into pure-Kotlin `RouteLegStateMachine` (`NO_ROUTE`/`TO_START`/`AT_START`/`TO_DEST`/`ARRIVED`/`OFF_ROUTE`) and renders Google Maps via `ConvoyLiveMapOverlay`. Details: [`docs/NAVIGATION_AND_MAPS.md`](docs/NAVIGATION_AND_MAPS.md).
+- **Voice Announcements:** `VoiceAnnouncementManager` formats localized (`en`/`hi`/`mr`) phrases with cooldowns and priority tiers (`P0_SOS`..`P3_INFO`), delegating playback through `AnnouncementCueSink` (implemented by `AndroidMeshAudioCuePlayer`) so online code never imports `com.ridervoice.mesh.*`. Details: [`docs/VOICE_AND_AUDIO.md`](docs/VOICE_AND_AUDIO.md).
+- **Live Invites:** `InviteStreamClient` maintains a foreground OkHttp SSE connection to `GET /api/invites/stream` (publishing into `InviteEventBus`); `FcmService` handles data-only high-priority push when backgrounded or killed; `InvitesInboxViewModel` runs polling fallback only while SSE is disconnected (`collectLatest`). Details: [`docs/BACKEND.md`](docs/BACKEND.md).
 
 ---
 
-## 8. Key Design Decisions
+## 8. Threading, Scopes & Foreground Services
 
-| Decision | Rationale |
-|----------|-----------|
-| **LiveKit for voice** | WebRTC SFU purpose-built for low-latency group audio; provides client SDK for Android |
-| **Firebase Auth as identity layer** | Handles Google OAuth and phone OTP; issues ID tokens the backend can verify with Admin SDK |
-| **Prisma + PostgreSQL (Supabase)** | Type-safe ORM; Supabase gives managed Postgres with row-level security as a future option |
-| **Token issued server-side only** | LiveKit tokens are never generated on-device; server validates invite status before issuing |
-| **Lobby before LiveKit connect** | Separates the social invite flow from the audio session — saves LiveKit capacity and avoids orphaned sessions |
-| **Room database for ride recording** | Rides are recorded locally first (works offline); can be synced to backend later |
-| **Audio device abstraction** | `AudioDeviceRouter` decouples audio source selection from the PTT/VAD engine, making it easier to add new device types |
-| **Foreground service for voice** | `VoiceForegroundService` (online) and `MeshForegroundService` (standalone offline mesh) keep audio sessions alive when the screen is off or the app is in the background |
-| **Offline mesh voice intercom** | `OfflineMeshVoiceTransport`, `VoiceSessionCoordinator`, and `AutomaticSwitchStateMachine` (8-state FSM) provide zero-infrastructure ad-hoc Wi-Fi/UDP multi-hop voice mesh on port `45454` with mutual-exclusion Audio HAL management (`AudioOwnershipArbiter`), monotonic 20ms playout pacing, and encrypted 8-hour backup session persistence (`EncryptedPrefsBackupSessionStore`) when internet connectivity drops |
-| **In-App OTA updater & bypass** | `UpdateManager` delivers reliable updates with weak-reference foreground `Activity` dispatch, avoiding Android 10–14 OEM background launch drops, with smart APK caching, signing certificate validation, and dynamic `FileProvider` URI permission grants |
-| **Regional SOS emergency resolution** | `EmergencyNumbers` resolves local emergency dispatch (e.g. 911 in US/CA, 112 in EU/India, 999 in UK, 000 in AU) using user-configured country preference (`emergency_country`) or device locale region without `TelephonyManager` carrier inspection (ensuring Google Play Protect compliance) |
-| **Convoy Live Map & Multi-Leg Routing** | Google Maps Compose + Places and Directions REST (`ConvoyLiveMapOverlay`, `ConvoyMapViewModel`, `GooglePlacesRouteService`, `RouteLegStateMachine`) handles shared convoy routes with per-rider Leg 1→Leg 2 state and offline cached Leg 2 + approximate Leg 1 fallback (Mapbox SDK removed; no Mapbox token required) |
-| **Battery & CPU optimization engine** | Opus DTX silence suppression, stationary GPS sleep (>120s parked), Compose leaf-only recomposition for VU meters, and hardware `AudioRecord` read loop suspension in PTT idle |
+| Component | Execution Context | Lifecycle & Leak Prevention |
+|---|---|---|
+| Offline Audio Capture & Playout | Dedicated single-thread executors (`Process.THREAD_PRIORITY_URGENT_AUDIO`, `OFFLINE_DEDICATED_AUDIO_THREADS_ENABLED = true`) | Shut down cleanly on `stop()`; verified 0 leaked threads across 50 start/stop cycles. |
+| Mesh Control & Switching | Coroutine scopes (`SupervisorJob` + `Dispatchers.Default`/`IO`) | Cancelled on session teardown; `MeshAutoSwitchManager` uses `inboundWakeSignal` for `< 5 ms` reaction. |
+| `VoiceForegroundService` | Main + service coroutine scope, `PARTIAL_WAKE_LOCK` (4 h cap) | Manifest types `microphone\|location\|connectedDevice`, runtime mask chosen from granted permissions. |
+| `MeshForegroundService` | Notification ID `45454` (`CHANNEL_OFFLINE_MESH`), `PARTIAL_WAKE_LOCK` (4 h cap), `WifiManager.MulticastLock` | Manifest types `microphone\|connectedDevice`; API 34 `CONNECTED_DEVICE` type gated by `OFFLINE_FGS_CONNECTED_DEVICE_TYPE_ENABLED`. |
+| `InviteStreamClient` | Process lifecycle (`ProcessLifecycleOwner` foreground-only) + OkHttp thread pool | Disconnects immediately on background; reconnects with exponential backoff + jitter + `Last-Event-ID`. |
+
+---
+
+## 9. CI Guardrails
+
+| Guardrail | Location | What It Enforces |
+|---|---|---|
+| Frozen Path & Plan Lock | `.github/scripts/mesh-commit-guard.sh` + `.github/frozen-allowlist` | Prevents unapproved edits to frozen online voice/room/backend paths and enforces `docs/plan/OFFLINE_MESH_PLAN.md` stays bit-identical to commit `4c6aa85`. |
+| Code & Doc Invariants | `.github/scripts/mesh-invariants.sh` | Rejects legacy symbols, stale TTL claims, background-location creep, debug receivers in release manifests, and enforces unit test count `>= .github/test-census-floor`. |
+| Plan Verification Matrix | `.github/plan-test-matrix.md` + `.github/workflows/build.yml` | Verifies all 37 mapped verification tests execute and pass in `testDebugUnitTest`. |
+| Release Flag DEX Check | `:app:verifyReleaseOfflineMeshFlags` + `build.yml`/`release.yml` | Inspects compiled `BuildConfig` and release APK DEX to verify `OFFLINE_MESH_BUILD_ENABLED=true` and `PER_ROOM_OFFLINE_CONFIG_ENABLED=true`. |
+
+---
+
+## 10. Backend Data Model Summary (`backend/prisma/schema.prisma`)
+
+- **Identity & Social:** `User`, `DeviceToken` (FCM tokens), `Friendship` (`FriendStatus`).
+- **Convoy & Invites:** `Room` (`RoomStatus`: `LOBBY`/`ACTIVE`/`ENDED`, join codes, offline mesh config), `RoomJoinToken`, `RideInvite` (`InviteStatus`, `InviteSource`), `RideCreateRequest` (idempotency).
+- **Ride History & Safety:** `RideSession`, `ConvoyEvent`, `EmergencyAlert`.
+- **Diagnostics & Operations:** `DiagnosticRun`, `DiagnosticParticipant`, `DiagnosticBatch`, `Waitlist`, `TesterApplication`, `admin_settings` (`user_role`).
+
+Full API routes, SSE/FCM contracts, cache rules, and deployment details live in [`docs/BACKEND.md`](docs/BACKEND.md).

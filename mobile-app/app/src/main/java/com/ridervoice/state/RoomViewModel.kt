@@ -1098,17 +1098,19 @@ class RoomViewModel private constructor(
 
     private fun detachHardwarePttCallbacks() {
         val hwCb = hardwarePttEnabledCallback
-        if (hwCb != null && voxEngine.onHardwarePttEnabledChanged === hwCb) {
+        val detachedHw = hwCb != null && voxEngine.onHardwarePttEnabledChanged === hwCb
+        if (detachedHw) {
             voxEngine.onHardwarePttEnabledChanged = null
         }
         hardwarePttEnabledCallback = null
         val mCb = micToggleCallback
-        if (mCb != null && hardwarePTTManager.onMicToggleRequest === mCb) {
+        val detachedMic = mCb != null && hardwarePTTManager.onMicToggleRequest === mCb
+        if (detachedMic) {
             hardwarePTTManager.onMicToggleRequest = null
         }
-        val hadAttachment = hwCb != null || mCb != null
         micToggleCallback = null
-        if (hadAttachment) {
+        // Only deactivate MediaSession if this RoomViewModel still owned it (never tear down a newer RoomViewModel or MeshVoxBridge)
+        if ((detachedMic || detachedHw) && hardwarePTTManager.onMicToggleRequest == null) {
             hardwarePTTManager.deactivateSession()
         }
     }

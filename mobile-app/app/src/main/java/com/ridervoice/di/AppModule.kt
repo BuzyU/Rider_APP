@@ -24,6 +24,7 @@ object AppModule {
         @Volatile private var entry: Entry? = null
         @Volatile private var forceRefreshNext: Boolean = false
         private var clearGeneration: Long = 0L
+        private var lastInvalidatedToken: String? = null
 
         val cachedToken: String? get() = entry?.token
         val expiryTime: Long get() = entry?.expiryTime ?: 0L
@@ -61,6 +62,7 @@ object AppModule {
                         if (clearGeneration == startClearGen && stillSameUser) {
                             entry = Entry(uid = uid, token = fetched, expiryTime = nowMs + 45 * 60 * 1000)
                             forceRefreshNext = false
+                            lastInvalidatedToken = null
                         }
                     }
                 }
@@ -71,9 +73,16 @@ object AppModule {
         fun markUnauthorized(failedToken: String? = null) {
             synchronized(stateLock) {
                 val current = entry
-                if (failedToken != null && current != null && current.token != failedToken) {
-                    // A newer token has already replaced the failed one; do not wipe it
-                    return
+                if (failedToken != null) {
+                    if (current != null && current.token != failedToken) {
+                        // A newer token has already replaced the failed one; do not wipe it
+                        return
+                    }
+                    if (current == null && lastInvalidatedToken == failedToken) {
+                        // Duplicate 401 for an already-invalidated token while refresh is in flight
+                        return
+                    }
+                    lastInvalidatedToken = failedToken
                 }
                 clearGeneration++
                 entry = null
@@ -86,6 +95,7 @@ object AppModule {
                 clearGeneration++
                 entry = null
                 forceRefreshNext = false
+                lastInvalidatedToken = null
             }
         }
     }
@@ -125,6 +135,9 @@ object AppModule {
                                 java.util.concurrent.TimeUnit.SECONDS
                             ).token
                         } catch (e: Exception) {
+                            if (e is InterruptedException) {
+                                Thread.currentThread().interrupt()
+                            }
                             e.printStackTrace()
                             null
                         }
@@ -150,7 +163,7 @@ object AppModule {
                 requestBuilder.addHeader("X-Country", country)
 
                 val response = chain.proceed(requestBuilder.build())
-                if (response.code == 401 && user != null) {
+                if (response.code == 401 && user != null && token != null) {
                     AuthTokenCache.markUnauthorized(token)
                 }
                 if (response.code == 426) {

@@ -225,7 +225,9 @@ class InviteStreamClient @Inject constructor(
                         }
                         if (isCurrent) {
                             val failedToken = response.request.header("Authorization")?.removePrefix("Bearer ")
-                            com.ridervoice.di.AppModule.AuthTokenCache.markUnauthorized(failedToken)
+                            if (!failedToken.isNullOrBlank()) {
+                                com.ridervoice.di.AppModule.AuthTokenCache.markUnauthorized(failedToken)
+                            }
                         }
                     }
                     Log.w(TAG, "SSE stream HTTP ${response.code}")

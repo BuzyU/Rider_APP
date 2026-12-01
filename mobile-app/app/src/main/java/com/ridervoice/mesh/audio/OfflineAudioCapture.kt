@@ -150,8 +150,29 @@ class OfflineAudioCapture(
         }
 
         if (recSource.state != AudioRecord.STATE_INITIALIZED) {
+            releaseEffects()
             runCatching { recSource.release() }
             onCaptureError("recSource state not initialized")
+            return CaptureStart.HardwareFailed
+        }
+
+        // Start recording synchronously inside @Synchronized start() before launching the reader loop,
+        // so a rapid stop() can never invoke recSource.stop()/release() before startRecording() runs.
+        try {
+            recSource.startRecording()
+        } catch (e: IllegalStateException) {
+            com.ridervoice.mesh.MeshLog.w("OfflineAudioCapture", "startRecording IllegalStateException: ${e.message}")
+            onCaptureError("IllegalStateException: ${e.message}")
+            onHardwareBusy()
+            releaseEffects()
+            runCatching { recSource.release() }
+            return CaptureStart.HardwareFailed
+        } catch (e: SecurityException) {
+            com.ridervoice.mesh.MeshLog.w("OfflineAudioCapture", "startRecording SecurityException: ${e.message}")
+            onCaptureError("SecurityException: ${e.message}")
+            onHardwareBusy()
+            releaseEffects()
+            runCatching { recSource.release() }
             return CaptureStart.HardwareFailed
         }
 
@@ -183,7 +204,6 @@ class OfflineAudioCapture(
             val frameBuf = ByteArray(MeshConfig.BYTES_PER_FRAME)
             var emptyReadCount = 0
             try {
-                recSource.startRecording()
                 while (isActive && micEnabled && gateAllowed() && canClaimAudio()) {
                     var offset = 0
                     var failed = false

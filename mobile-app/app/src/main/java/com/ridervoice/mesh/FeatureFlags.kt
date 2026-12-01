@@ -86,4 +86,29 @@ object FeatureFlags {
     /** Debug-gated extended diagnostic counters and periodic encode/decode CPU telemetry logging. */
     @Volatile
     var OFFLINE_DIAGNOSTICS_COUNTERS_ENABLED: Boolean = BuildConfig.DEBUG
+
+    // --- Iteration 2A: VOX & Feedback Prevention Feature Flags ---
+
+    /**
+     * Hardware-dependent: enables spectral speech-band ratio (300-3400 Hz vs <250 Hz rumble / >4 kHz wind)
+     * and pitch-periodicity VAD gating in VoxDetector. Ships OFF until tuned against real helmet/wind recordings.
+     */
+    @Volatile
+    var VOX_SPECTRAL_VAD_ENABLED: Boolean = false
+
+    /** Pure-logic playback echo guard: raises VOX open threshold while remote audio is playing + 150 ms echo tail (ships ON). */
+    @Volatile
+    var VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED: Boolean = true
+
+    /** Pure-logic narrowband howling detector: auto-closes mic with cooldown if sustained tonal feedback >= 600 ms is detected (ships ON). */
+    @Volatile
+    var VOX_HOWLING_AUTO_MUTE_ENABLED: Boolean = true
+
+    /** Hardware-dependent: enables 200 ms offline PTT release hangover tail (ships OFF to preserve instant PTT cutoff contract; flip after device test). */
+    @Volatile
+    var OFFLINE_PTT_HANGOVER_ENABLED: Boolean = false
+
+    /** Offline PTT release hangover duration (ms) when OFFLINE_PTT_HANGOVER_ENABLED is true. */
+    @Volatile
+    var OFFLINE_PTT_HANGOVER_MS: Long = 200L
 }

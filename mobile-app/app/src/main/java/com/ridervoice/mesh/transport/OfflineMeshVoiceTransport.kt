@@ -178,7 +178,8 @@ class OfflineMeshVoiceTransport(
                 holdMs = 950
             )
         ),
-        scope = scope
+        scope = scope,
+        clock = clock
     )
 
     private suspend fun syncMicCaptureLocked() = startMutex.withLock {
@@ -637,6 +638,7 @@ class OfflineMeshVoiceTransport(
         _currentAmplitude.value = 0f
         audioPlayback?.stop()
         audioPlayback = null
+        micController.setRemotePlaybackActive(false, clock())
         routeController?.releaseCommunicationMode()
         if (locksHeld) {
             locks.release()
@@ -701,6 +703,7 @@ class OfflineMeshVoiceTransport(
         playbackSpeakersJob = transportScope?.launch {
             aPlayback.activeSpeakers.collectLatest { speakers ->
                 _activeSpeakers.value = speakers
+                micController.setRemotePlaybackActive(speakers.isNotEmpty() && !_deafened.value, clock())
                 graphRepository?.currentSnapshot()?.let { updateProjectedPeers(it) }
             }
         }
@@ -713,6 +716,7 @@ class OfflineMeshVoiceTransport(
         routeController?.activeRoute?.value?.let { route ->
             _audioRoute.value = route
             micController.setOpenRatio(openRatioForRoute(route))
+            micController.setSpeakerRoute(route == AudioRoute.SPEAKER)
         }
 
         val txProcessor = com.ridervoice.mesh.audio.VoiceAudioProcessor(
@@ -843,6 +847,7 @@ class OfflineMeshVoiceTransport(
 
         audioPlayback?.stop()
         audioPlayback = null
+        micController.setRemotePlaybackActive(false, clock())
 
         if (locksHeld) {
             locks.release()
@@ -1034,6 +1039,9 @@ class OfflineMeshVoiceTransport(
         val prev = _deafened.value
         _deafened.value = deafened
         audioPlayback?.setDeafened(deafened)
+        if (deafened) {
+            micController.setRemotePlaybackActive(false, clock())
+        }
         if (deafened && !prev) {
             preDeafenUserMuted = micController.userMuted.value
             micController.setUserMuted(true)
@@ -1055,6 +1063,7 @@ class OfflineMeshVoiceTransport(
         _audioRoute.value = route
         routeController?.setRoute(route)
         micController.setOpenRatio(openRatioForRoute(route))
+        micController.setSpeakerRoute(route == AudioRoute.SPEAKER)
         onAudioRouteChanged(route)
     }
 

@@ -134,14 +134,23 @@ open class VoxEngine @Inject constructor(
     private val _currentAmplitude = MutableStateFlow(0f)
     val currentAmplitude: StateFlow<Float> = _currentAmplitude.asStateFlow()
 
+    private val _howlingAlert = MutableStateFlow(0L)
+    val howlingAlert: StateFlow<Long> = _howlingAlert.asStateFlow()
+
     @Volatile private var pttOverride = false
     @Volatile private var voxEnabled = true
     @Volatile private var isRunning = false
+    @Volatile var isHardwarePttEnabled: Boolean = true
+        private set
+    @Volatile var isHybridVoxMode: Boolean = true
+        private set
 
     private var pollJob: Job? = null
+    private var admWatchdogJob: Job? = null
     private var pttReleaseJob: Job? = null
     private var audioRecord: AudioRecord? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val evalLock = Any()
 
     var onMicStateChange: ((Boolean) -> Unit)? = null
 
@@ -149,6 +158,21 @@ open class VoxEngine @Inject constructor(
     @Volatile private var lastRestartTime = 0L
     private var admFramesThisSec = 0
     private var lastEvalTime = System.currentTimeMillis()
+
+    init {
+        detector.onHowlingDetected = { ts ->
+            _howlingAlert.value = ts
+            Log.w(TAG, "Acoustic howling detected; VOX auto-muted at $ts")
+        }
+    }
+
+    fun setRemotePlaybackActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        detector.setRemotePlaybackActive(active, nowMs)
+    }
+
+    fun setSpeakerRoute(speaker: Boolean) {
+        detector.setSpeakerRoute(speaker)
+    }
 
     fun setCaptureMode(mode: VoxCaptureMode) {
         evaluator.mode = mode
@@ -163,21 +187,67 @@ open class VoxEngine @Inject constructor(
     open fun start() {
         if (isRunning) return
         isRunning = true
+        lastEvalTime = System.currentTimeMillis()
         Log.d(TAG, "VOX engine starting")
 
         if (evaluator.activePath == "own") {
             startOwnAudioRecord()
+        }
+
+        // Watchdog ensures adm -> own fallback triggers even when ADM delivers 0 frames/sec
+        admWatchdogJob?.cancel()
+        admWatchdogJob = scope.launch {
+            while (isActive && isRunning) {
+                delay(1000L)
+                val now = System.currentTimeMillis()
+                if (now - lastEvalTime >= 1000L) {
+                    evaluateCapturePathTick(now, SAMPLE_RATE)
+                }
+            }
         }
     }
 
     @Synchronized
     open fun stop() {
         isRunning = false
+        admWatchdogJob?.cancel()
+        admWatchdogJob = null
         stopOwnAudioRecord()
         pttReleaseJob?.cancel()
         pttReleaseJob = null
         if (!pttOverride) closeMic()
         Log.d(TAG, "VOX engine stopped")
+    }
+
+    internal fun tickAdmWatchdogForTest(now: Long): String = evaluateCapturePathTick(now, SAMPLE_RATE)
+
+    private fun evaluateCapturePathTick(now: Long, sampleRate: Int): String {
+        val previousPath: String
+        val newPath: String
+        val frames: Int
+        synchronized(evalLock) {
+            previousPath = evaluator.activePath
+            frames = admFramesThisSec
+            newPath = evaluator.onSecondTick(frames, _isMicOpen.value, now)
+            admFramesThisSec = 0
+            lastEvalTime = now
+        }
+        RvLog.vox("path=$newPath frames_per_s=$frames mic_open=${_isMicOpen.value} switches=${evaluator.pathSwitchCount} rate=$sampleRate")
+
+        if (previousPath != newPath) {
+            Log.i(TAG, "Capture path transitioned from $previousPath to $newPath (total switches: ${evaluator.pathSwitchCount})")
+            if (newPath == "adm") {
+                stopOwnAudioRecord()
+            } else if (isRunning) {
+                scope.launch {
+                    delay(500)
+                    if (evaluator.activePath == "own" && isRunning && audioRecord == null) {
+                        startOwnAudioRecord()
+                    }
+                }
+            }
+        }
+        return newPath
     }
 
     private fun startOwnAudioRecord() {
@@ -239,12 +309,12 @@ open class VoxEngine @Inject constructor(
 
                     if (voxEnabled && !pttOverride && evaluator.activePath == "own") {
                         if (!_isMicOpen.value) {
-                            when (detector.evaluate(rms, now, false, frameMs)) {
+                            when (detector.evaluateWithFrame(frame, read, SAMPLE_RATE, rms, now, false, frameMs)) {
                                 VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
                                 else -> {}
                             }
                         } else {
-                            when (detector.evaluate(rms, now, true, frameMs)) {
+                            when (detector.evaluateWithFrame(frame, read, SAMPLE_RATE, rms, now, true, frameMs)) {
                                 VoxDetector.Decision.CLOSE -> closeMic()
                                 else -> {}
                             }
@@ -276,29 +346,14 @@ open class VoxEngine @Inject constructor(
     fun onTxFrame(pcmBytes: ByteArray, sampleRate: Int = 16000) {
         val now = System.currentTimeMillis()
         lastTxFrameTime = now
-        evaluator.onAdmFrameReceived(now)
-        admFramesThisSec++
-
-        if (now - lastEvalTime >= 1000L) {
-            val previousPath = evaluator.activePath
-            val newPath = evaluator.onSecondTick(admFramesThisSec, _isMicOpen.value, now)
-            RvLog.vox("path=$newPath frames_per_s=$admFramesThisSec mic_open=${_isMicOpen.value} switches=${evaluator.pathSwitchCount} rate=$sampleRate")
-            admFramesThisSec = 0
-            lastEvalTime = now
-
-            if (previousPath != newPath) {
-                Log.i(TAG, "Capture path transitioned from $previousPath to $newPath (total switches: ${evaluator.pathSwitchCount})")
-                if (newPath == "adm") {
-                    stopOwnAudioRecord()
-                } else if (isRunning) {
-                    scope.launch {
-                        delay(500)
-                        if (evaluator.activePath == "own" && isRunning && audioRecord == null) {
-                            startOwnAudioRecord()
-                        }
-                    }
-                }
-            }
+        val shouldTick: Boolean
+        synchronized(evalLock) {
+            evaluator.onAdmFrameReceived(now)
+            admFramesThisSec++
+            shouldTick = now - lastEvalTime >= 1000L
+        }
+        if (shouldTick) {
+            evaluateCapturePathTick(now, sampleRate)
         }
 
         val numSamples = pcmBytes.size / 2
@@ -324,13 +379,13 @@ open class VoxEngine @Inject constructor(
             }
             if (!_isMicOpen.value) {
                 if (evaluator.activePath == "adm") {
-                    when (detector.evaluate(rms, now, isOpen = false, frameDurationMs = frameMs)) {
+                    when (detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = false, frameDurationMs = frameMs)) {
                         VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
                         else -> {}
                     }
                 }
             } else {
-                when (detector.evaluate(rms, now, isOpen = true, frameDurationMs = frameMs)) {
+                when (detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = true, frameDurationMs = frameMs)) {
                     VoxDetector.Decision.CLOSE -> closeMic()
                     else -> {}
                 }
@@ -356,11 +411,13 @@ open class VoxEngine @Inject constructor(
     }
 
     fun setHardwarePttEnabled(enabled: Boolean) {
-        // preserved for compatibility
+        isHardwarePttEnabled = enabled
+        RvLog.vox("hardware_ptt_enabled=$enabled")
     }
 
     fun setHybridVoxMode(enabled: Boolean) {
-        // preserved for compatibility
+        isHybridVoxMode = enabled
+        RvLog.vox("hybrid_vox_mode=$enabled")
     }
 
     fun setVoxEnabled(enabled: Boolean) {

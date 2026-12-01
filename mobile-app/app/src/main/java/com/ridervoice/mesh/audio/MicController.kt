@@ -36,6 +36,8 @@ interface MicController {
         get() = DEFAULT_FALSE
     val noiseFloor: StateFlow<Float>
         get() = DEFAULT_FLOOR
+    val howlingAlert: StateFlow<Long>
+        get() = DEFAULT_ZERO_LONG
     var onPreRollFrames: ((List<ByteArray>) -> Unit)?
         get() = null
         set(_) {}
@@ -49,6 +51,8 @@ interface MicController {
     fun setSensitivity(sensitivity: Float) {}
     fun setOpenRatio(ratio: Float) {}
     fun setSpeedKmh(kmh: Float) {}
+    fun setRemotePlaybackActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {}
+    fun setSpeakerRoute(speaker: Boolean) {}
     fun shouldTransmitPcmFrame(pcm: ByteArray, nowMs: Long = System.currentTimeMillis()): Boolean
     fun reset(resetVoxPreference: Boolean = false) // called from transport.stop()
     fun close() {}
@@ -56,6 +60,7 @@ interface MicController {
     companion object {
         private val DEFAULT_FALSE = MutableStateFlow(false)
         private val DEFAULT_FLOOR = MutableStateFlow(200f)
+        private val DEFAULT_ZERO_LONG = MutableStateFlow(0L)
     }
 }
 
@@ -64,7 +69,8 @@ class MicControllerImpl(
     private val applyCapture: suspend (Boolean) -> Unit,    // transport-internal start/stop of AudioRecord
     private val voxDetector: VoxDetector = VoxDetector(),
     private val scope: CoroutineScope,
-    initialVoxEnabled: Boolean = false
+    initialVoxEnabled: Boolean = false,
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) : MicController {
     private val _toggle = MutableStateFlow(false)
     override val micToggleOn: StateFlow<Boolean> = _toggle.asStateFlow()
@@ -83,6 +89,19 @@ class MicControllerImpl(
 
     private val _noiseFloor = MutableStateFlow(voxDetector.floor)
     override val noiseFloor: StateFlow<Float> = _noiseFloor.asStateFlow()
+
+    private val _howlingAlert = MutableStateFlow(0L)
+    override val howlingAlert: StateFlow<Long> = _howlingAlert.asStateFlow()
+
+    @Volatile private var pttHangoverUntilMs: Long = 0L
+    @Volatile private var lastFrameNowMs: Long = 0L
+
+    init {
+        voxDetector.onHowlingDetected = { ts ->
+            _howlingAlert.value = ts
+            _armed.value = false
+        }
+    }
 
     @Volatile private var routeOpenRatio: Float = voxDetector.cfg.openRatio
     @Volatile private var userOpenRatioOffset: Float = 0f
@@ -149,7 +168,20 @@ class MicControllerImpl(
     }
 
     override fun setPttPressed(pressed: Boolean) {
+        val wasPressed = _ptt.value
         _ptt.value = pressed
+        if (pressed) {
+            pttHangoverUntilMs = 0L
+        } else if (wasPressed) {
+            val now = if (lastFrameNowMs > 0L) lastFrameNowMs else clock()
+            val hangoverMs = if (com.ridervoice.mesh.FeatureFlags.OFFLINE_PTT_HANGOVER_ENABLED) {
+                com.ridervoice.mesh.FeatureFlags.OFFLINE_PTT_HANGOVER_MS.coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            pttHangoverUntilMs = if (hangoverMs > 0L) now + hangoverMs else 0L
+            voxDetector.onPttRelease(now)
+        }
         publish()
     }
 
@@ -169,6 +201,7 @@ class MicControllerImpl(
         if (muted) {
             _toggle.value = false
             _armed.value = false
+            pttHangoverUntilMs = 0L
             preRollBuffer.clear()
         }
         publish()
@@ -189,11 +222,27 @@ class MicControllerImpl(
         voxDetector.setSpeedKmh(kmh)
     }
 
+    override fun setRemotePlaybackActive(active: Boolean, nowMs: Long) {
+        voxDetector.setRemotePlaybackActive(active, nowMs)
+    }
+
+    override fun setSpeakerRoute(speaker: Boolean) {
+        voxDetector.setSpeakerRoute(speaker)
+    }
+
     @Synchronized
     override fun shouldTransmitPcmFrame(pcm: ByteArray, nowMs: Long): Boolean {
+        lastFrameNowMs = nowMs
         if (_ptt.value) {
             preRollBuffer.clear()
             return true
+        }
+        if (pttHangoverUntilMs > 0L) {
+            if (nowMs < pttHangoverUntilMs && audioEnabled()) {
+                preRollBuffer.clear()
+                return true
+            }
+            pttHangoverUntilMs = 0L
         }
         if (_userMuted.value) {
             _armed.value = false
@@ -243,6 +292,8 @@ class MicControllerImpl(
         _toggle.value = false
         _ptt.value = false
         _userMuted.value = false
+        pttHangoverUntilMs = 0L
+        lastFrameNowMs = 0L
         if (resetVoxPreference) {
             _vox.value = false
         }

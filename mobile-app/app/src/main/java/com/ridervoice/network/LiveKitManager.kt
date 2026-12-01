@@ -651,7 +651,11 @@ class LiveKitManager @Inject constructor(
 
     fun applyRouteOptions(device: AudioDevice) {
         currentAudioDevice = device
+        voxEngine.setSpeakerRoute(device is AudioDevice.Speakerphone)
         val newOptions = buildAudioTrackOptions(device)
+        com.ridervoice.utils.RvLog.vox(
+            "route_audio device=${device.javaClass.simpleName} aec=${newOptions.echoCancellation} ns=${newOptions.noiseSuppression} agc=${newOptions.autoGainControl}"
+        )
         val currentTrack = localAudioTrack
         val now = System.currentTimeMillis()
 
@@ -718,6 +722,9 @@ class LiveKitManager @Inject constructor(
 
     fun setDeafened(d: Boolean) {
         _deafened.value = d
+        if (d) {
+            voxEngine.setRemotePlaybackActive(false)
+        }
         applyDeafen()
         scope.launch { applyMic() }
     }
@@ -952,6 +959,12 @@ class LiveKitManager @Inject constructor(
             is RoomEvent.ActiveSpeakersChanged -> {
                 val speaker = event.speakers.firstOrNull()?.identity?.value
                 _activeSpeaker.value = if (!speaker.isNullOrBlank()) speaker else null
+                val localId = room?.localParticipant?.identity?.value
+                val remoteSpeaking = event.speakers.any { p ->
+                    val id = p.identity?.value
+                    !id.isNullOrBlank() && id != localId
+                }
+                voxEngine.setRemotePlaybackActive(remoteSpeaking && !_deafened.value)
             }
             else -> {}
         }

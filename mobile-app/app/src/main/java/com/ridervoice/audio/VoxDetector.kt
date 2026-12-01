@@ -14,7 +14,14 @@ data class VoxConfig(
     val floorUpTauMs: Int = 2500,
     val floorDownTauMs: Int = 500,
     val maxOpenWithoutSpeechMs: Int = 8000,
-    val hpCutoffHz: Float = 130f
+    val hpCutoffHz: Float = 130f,
+    val enableSpectralVad: Boolean = false,
+    val enableHowlingGuard: Boolean = true,
+    val playbackGuardEchoTailMs: Long = 150L,
+    val playbackGuardSpeakerMultiplier: Float = 2.4f,
+    val playbackGuardHeadsetMultiplier: Float = 1.35f,
+    val howlingSustainedMs: Long = 600L,
+    val howlingCooldownMs: Long = 2000L
 )
 
 class NoiseFloorTracker(private val cfg: VoxConfig) {
@@ -112,6 +119,228 @@ class BiquadHighPass(private val cutoffHz: Float = 130f, private val q: Float = 
     }
 }
 
+/**
+ * Pure-Kotlin, zero-dependency spectral and pitch voice activity classifier.
+ * Separates human vocal energy (300-3400 Hz + 85-350 Hz pitch periodicity) from
+ * motorcycle engine rumble (< 250 Hz) and broadband helmet wind noise (> 4 kHz / aperiodic).
+ */
+data class SpectralFeatures(
+    val speechBandRatio: Float,
+    val lowBandRatio: Float,
+    val highBandRatio: Float,
+    val pitchPeriodicity: Float,
+    val zcr: Float,
+    val isSpeechLike: Boolean
+)
+
+class SpectralVoiceClassifier {
+    companion object {
+        private val LOW_FREQS = doubleArrayOf(80.0, 140.0, 210.0)
+        private val SPEECH_FREQS = doubleArrayOf(380.0, 620.0, 950.0, 1350.0, 1850.0, 2400.0, 3050.0)
+        private val HIGH_FREQS = doubleArrayOf(4500.0, 5600.0, 6800.0)
+    }
+
+    fun analyze(frame: ShortArray, count: Int, sampleRate: Int): SpectralFeatures {
+        if (count < 32 || sampleRate <= 0) {
+            return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
+        }
+        val step = (sampleRate / 16000).coerceAtLeast(1)
+        val effRate = sampleRate.toDouble() / step
+        val n = count / step
+        if (n < 32) return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
+
+        // Compute mean-removed float signal & ZCR
+        var mean = 0.0
+        var idx = 0
+        for (k in 0 until n) {
+            mean += frame[idx].toDouble()
+            idx += step
+        }
+        mean /= n
+
+        val x = DoubleArray(n)
+        var zc = 0
+        var prev = 0.0
+        idx = 0
+        for (k in 0 until n) {
+            val v = frame[idx].toDouble() - mean
+            x[k] = v
+            if (k > 0 && ((v >= 0.0 && prev < 0.0) || (v < 0.0 && prev >= 0.0))) {
+                zc++
+            }
+            prev = v
+            idx += step
+        }
+        val zcr = zc.toFloat() / (n - 1).coerceAtLeast(1)
+
+        val lowPower = bandPower(x, n, effRate, LOW_FREQS)
+        val speechPower = bandPower(x, n, effRate, SPEECH_FREQS)
+        val highPower = bandPower(x, n, effRate, HIGH_FREQS)
+        val total = (lowPower + speechPower + highPower).coerceAtLeast(1e-6)
+
+        val speechRatio = (speechPower / total).toFloat()
+        val lowRatio = (lowPower / total).toFloat()
+        val highRatio = (highPower / total).toFloat()
+
+        // Decimated normalized autocorrelation over human pitch range (85..350 Hz)
+        val pitchStep = 2
+        val pitchRate = effRate / pitchStep
+        val pn = n / pitchStep
+        val minLag = (pitchRate / 350.0).toInt().coerceAtLeast(4)
+        val maxLag = (pitchRate / 85.0).toInt().coerceAtMost(pn / 2)
+        var maxPitchCorr = 0.0
+        if (maxLag > minLag) {
+            for (lag in minLag..maxLag step 2) {
+                var num = 0.0
+                var e1 = 0.0
+                var e2 = 0.0
+                var i = 0
+                val limit = pn - lag
+                while (i < limit) {
+                    val a = x[i * pitchStep]
+                    val b = x[(i + lag) * pitchStep]
+                    num += a * b
+                    e1 += a * a
+                    e2 += b * b
+                    i++
+                }
+                val denom = kotlin.math.sqrt(e1 * e2)
+                if (denom > 1e-6) {
+                    val corr = num / denom
+                    if (corr > maxPitchCorr) maxPitchCorr = corr
+                }
+            }
+        }
+        val pitchPeriodicity = maxPitchCorr.toFloat().coerceIn(0f, 1f)
+
+        // Decision rule:
+        // 1. Reject dominant low-frequency engine rumble unless strong speech formants are also present
+        // 2. Reject aperiodic broadband wind hiss (high ZCR / high-band without vocal formants or pitch)
+        // 3. Accept voiced speech (pitch + speech band) or unvoiced speech fricatives/plosives (strong speech band, moderate ZCR)
+        val isEngineRumble = lowRatio > 0.58f && speechRatio < 0.34f
+        val isBroadbandWind = pitchPeriodicity < 0.24f && (highRatio > 0.30f || zcr > 0.36f) && speechRatio < 0.55f
+        val voicedSpeech = speechRatio >= 0.34f && pitchPeriodicity >= 0.28f && lowRatio <= 0.62f
+        val unvoicedSpeech = speechRatio >= 0.54f && lowRatio < 0.35f && highRatio < 0.32f && zcr in 0.04f..0.34f
+
+        val speechLike = !isEngineRumble && !isBroadbandWind && (voicedSpeech || unvoicedSpeech)
+        return SpectralFeatures(
+            speechBandRatio = speechRatio,
+            lowBandRatio = lowRatio,
+            highBandRatio = highRatio,
+            pitchPeriodicity = pitchPeriodicity,
+            zcr = zcr,
+            isSpeechLike = speechLike
+        )
+    }
+
+    private fun bandPower(x: DoubleArray, n: Int, sampleRate: Double, freqs: DoubleArray): Double {
+        var sum = 0.0
+        var count = 0
+        for (f in freqs) {
+            if (f >= sampleRate * 0.45) continue
+            val w = 2.0 * Math.PI * f / sampleRate
+            val coeff = 2.0 * kotlin.math.cos(w)
+            var s1 = 0.0
+            var s2 = 0.0
+            for (i in 0 until n) {
+                val s0 = x[i] + coeff * s1 - s2
+                s2 = s1
+                s1 = s0
+            }
+            val magSq = (s1 * s1 + s2 * s2 - coeff * s1 * s2).coerceAtLeast(0.0)
+            sum += magSq / (n.toDouble() * n.toDouble())
+            count++
+        }
+        return if (count > 0) sum / count else 0.0
+    }
+}
+
+/**
+ * Pure-Kotlin narrowband acoustic feedback (howling) detector.
+ * Detects sustained (> sustainedMs) high-Q sinusoidal feedback tones (500-4000 Hz)
+ * by combining high feedback-band autocorrelation (> 0.86) with sinusoidal crest factor (1.15..1.80).
+ */
+class HowlingDetector(private val sustainedMs: Long = 600L) {
+    private var tonalAccumMs = 0L
+
+    fun reset() {
+        tonalAccumMs = 0L
+    }
+
+    fun inspect(frame: ShortArray, count: Int, sampleRate: Int, frameDurationMs: Long): Boolean {
+        if (count < 32 || sampleRate <= 0) {
+            tonalAccumMs = 0L
+            return false
+        }
+        val step = (sampleRate / 16000).coerceAtLeast(1)
+        val effRate = sampleRate.toDouble() / step
+        val n = count / step
+        if (n < 32) return false
+
+        var sumSq = 0.0
+        var maxAbs = 0.0
+        var mean = 0.0
+        var idx = 0
+        for (k in 0 until n) {
+            mean += frame[idx].toDouble()
+            idx += step
+        }
+        mean /= n
+
+        val x = DoubleArray(n)
+        idx = 0
+        for (k in 0 until n) {
+            val v = frame[idx].toDouble() - mean
+            x[k] = v
+            sumSq += v * v
+            val a = kotlin.math.abs(v)
+            if (a > maxAbs) maxAbs = a
+            idx += step
+        }
+        val rms = kotlin.math.sqrt(sumSq / n)
+        if (rms < 300.0) {
+            tonalAccumMs = (tonalAccumMs - frameDurationMs * 2).coerceAtLeast(0L)
+            return false
+        }
+        val crestFactor = maxAbs / rms
+
+        // Feedback howling frequencies: 500..4000 Hz -> lags effRate/4000 .. effRate/500
+        val minLag = (effRate / 4000.0).toInt().coerceAtLeast(3)
+        val maxLag = (effRate / 500.0).toInt().coerceAtMost(n / 2)
+        var maxCorr = 0.0
+        for (lag in minLag..maxLag) {
+            var num = 0.0
+            var e1 = 0.0
+            var e2 = 0.0
+            val limit = n - lag
+            for (i in 0 until limit) {
+                val a = x[i]
+                val b = x[i + lag]
+                num += a * b
+                e1 += a * a
+                e2 += b * b
+            }
+            val denom = kotlin.math.sqrt(e1 * e2)
+            if (denom > 1e-6) {
+                val corr = num / denom
+                if (corr > maxCorr) maxCorr = corr
+            }
+        }
+
+        val isTonalFeedback = maxCorr >= 0.86 && crestFactor in 1.15..1.85
+        if (isTonalFeedback) {
+            tonalAccumMs += frameDurationMs
+            if (tonalAccumMs >= sustainedMs) {
+                tonalAccumMs = 0L
+                return true
+            }
+        } else {
+            tonalAccumMs = (tonalAccumMs - frameDurationMs * 2).coerceAtLeast(0L)
+        }
+        return false
+    }
+}
+
 class VoxDetector(
     val cfg: VoxConfig = VoxConfig(),
     initialSampleRate: Int = 16000
@@ -130,9 +359,22 @@ class VoxDetector(
 
     private val filter = BiquadHighPass(cfg.hpCutoffHz, 0.707f)
     private val floorTracker = NoiseFloorTracker(cfg)
+    private val spectralClassifier = SpectralVoiceClassifier()
+    private val howlingDetector = HowlingDetector(cfg.howlingSustainedMs)
 
     @Volatile var openRatio = cfg.openRatio
     @Volatile var speedExtra = 1.0f
+    @Volatile var remotePlaybackActive: Boolean = false
+        private set
+    @Volatile var isSpeakerRoute: Boolean = false
+        private set
+    @Volatile private var remotePlaybackStoppedAtMs: Long = 0L
+    @Volatile private var howlingCooldownUntilMs: Long = 0L
+    var onHowlingDetected: ((Long) -> Unit)? = null
+    @Volatile var lastSpectralFeatures: SpectralFeatures? = null
+        private set
+    @Volatile var howlingTriggerCount: Int = 0
+        private set
 
     val floor: Float get() = floorTracker.floor
 
@@ -159,6 +401,31 @@ class VoxDetector(
 
     val openThreshold: Float get() = floor * openRatio * speedExtra
     val closeThreshold: Float get() = floor * cfg.closeRatio * speedExtra
+
+    fun effectiveOpenThreshold(now: Long): Float {
+        val base = openThreshold
+        if (!com.ridervoice.mesh.FeatureFlags.VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED) return base
+        val inGuard = remotePlaybackActive ||
+            (remotePlaybackStoppedAtMs > 0L && now >= remotePlaybackStoppedAtMs &&
+                (now - remotePlaybackStoppedAtMs) < cfg.playbackGuardEchoTailMs)
+        if (!inGuard) return base
+        val mult = if (isSpeakerRoute) cfg.playbackGuardSpeakerMultiplier else cfg.playbackGuardHeadsetMultiplier
+        return base * mult
+    }
+
+    @Synchronized
+    fun setRemotePlaybackActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        if (remotePlaybackActive && !active) {
+            remotePlaybackStoppedAtMs = nowMs
+        } else if (active) {
+            remotePlaybackStoppedAtMs = 0L
+        }
+        remotePlaybackActive = active
+    }
+
+    fun setSpeakerRoute(speaker: Boolean) {
+        isSpeakerRoute = speaker
+    }
 
     fun setSpeedKmh(kmh: Float) {
         speedExtra = when {
@@ -187,13 +454,24 @@ class VoxDetector(
     private var wasBelowClose = false
 
     @Synchronized
-    fun evaluate(rms: Float, now: Long, isOpen: Boolean, frameDurationMs: Long = cfg.analysisMs.toLong()): Decision {
+    fun evaluate(
+        rms: Float,
+        now: Long,
+        isOpen: Boolean,
+        frameDurationMs: Long = cfg.analysisMs.toLong(),
+        speechLike: Boolean = true
+    ): Decision {
+        val effOpenThr = effectiveOpenThreshold(now)
         if (!isOpen) {
+            if (now < howlingCooldownUntilMs) {
+                attackAccumMs = 0L
+                return Decision.NONE
+            }
             if (rms < closeThreshold) {
                 isUnmodulatedHighNoise = false
                 consecutiveFlatWindows = 0
             }
-            if (rms >= openThreshold) {
+            if (rms >= effOpenThr && speechLike) {
                 attackAccumMs += frameDurationMs
                 if (attackAccumMs >= cfg.attackMs) {
                     lastSpeechTime = now
@@ -209,8 +487,9 @@ class VoxDetector(
                     isUnmodulatedHighNoise = false
                     consecutiveFlatWindows = 0
                     attackAccumMs = 0L
-                    com.ridervoice.utils.RvLog.vox("open floor=$floor thr=$openThreshold speed=$speedExtra")
-                    com.ridervoice.utils.RvLog.recordGateOpen(floor, openThreshold, speedExtra)
+                    howlingDetector.reset()
+                    com.ridervoice.utils.RvLog.vox("open floor=$floor thr=$effOpenThr speed=$speedExtra")
+                    com.ridervoice.utils.RvLog.recordGateOpen(floor, effOpenThr, speedExtra)
                     return Decision.OPEN
                 }
             } else {
@@ -265,6 +544,7 @@ class VoxDetector(
                 }
                 if (holdElapsed >= cfg.holdMs) {
                     lastTalkspurtLongestSilenceMs = currentTalkspurtLongestSilenceMs
+                    howlingDetector.reset()
                     com.ridervoice.utils.RvLog.vox("close floor=$floor thr=$closeThreshold hold=$holdElapsed longestSilence=$currentTalkspurtLongestSilenceMs")
                     com.ridervoice.utils.RvLog.recordGateClose(
                         reason = "hold_expiry",
@@ -280,6 +560,7 @@ class VoxDetector(
             // Max open guard: if OPEN continuously without modulation or inter-word dips for maxOpenWithoutSpeechMs, force close
             if (now - openStartTime >= cfg.maxOpenWithoutSpeechMs) {
                 lastTalkspurtLongestSilenceMs = currentTalkspurtLongestSilenceMs
+                howlingDetector.reset()
                 com.ridervoice.utils.RvLog.vox("close max_open_guard=true floor=$floor longestSilence=$currentTalkspurtLongestSilenceMs")
                 com.ridervoice.utils.RvLog.recordGateClose(
                     reason = "max_open_guard",
@@ -292,6 +573,65 @@ class VoxDetector(
             }
         }
         return Decision.NONE
+    }
+
+    /**
+     * Full frame evaluation combining RMS envelope, optional spectral/pitch VAD (flag-gated),
+     * and narrowband acoustic howling auto-mute guard.
+     */
+    @Synchronized
+    fun evaluateWithFrame(
+        pcm: ShortArray,
+        count: Int,
+        sampleRate: Int,
+        rms: Float,
+        nowMs: Long,
+        isOpen: Boolean,
+        frameDurationMs: Long = ((count * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
+    ): Decision {
+        val useHowlingGuard = cfg.enableHowlingGuard && com.ridervoice.mesh.FeatureFlags.VOX_HOWLING_AUTO_MUTE_ENABLED
+        if (isOpen && useHowlingGuard && rms >= closeThreshold) {
+            if (howlingDetector.inspect(pcm, count, sampleRate, frameDurationMs)) {
+                howlingTriggerCount++
+                howlingCooldownUntilMs = nowMs + cfg.howlingCooldownMs
+                attackAccumMs = 0L
+                lastTalkspurtLongestSilenceMs = currentTalkspurtLongestSilenceMs
+                com.ridervoice.utils.RvLog.vox("close howling_guard=true floor=$floor rms=$rms cooldownMs=${cfg.howlingCooldownMs}")
+                com.ridervoice.utils.RvLog.recordGateClose(
+                    reason = "howling_guard",
+                    floor = floor,
+                    threshold = closeThreshold,
+                    durationMs = (nowMs - talkspurtOpenedAt).coerceAtLeast(0L),
+                    longestSilenceMs = currentTalkspurtLongestSilenceMs
+                )
+                onHowlingDetected?.invoke(nowMs)
+                return Decision.CLOSE
+            }
+        } else if (!isOpen) {
+            howlingDetector.reset()
+        }
+
+        val useSpectral = cfg.enableSpectralVad || com.ridervoice.mesh.FeatureFlags.VOX_SPECTRAL_VAD_ENABLED
+        val effOpenThr = effectiveOpenThreshold(nowMs)
+        var effectiveRms = rms
+        val speechLike = if (useSpectral && !isOpen && rms >= effOpenThr * 0.80f) {
+            val feat = spectralClassifier.analyze(pcm, count, sampleRate)
+            lastSpectralFeatures = feat
+            if (!feat.isSpeechLike) {
+                // Non-speech high energy (wind gust / engine rev) can safely adapt the noise floor
+                floorTracker.update(rms, frameDurationMs.toInt())
+                false
+            } else {
+                // Strong voiced pitch confirmation allows reliable opening down to 80% of base RMS threshold in wind
+                if (rms < effOpenThr && feat.pitchPeriodicity >= 0.32f && feat.speechBandRatio >= 0.36f) {
+                    effectiveRms = effOpenThr
+                }
+                true
+            }
+        } else {
+            true
+        }
+        return evaluate(effectiveRms, nowMs, isOpen, frameDurationMs, speechLike = speechLike)
     }
 
     /**
@@ -313,7 +653,7 @@ class VoxDetector(
         val r = rms(pcm, pcm.size, sampleRate)
         val frameMs = ((pcm.size * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
         maybeUpdateFloor(r, frameMs.toInt(), isOpen)
-        return evaluate(r, nowMs, isOpen, frameMs)
+        return evaluateWithFrame(pcm, pcm.size, sampleRate, r, nowMs, isOpen, frameMs)
     }
 
     @Synchronized
@@ -321,6 +661,12 @@ class VoxDetector(
         lastSpeechTime = now
         openStartTime = now
         attackAccumMs = 0L
+        howlingDetector.reset()
+        if (now == 0L) {
+            remotePlaybackActive = false
+            remotePlaybackStoppedAtMs = 0L
+            howlingCooldownUntilMs = 0L
+        }
     }
 
     @Synchronized

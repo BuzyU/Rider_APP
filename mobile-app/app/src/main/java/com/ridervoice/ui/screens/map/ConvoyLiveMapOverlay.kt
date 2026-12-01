@@ -1052,7 +1052,11 @@ private fun HostedRouteBanner(
     val localizedLegInstruction = when {
         route.legState == RouteLegState.ARRIVED -> stringResource(R.string.map_instr_arrived)
         route.legState == RouteLegState.AT_START -> stringResource(R.string.map_instr_at_start)
-        route.legState == RouteLegState.OFF_ROUTE -> stringResource(R.string.map_instr_off_route)
+        route.legState == RouteLegState.OFF_ROUTE -> if (route.isOfflineRoute) {
+            stringResource(R.string.map_instr_off_route_offline)
+        } else {
+            stringResource(R.string.map_instr_off_route)
+        }
         route.isApproximateLeg1 -> {
             val distM = route.activeLegTargetMeters
             val deg = route.activeLegBearingDeg

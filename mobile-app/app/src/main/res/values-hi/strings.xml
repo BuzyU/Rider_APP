@@ -1043,6 +1043,7 @@
     <string name="map_instr_arrived">गंतव्य पर पहुंच गए</string>
     <string name="map_instr_at_start">प्रारंभ बिंदु पर पहुंच गए</string>
     <string name="map_instr_off_route">मार्ग से भटके · नया रास्ता खोज रहे हैं…</string>
+    <string name="map_instr_off_route_offline">मार्ग से भटके (ऑफ़लाइन)</string>
     <string name="map_instr_approx_to_start">अनुमानित: %1$s दिशा · प्रारंभ बिंदु %2$s</string>
     <string name="map_instr_approx_generic">अनुमानित: प्रारंभ बिंदु की ओर चलें</string>
     <string name="settings_section_announcements">आवाज़ घोषणाएं</string>

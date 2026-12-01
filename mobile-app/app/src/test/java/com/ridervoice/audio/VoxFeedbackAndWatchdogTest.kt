@@ -168,7 +168,8 @@ class VoxFeedbackAndWatchdogTest {
             0.01f
         )
 
-        // 48 kHz boxcar-decimated spectral analysis must recognize multi-formant voiced speech cleanly
+        // 48 kHz boxcar-decimated spectral analysis must recognize multi-formant voiced speech
+        // even in the presence of a 16 kHz alias tone (which 3-point boxcar nulls)
         val classifier = SpectralVoiceClassifier()
         val pcm48k = ShortArray(960) { i ->
             val t = i / 48000.0
@@ -176,9 +177,42 @@ class VoxFeedbackAndWatchdogTest {
                 4500.0 * sin(2.0 * PI * 380.0 * t) +
                 4200.0 * sin(2.0 * PI * 620.0 * t) +
                 3600.0 * sin(2.0 * PI * 950.0 * t) +
-                2800.0 * sin(2.0 * PI * 1350.0 * t)).toInt().toShort()
+                2800.0 * sin(2.0 * PI * 1350.0 * t) +
+                6000.0 * sin(2.0 * PI * 16000.0 * t)).toInt().toShort()
         }
         val feat = classifier.analyze(pcm48k, pcm48k.size, 48000)
-        assertTrue("48 kHz boxcar-decimated speech must classify as speech-like", feat.isSpeechLike)
+        assertTrue("48 kHz boxcar-decimated speech with 16 kHz alias must classify as speech-like", feat.isSpeechLike)
+
+        // R2-M5: Default VoxDetector() must NOT fire howling auto-mute when feature flag defaults false
+        val defaultDetector = VoxDetector()
+        var defaultHowlingFired = false
+        defaultDetector.onHowlingDetected = { defaultHowlingFired = true }
+        val howlFrame = ShortArray(320) { i -> (12000.0 * sin(2.0 * PI * 1500.0 * i / 16000.0)).toInt().toShort() }
+        for (idx in 0 until 50) {
+            defaultDetector.evaluateWithFrame(howlFrame, howlFrame.size, 16000, 8500f, 10_000L + idx * 20L, isOpen = true, frameDurationMs = 20L)
+        }
+        assertFalse("Default VoxDetector must keep howling auto-mute OFF when feature flag is false", defaultHowlingFired)
+
+        // R2-M5: Exercise the actual 3-second ADM zero-fps grace counter before adm -> own fallback
+        val router = AudioDeviceRouter(gateway = FakeAudioManagerGateway(), scope = CoroutineScope(Dispatchers.Unconfined))
+        val graceEngine = VoxEngine(audioDeviceRouter = router)
+        val baseMs = System.currentTimeMillis() + 5_000L
+        assertEquals(null, graceEngine.tickAdmWatchdogStepForTest(baseMs))
+        assertEquals("adm", graceEngine.evaluator.activePath)
+        assertEquals(null, graceEngine.tickAdmWatchdogStepForTest(baseMs + 1_000L))
+        assertEquals("adm", graceEngine.evaluator.activePath)
+        assertEquals("own", graceEngine.tickAdmWatchdogStepForTest(baseMs + 2_000L))
+
+        // R2-M3: Non-hybrid PTT override temporarily pauses VOX and restores it cleanly on release
+        graceEngine.setVoxEnabled(true)
+        graceEngine.setHybridVoxMode(false)
+        graceEngine.setPttOverride(true)
+        assertFalse("Non-hybrid PTT temporarily pauses VOX while held", graceEngine.isVoxEnabledForTest)
+        graceEngine.setPttOverride(false)
+        val restoreDeadline = System.currentTimeMillis() + 1_000L
+        while (System.currentTimeMillis() < restoreDeadline && !graceEngine.isVoxEnabledForTest) {
+            Thread.sleep(20)
+        }
+        assertTrue("Non-hybrid PTT release must restore VOX instead of permanently killing it", graceEngine.isVoxEnabledForTest)
     }
 }

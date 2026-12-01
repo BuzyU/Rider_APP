@@ -49,8 +49,60 @@ class App : Application(), Configuration.Provider {
     @Inject
     lateinit var activeRideRepository: com.ridervoice.state.ActiveRideRepository
 
+    @Inject
+    lateinit var offlineSessionHolder: com.ridervoice.mesh.session.OfflineSessionHolder
+
+    @Inject
+    lateinit var voiceAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>
+
+    @Inject
+    lateinit var liveKitManager: dagger.Lazy<com.ridervoice.network.LiveKitManager>
+
+    @Inject
+    lateinit var offlineMeshVoiceTransport: dagger.Lazy<com.ridervoice.mesh.transport.OfflineMeshVoiceTransport>
+
     private val appScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
     @Volatile private var meshAutoSwitchStarted = false
+
+    @Volatile private var batteryLowArmed = false
+
+    // Process-scoped battery receiver so low/critical battery announcements continue working
+    // while the rider's screen is locked/pocketed (under VoiceForegroundService / MeshForegroundService)
+    // and during standalone offline mesh rides, without instantiating unused dagger.Lazy transports.
+    private val localBatteryReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: android.content.Intent?) {
+            if (intent == null) return
+            val hasOnlineRide = ::activeRideRepository.isInitialized && activeRideRepository.state.value != null
+            val hasOfflineRide = ::offlineSessionHolder.isInitialized && offlineSessionHolder.current.value != null
+            if (!hasOnlineRide && !hasOfflineRide) return
+            val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+            if (level < 0 || scale <= 0) return
+            val percent = (level * 100) / scale
+            val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+            val isCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+            // Fast-path return before touching any dagger.Lazy singleton on the Main Thread
+            if (isCharging || percent > 20) {
+                if (!batteryLowArmed) return
+                if (isCharging || percent > 25) {
+                    batteryLowArmed = false
+                    if (::voiceAnnouncementManager.isInitialized) {
+                        voiceAnnouncementManager.get().onLocalBatteryLevel(percent, isCharging, isDeafened = false)
+                    }
+                }
+                return
+            }
+            if (percent <= 0) return
+            batteryLowArmed = true
+            // Only read deafened state from the transport(s) actually active for this ride (preserves flag-off DI isolation)
+            val isDeafened = (hasOnlineRide && ::liveKitManager.isInitialized && liveKitManager.get().deafened.value) ||
+                (hasOfflineRide && ::offlineMeshVoiceTransport.isInitialized && offlineMeshVoiceTransport.get().deafened.value)
+            if (::voiceAnnouncementManager.isInitialized) {
+                voiceAnnouncementManager.get().onLocalBatteryLevel(percent, isCharging, isDeafened = isDeafened)
+            }
+        }
+    }
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -92,6 +144,14 @@ class App : Application(), Configuration.Provider {
         ).start()
         setupCrashHandler()
         createNotificationChannels()
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                localBatteryReceiver,
+                android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
         finalizeOrphanedDiagnosticSessions()
     }
 

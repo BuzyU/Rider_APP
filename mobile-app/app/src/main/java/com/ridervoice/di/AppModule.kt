@@ -18,12 +18,60 @@ import javax.inject.Singleton
 object AppModule {
 
     object AuthTokenCache {
-        var cachedToken: String? = null
-        var expiryTime: Long = 0L
+        private data class Entry(val uid: String, val token: String, val expiryTime: Long)
+        private val refreshLock = Any()
+        @Volatile private var entry: Entry? = null
+        @Volatile private var forceRefreshNext: Boolean = false
+
+        val cachedToken: String? get() = entry?.token
+        val expiryTime: Long get() = entry?.expiryTime ?: 0L
+
+        fun getOrFetch(
+            uid: String,
+            nowMs: Long,
+            fetcher: (forceRefresh: Boolean) -> String?
+        ): String? {
+            val fast = entry
+            if (!forceRefreshNext && fast != null && fast.uid == uid && fast.expiryTime > nowMs) {
+                return fast.token
+            }
+            synchronized(refreshLock) {
+                val current = entry
+                if (!forceRefreshNext && current != null && current.uid == uid && current.expiryTime > nowMs) {
+                    return current.token
+                }
+                val force = forceRefreshNext
+                val fetched = fetcher(force)
+                if (fetched != null) {
+                    val uidAfter = runCatching {
+                        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                    }.getOrNull()
+                    if (uidAfter == null || uidAfter == uid) {
+                        entry = Entry(uid = uid, token = fetched, expiryTime = nowMs + 45 * 60 * 1000)
+                        forceRefreshNext = false
+                    }
+                }
+                return fetched
+            }
+        }
+
+        fun markUnauthorized(failedToken: String? = null) {
+            synchronized(refreshLock) {
+                val current = entry
+                if (failedToken != null && current != null && current.token != failedToken) {
+                    // A newer token has already replaced the failed one; do not wipe it
+                    return
+                }
+                entry = null
+                forceRefreshNext = true
+            }
+        }
 
         fun clear() {
-            cachedToken = null
-            expiryTime = 0L
+            synchronized(refreshLock) {
+                entry = null
+                forceRefreshNext = false
+            }
         }
     }
 
@@ -51,19 +99,19 @@ object AppModule {
                 var token: String? = null
                 val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
                 if (user != null) {
-                    val now = System.currentTimeMillis()
-                    if (AuthTokenCache.cachedToken != null && AuthTokenCache.expiryTime > now) {
-                        token = AuthTokenCache.cachedToken
-                    } else {
+                    token = AuthTokenCache.getOrFetch(
+                        uid = user.uid,
+                        nowMs = System.currentTimeMillis()
+                    ) { forceRefresh ->
                         try {
-                            val task = com.google.android.gms.tasks.Tasks.await(user.getIdToken(false))
-                            token = task.token
-                            AuthTokenCache.cachedToken = token
-                            AuthTokenCache.expiryTime = now + 45 * 60 * 1000
+                            com.google.android.gms.tasks.Tasks.await(user.getIdToken(forceRefresh)).token
                         } catch (e: Exception) {
                             e.printStackTrace()
+                            null
                         }
                     }
+                } else {
+                    AuthTokenCache.clear()
                 }
 
                 val requestBuilder = chain.request().newBuilder()
@@ -83,6 +131,9 @@ object AppModule {
                 requestBuilder.addHeader("X-Country", country)
 
                 val response = chain.proceed(requestBuilder.build())
+                if (response.code == 401 && user != null) {
+                    AuthTokenCache.markUnauthorized(token)
+                }
                 if (response.code == 426) {
                     appEvents.emitUpdateRequired()
                 }

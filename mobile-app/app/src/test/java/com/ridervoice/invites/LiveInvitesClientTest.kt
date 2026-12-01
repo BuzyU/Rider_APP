@@ -196,17 +196,24 @@ class LiveInvitesClientTest {
         assertEquals("invites_inbox", DeepLinkHolder.consumeNavRoute())
         assertNull(DeepLinkHolder.pendingNavRoute.value)
 
-        // Allowed lobby route with query param
+        // Allowed lobby routes including RFC-2396 chars emitted by Uri.encode() (R2-H2)
         DeepLinkHolder.setNavRoute("lobby/DawnRide?name=DawnRide")
         assertEquals("lobby/DawnRide?name=DawnRide", DeepLinkHolder.consumeNavRoute())
+        assertEquals("invites_inbox", DeepLinkHolder.sanitizeNavRoute("  invites_inbox  "))
+        assertTrue(DeepLinkHolder.isAllowedNavRoute("lobby/Umer's%20Sunday%20Ride"))
+        assertTrue(DeepLinkHolder.isAllowedNavRoute("lobby/Lonavala%20(Morning)!"))
+        assertTrue(DeepLinkHolder.isAllowedNavRoute("lobby/Dawn%20Ride..."))
 
-        // Untrusted internal routes must be rejected (F-03)
+        // Untrusted internal routes and encoded traversal must be rejected (F-03, R2-M1)
         DeepLinkHolder.setNavRoute("sos/GLOBAL")
         assertNull("Untrusted SOS route must be rejected", DeepLinkHolder.pendingNavRoute.value)
         DeepLinkHolder.setNavRoute("active_ride_hud/room/rider")
         assertNull("Untrusted active_ride_hud route must be rejected", DeepLinkHolder.pendingNavRoute.value)
         DeepLinkHolder.setNavRoute("lobby/../settings")
         assertNull("Path traversal route must be rejected", DeepLinkHolder.pendingNavRoute.value)
+        assertFalse("Percent-encoded dot traversal must be rejected", DeepLinkHolder.isAllowedNavRoute("lobby/%2e%2e"))
+        assertFalse("Percent-encoded slash traversal must be rejected", DeepLinkHolder.isAllowedNavRoute("lobby/%2e%2e%2fsettings"))
+        assertFalse("Bare dot segment must be rejected", DeepLinkHolder.isAllowedNavRoute("lobby/."))
     }
 
     @Test
@@ -310,13 +317,27 @@ class LiveInvitesClientTest {
             currentUid = "user-B"
             streamClient.onAuthStateChanged("user-B")
             val waitB = System.currentTimeMillis() + 2_000L
-            while (System.currentTimeMillis() < waitB && lastSeenHeaderIds.size < 2) {
+            while (System.currentTimeMillis() < waitB && (!streamClient.isStreamConnected.value || lastSeenHeaderIds.size < 2)) {
                 Thread.sleep(20)
             }
             assertTrue("Expected second connection for user-B", lastSeenHeaderIds.size >= 2)
             assertEquals("New user must NOT send previous user's Last-Event-ID", "NONE", lastSeenHeaderIds[1])
+            assertTrue("Stream must report connected for user-B", streamClient.isStreamConnected.value)
+
+            // 5. Direct account switch user-B -> user-C (R2-H1): stale user-B teardown must NOT clobber user-C's live state
+            currentUid = "user-C"
+            streamClient.onAuthStateChanged("user-C")
+            val waitC = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < waitC && (!streamClient.isStreamConnected.value || lastSeenHeaderIds.size < 3)) {
+                Thread.sleep(20)
+            }
+            Thread.sleep(100)
+            assertTrue("Expected third connection for user-C", lastSeenHeaderIds.size >= 3)
+            assertEquals("Direct switch user-C must NOT inherit user-B's Last-Event-ID", "NONE", lastSeenHeaderIds[2])
+            assertTrue("Stale user-B finally must NOT clobber user-C isStreamConnected", streamClient.isStreamConnected.value)
 
             streamClient.stopForeground()
+            assertFalse("stopForeground must cancel user-C's live call cleanly", streamClient.isStreamConnected.value)
         } finally {
             collectJob.cancel()
             activeSockets.forEach { runCatching { it.close() } }

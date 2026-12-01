@@ -743,14 +743,30 @@ class RoomViewModel private constructor(
         isJoining = true
         _onlineParticipants.value = emptyList()
 
-        hardwarePTTManager.onMicToggleRequest = { open ->
+        applyAudioSettings()
+
+        val micCb: (Boolean) -> Unit = { open ->
             if (voxEngine.isHardwarePttEnabled) {
                 onPttPressed(open)
             }
         }
-        hardwarePTTManager.activateSession()
+        micToggleCallback = micCb
+        hardwarePTTManager.onMicToggleRequest = micCb
 
-        applyAudioSettings()
+        val hwEnabledCb: (Boolean) -> Unit = { enabled ->
+            if (enabled) {
+                hardwarePTTManager.activateSession()
+            } else {
+                hardwarePTTManager.deactivateSession()
+            }
+        }
+        hardwarePttEnabledCallback = hwEnabledCb
+        voxEngine.onHardwarePttEnabledChanged = hwEnabledCb
+        if (voxEngine.isHardwarePttEnabled) {
+            hardwarePTTManager.activateSession()
+        } else {
+            hardwarePTTManager.deactivateSession()
+        }
 
         viewModelScope.launch {
             _error.value = null
@@ -1077,11 +1093,28 @@ class RoomViewModel private constructor(
         liveKitManager.disconnect()
     }
 
+    private var hardwarePttEnabledCallback: ((Boolean) -> Unit)? = null
+    private var micToggleCallback: ((Boolean) -> Unit)? = null
+
+    private fun detachHardwarePttCallbacks() {
+        val hwCb = hardwarePttEnabledCallback
+        if (hwCb != null && voxEngine.onHardwarePttEnabledChanged === hwCb) {
+            voxEngine.onHardwarePttEnabledChanged = null
+        }
+        hardwarePttEnabledCallback = null
+        val mCb = micToggleCallback
+        if (mCb != null && hardwarePTTManager.onMicToggleRequest === mCb) {
+            hardwarePTTManager.onMicToggleRequest = null
+        }
+        micToggleCallback = null
+        hardwarePTTManager.deactivateSession()
+    }
+
     override fun onCleared() {
         super.onCleared()
         securePrefs.unregisterListener(offlinePrefListener)
         cancelAllGhostExpiryJobs()
-        hardwarePTTManager.deactivateSession()
+        detachHardwarePttCallbacks()
     }
 
     private fun cleanup() {
@@ -1089,6 +1122,6 @@ class RoomViewModel private constructor(
         _onlineParticipants.value = emptyList()
         knownDisplayNames.clear()
         selfDisplayName = null
-        hardwarePTTManager.deactivateSession()
+        detachHardwarePttCallbacks()
     }
 }

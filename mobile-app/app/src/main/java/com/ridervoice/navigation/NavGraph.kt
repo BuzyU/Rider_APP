@@ -192,8 +192,14 @@ fun NavGraph(
                 } else {
                     Routes.LOGIN
                 }
-                navController.navigate(dest) {
-                    popUpTo(Routes.SPLASH) { inclusive = true }
+                runCatching {
+                    navController.navigate(dest) {
+                        popUpTo(Routes.SPLASH) { inclusive = true }
+                    }
+                }.onFailure {
+                    navController.navigate(if (hasUser) Routes.HOME else Routes.LOGIN) {
+                        popUpTo(Routes.SPLASH) { inclusive = true }
+                    }
                 }
             })
         }

@@ -200,5 +200,17 @@ class VoiceAnnouncementManagerTest {
         assertEquals("conn-1", queue.pollFirst()?.spokenText)
         assertEquals("rider-1", queue.pollFirst()?.spokenText)
         assertEquals("nav-1", queue.pollFirst()?.spokenText)
+
+        // R2-H7: When full of strictly higher-priority P0/P1 alerts, incoming P2/P3 cues MUST be dropped (never evict P0/P1)
+        val highQueue = AndroidMeshAudioCuePlayer.CuePriorityQueue(maxSize = 3)
+        highQueue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.SOS_URGENT, 0, "sos-A", "sos-A", 10L))
+        highQueue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.CONNECTION_LOST, 1, "crit-B", "crit-B", 11L))
+        highQueue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.CONNECTION_LOST, 1, "crit-C", "crit-C", 12L))
+        highQueue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.RIDER_EVENT, 2, "rider-drop", "rider-drop", 13L))
+        highQueue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.SYSTEM_INFO, 3, "info-drop", "info-drop", 14L))
+        assertEquals(3, highQueue.size)
+        assertEquals("sos-A", highQueue.pollFirst()?.spokenText)
+        assertEquals("crit-B", highQueue.pollFirst()?.spokenText)
+        assertEquals("crit-C", highQueue.pollFirst()?.spokenText)
     }
 }

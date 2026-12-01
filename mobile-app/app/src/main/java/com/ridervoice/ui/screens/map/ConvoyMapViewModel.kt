@@ -104,6 +104,7 @@ data class ConvoyRouteUiState(
     val legState: RouteLegState = RouteLegState.NO_ROUTE,
     val preOffRouteState: RouteLegState = RouteLegState.NO_ROUTE,
     val isApproximateLeg1: Boolean = false,
+    val isOfflineRoute: Boolean = false,
     val gpsLost: Boolean = false,
     val activeLegTargetMeters: Int? = null,
     val activeLegBearingDeg: Int? = null
@@ -419,7 +420,8 @@ class ConvoyMapViewModel private constructor(
                     legSnapshotFlow.value = updated
                     if (prevGpsLost && !updated.gpsLost) {
                         voiceAnnouncementManager?.announce(
-                            com.ridervoice.announcements.AnnouncementEvent.GpsRestored
+                            com.ridervoice.announcements.AnnouncementEvent.GpsRestored,
+                            isDeafened = liveKitManager.deafened.value
                         )
                     }
                     if (updated.state != prev) {
@@ -434,7 +436,10 @@ class ConvoyMapViewModel private constructor(
                             else -> null
                         }
                         if (annEvent != null) {
-                            voiceAnnouncementManager?.announce(annEvent)
+                            voiceAnnouncementManager?.announce(
+                                annEvent,
+                                isDeafened = liveKitManager.deafened.value
+                            )
                         }
                     }
                     if (updated.shouldReroute) {
@@ -466,13 +471,14 @@ class ConvoyMapViewModel private constructor(
     @VisibleForTesting
     internal fun tickGpsWatchdog() {
         val prev = legStateMachine.snapshot
-        if (prev.state == RouteLegState.NO_ROUTE) return
+        if (prev.state == RouteLegState.NO_ROUTE || prev.state == RouteLegState.ARRIVED) return
         val updated = legStateMachine.onTick(legClockMsProvider())
         if (updated != prev) {
             legSnapshotFlow.value = updated
             if (!prev.gpsLost && updated.gpsLost) {
                 voiceAnnouncementManager?.announce(
-                    com.ridervoice.announcements.AnnouncementEvent.GpsLost
+                    com.ridervoice.announcements.AnnouncementEvent.GpsLost,
+                    isDeafened = liveKitManager.deafened.value
                 )
             }
         }
@@ -1015,6 +1021,7 @@ class ConvoyMapViewModel private constructor(
                     legState = legSnapshot.state,
                     preOffRouteState = legSnapshot.preOffRouteState,
                     isApproximateLeg1 = legSnapshot.isApproximateLeg1,
+                    isOfflineRoute = connectionState != ConnectionState.CONNECTED,
                     gpsLost = legSnapshot.gpsLost,
                     activeLegTargetMeters = legSnapshot.distanceToActiveTargetMeters,
                     activeLegBearingDeg = legSnapshot.bearingToActiveTargetDeg

@@ -133,6 +133,10 @@ data class SpectralFeatures(
     val isSpeechLike: Boolean
 )
 
+/**
+ * Not thread-safe on its own (reuses a scratch buffer to stay allocation-free on the audio thread);
+ * callers must serialize access (e.g., via [VoxDetector]'s `@Synchronized` methods).
+ */
 class SpectralVoiceClassifier {
     companion object {
         private val LOW_FREQS = doubleArrayOf(80.0, 140.0, 210.0)
@@ -280,6 +284,7 @@ class SpectralVoiceClassifier {
  * Pure-Kotlin narrowband acoustic feedback (howling) detector.
  * Detects sustained (> sustainedMs) high-Q sinusoidal feedback tones (500-4000 Hz)
  * by combining high feedback-band autocorrelation (> 0.86) with sinusoidal crest factor (1.15..1.80).
+ * Not thread-safe on its own (reuses a scratch buffer); callers must serialize access.
  */
 class HowlingDetector(private val sustainedMs: Long = 600L) {
     private var tonalAccumMs = 0L

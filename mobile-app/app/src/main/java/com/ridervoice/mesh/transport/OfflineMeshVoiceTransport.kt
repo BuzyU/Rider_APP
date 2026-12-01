@@ -230,7 +230,14 @@ class OfflineMeshVoiceTransport(
         }
     }
 
-    val voxBridge: MeshVoxBridge = MeshVoxBridge(this, hardwarePttPort = hardwarePttPort, dispatcher = dispatcher)
+    @Volatile var hardwarePttEnabledProvider: () -> Boolean = { true }
+
+    val voxBridge: MeshVoxBridge = MeshVoxBridge(
+        this,
+        hardwarePttPort = hardwarePttPort,
+        dispatcher = dispatcher,
+        hardwarePttEnabledProvider = { hardwarePttEnabledProvider() }
+    )
 
     private val _currentAmplitude = MutableStateFlow(0f)
     val currentAmplitude: StateFlow<Float> = _currentAmplitude.asStateFlow()
@@ -285,7 +292,9 @@ class OfflineMeshVoiceTransport(
     var onPeerPresenceAnnouncement: ((connected: Boolean, displayName: String?, isDeafened: Boolean) -> Unit)? = null
     var onHowlingAnnouncement: ((isDeafened: Boolean) -> Unit)? = null
     var onWarmUpAnnouncements: (() -> Unit)? = null
+    private val peerAnnounceLock = Any()
     private val announcedConnectedPeers = LinkedHashMap<String, String>()
+    private var peerPresenceSeeded = false
 
     @Volatile private var cachedLocalIp: String = ""
     @Volatile private var cachedBroadcastAddr: String = "255.255.255.255"
@@ -633,31 +642,56 @@ class OfflineMeshVoiceTransport(
         _participants.value = result.participants
 
         val peerCb = onPeerPresenceAnnouncement
-        if (peerCb != null) {
+        val offlineAudioActive = audioPlayback != null && audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH
+        if (peerCb != null && offlineAudioActive) {
             val currentOnline = LinkedHashMap<String, String>()
             for (p in result.participants) {
                 if (p.id != currentIdentity.deviceId && p.isOnline) {
                     currentOnline[p.id] = p.name
                 }
             }
-            for ((id, name) in currentOnline) {
-                if (!announcedConnectedPeers.containsKey(id)) {
-                    peerCb(true, name, _deafened.value)
+            val joined = mutableListOf<String>()
+            val left = mutableListOf<String>()
+            synchronized(peerAnnounceLock) {
+                if (!peerPresenceSeeded) {
+                    // Seed initial active peers without flooding join announcements on session entry
+                    announcedConnectedPeers.clear()
+                    announcedConnectedPeers.putAll(currentOnline)
+                    peerPresenceSeeded = true
+                } else {
+                    for ((id, name) in currentOnline) {
+                        if (!announcedConnectedPeers.containsKey(id)) {
+                            joined.add(name)
+                        }
+                    }
+                    for ((id, prevName) in announcedConnectedPeers) {
+                        if (!currentOnline.containsKey(id)) {
+                            left.add(prevName)
+                        }
+                    }
+                    announcedConnectedPeers.clear()
+                    announcedConnectedPeers.putAll(currentOnline)
                 }
             }
-            for ((id, prevName) in announcedConnectedPeers) {
-                if (!currentOnline.containsKey(id)) {
-                    peerCb(false, prevName, _deafened.value)
-                }
+            val isDeaf = _deafened.value
+            for (name in joined) {
+                peerCb(true, name, isDeaf)
             }
-            announcedConnectedPeers.clear()
-            announcedConnectedPeers.putAll(currentOnline)
+            for (prevName in left) {
+                peerCb(false, prevName, isDeaf)
+            }
         }
     }
 
     private fun failEnable(failure: EnableAudioResult.Failure): EnableAudioResult.Failure {
         playbackSpeakersJob?.cancel()
         playbackSpeakersJob = null
+        howlingMonitorJob?.cancel()
+        howlingMonitorJob = null
+        synchronized(peerAnnounceLock) {
+            announcedConnectedPeers.clear()
+            peerPresenceSeeded = false
+        }
         voiceTxJob?.cancel()
         voiceTxJob = null
         voiceTxChannel?.close()
@@ -876,6 +910,12 @@ class OfflineMeshVoiceTransport(
         routeController?.releaseCommunicationMode()
         playbackSpeakersJob?.cancel()
         playbackSpeakersJob = null
+        howlingMonitorJob?.cancel()
+        howlingMonitorJob = null
+        synchronized(peerAnnounceLock) {
+            announcedConnectedPeers.clear()
+            peerPresenceSeeded = false
+        }
         voiceTxJob?.cancel()
         voiceTxJob = null
         voiceTxChannel?.close()
@@ -988,7 +1028,10 @@ class OfflineMeshVoiceTransport(
             playbackSpeakersJob = null
             howlingMonitorJob?.cancel()
             howlingMonitorJob = null
-            announcedConnectedPeers.clear()
+            synchronized(peerAnnounceLock) {
+                announcedConnectedPeers.clear()
+                peerPresenceSeeded = false
+            }
             voiceTxJob?.cancel()
             voiceTxJob = null
             voiceTxChannel?.close()

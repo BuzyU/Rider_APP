@@ -287,10 +287,12 @@ class OfflineAudioCapture(
     }
 
     private fun releaseInternal(rec: AudioRecordSource, expectedGen: Long? = null) {
-        if (expectedGen == null || sessionGeneration == expectedGen) {
-            _isCapturing.value = false
+        synchronized(this) {
+            if (expectedGen == null || sessionGeneration == expectedGen) {
+                _isCapturing.value = false
+                releaseEffects()
+            }
         }
-        releaseEffects()
         runCatching { rec.stop() }
         runCatching { rec.release() }
     }

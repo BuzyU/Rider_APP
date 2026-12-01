@@ -75,6 +75,7 @@ class InviteStreamClient @Inject constructor(
     @Volatile private var activeCall: Call? = null
     @Volatile private var isForegrounded: Boolean = false
     @Volatile private var activeUserId: String? = null
+    private var streamGeneration: Long = 0L
     private var streamJob: Job? = null
     private var authListenerRegistered: Boolean = false
 
@@ -100,6 +101,7 @@ class InviteStreamClient @Inject constructor(
                 return
             }
             if (activeUserId != null && activeUserId != uid) {
+                com.ridervoice.di.AppModule.AuthTokenCache.clear()
                 cancelStreamLocked(clearLastEventId = true)
             }
             activeUserId = uid
@@ -122,12 +124,16 @@ class InviteStreamClient @Inject constructor(
     fun onAuthStateChanged(newUid: String?) {
         synchronized(lifecycleLock) {
             if (newUid == null) {
+                if (activeUserId != null) {
+                    com.ridervoice.di.AppModule.AuthTokenCache.clear()
+                }
                 activeUserId = null
                 cancelStreamLocked(clearLastEventId = true)
                 return
             }
             val switchedUser = activeUserId != null && activeUserId != newUid
             if (switchedUser) {
+                com.ridervoice.di.AppModule.AuthTokenCache.clear()
                 cancelStreamLocked(clearLastEventId = true)
             }
             activeUserId = newUid
@@ -138,6 +144,7 @@ class InviteStreamClient @Inject constructor(
     }
 
     private fun cancelStreamLocked(clearLastEventId: Boolean) {
+        streamGeneration++
         streamJob?.cancel()
         streamJob = null
         runCatching { activeCall?.cancel() }
@@ -149,19 +156,32 @@ class InviteStreamClient @Inject constructor(
     }
 
     private fun launchStreamLocked(boundUid: String) {
+        val myGen = ++streamGeneration
         streamJob = scope.launch {
             var attempt = 0
             while (isActive && isForegrounded) {
+                val stillCurrent = synchronized(lifecycleLock) {
+                    streamGeneration == myGen && isForegrounded && activeUserId == boundUid
+                }
                 val currentUid = currentUserIdProvider()
-                if (currentUid == null || currentUid != boundUid) {
-                    _isStreamConnected.value = false
+                if (!stillCurrent || currentUid == null || currentUid != boundUid) {
+                    synchronized(lifecycleLock) {
+                        if (streamGeneration == myGen) {
+                            _isStreamConnected.value = false
+                        }
+                    }
                     break
                 }
-                val connectedCleanly = runOnce(boundUid)
-                _isStreamConnected.value = false
-                if (!isActive || !isForegrounded) break
-                val stillSameUser = currentUserIdProvider() == boundUid
-                if (!stillSameUser) break
+                val connectedCleanly = runOnce(boundUid, myGen)
+                synchronized(lifecycleLock) {
+                    if (streamGeneration == myGen) {
+                        _isStreamConnected.value = false
+                    }
+                }
+                val shouldRetry = synchronized(lifecycleLock) {
+                    isActive && isForegrounded && streamGeneration == myGen && activeUserId == boundUid
+                }
+                if (!shouldRetry || currentUserIdProvider() != boundUid) break
                 attempt = if (connectedCleanly) 0 else (attempt + 1)
                 val waitMs = computeBackoffMs(attempt, Random.nextLong(0L, 500L))
                 delay(waitMs)
@@ -169,7 +189,7 @@ class InviteStreamClient @Inject constructor(
         }
     }
 
-    private fun runOnce(boundUid: String): Boolean {
+    private fun runOnce(boundUid: String, myGen: Long): Boolean {
         val baseUrl = baseUrlProvider().trimEnd('/')
         val url = "$baseUrl/api/invites/stream"
         val reqBuilder = Request.Builder()
@@ -177,22 +197,44 @@ class InviteStreamClient @Inject constructor(
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
             .get()
-        lastEventId?.takeIf { it.isNotBlank() }?.let { id ->
+        val resumeId = synchronized(lifecycleLock) {
+            if (streamGeneration == myGen && activeUserId == boundUid) lastEventId else null
+        }
+        resumeId?.takeIf { it.isNotBlank() }?.let { id ->
             reqBuilder.header("Last-Event-ID", id)
         }
 
         val call = sseClient.newCall(reqBuilder.build())
-        activeCall = call
+        val registered = synchronized(lifecycleLock) {
+            if (streamGeneration != myGen || !isForegrounded || activeUserId != boundUid) {
+                false
+            } else {
+                activeCall = call
+                true
+            }
+        }
+        if (!registered) return false
+
         var receivedAnyData = false
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
+                    if (response.code == 401) {
+                        com.ridervoice.di.AppModule.AuthTokenCache.markUnauthorized()
+                    }
                     Log.w(TAG, "SSE stream HTTP ${response.code}")
                     return false
                 }
-                if (activeUserId != boundUid || !isForegrounded) return false
+                val canMarkConnected = synchronized(lifecycleLock) {
+                    if (streamGeneration == myGen && isForegrounded && activeUserId == boundUid) {
+                        _isStreamConnected.value = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!canMarkConnected) return false
                 val body = response.body ?: return false
-                _isStreamConnected.value = true
                 // Trigger an immediate sync on connect/reconnect to catch anything outside ring buffer
                 inviteEventBus.emit(InviteLiveEvent.ForceRefresh)
 
@@ -201,14 +243,30 @@ class InviteStreamClient @Inject constructor(
                 var curId: String? = null
                 val curData = StringBuilder()
 
-                while (isForegrounded && activeUserId == boundUid) {
+                while (true) {
+                    val stillValid = synchronized(lifecycleLock) {
+                        streamGeneration == myGen && isForegrounded && activeUserId == boundUid
+                    }
+                    if (!stillValid) break
                     val line = reader.readLine() ?: break
                     receivedAnyData = true
                     when {
                         line.isEmpty() -> {
-                            if (curData.isNotEmpty() && activeUserId == boundUid) {
-                                curId?.let { lastEventId = it }
-                                dispatchSseFrame(curEvent, curData.toString())
+                            if (curData.isNotEmpty()) {
+                                val frameEvent = curEvent
+                                val frameData = curData.toString()
+                                val frameId = curId
+                                val allowDispatch = synchronized(lifecycleLock) {
+                                    if (streamGeneration == myGen && activeUserId == boundUid) {
+                                        frameId?.let { lastEventId = it }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (allowDispatch) {
+                                    dispatchSseFrame(frameEvent, frameData)
+                                }
                             }
                             curEvent = null
                             curId = null
@@ -235,8 +293,14 @@ class InviteStreamClient @Inject constructor(
         } catch (e: Exception) {
             Log.d(TAG, "SSE stream closed: ${e.message}")
         } finally {
-            activeCall = null
-            _isStreamConnected.value = false
+            synchronized(lifecycleLock) {
+                if (activeCall === call) {
+                    activeCall = null
+                }
+                if (streamGeneration == myGen) {
+                    _isStreamConnected.value = false
+                }
+            }
         }
         return receivedAnyData
     }

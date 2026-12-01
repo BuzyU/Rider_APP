@@ -90,6 +90,7 @@ Source: `VoiceAnnouncementManager.kt`, `MeshAudioAlertPlayer.kt` (`AndroidMeshAu
 | `P1_CRITICAL` | `OwnBatteryCritical(%)` / `OwnBatteryLow(%)` | `SYSTEM` | `180 s` / `300 s` | `"Battery critical, <%> percent"` / `"Battery low, <%> percent"` *(local device only; peer battery is not transmitted on wire)* |
 | `P2_IMPORTANT` | `RiderJoined` / `Left` / `Connected` / `Disconnected` | `RIDERS` | `8 s` | `"<name> joined/left/connected/disconnected"` |
 | `P2_IMPORTANT` | `BluetoothChanged` / `MicStateChanged` | `SYSTEM` | `5 s` / `2.5 s` | `"Bluetooth connected/disconnected"`, `"Mic muted/unmuted"` |
+| `P2_IMPORTANT` | `FeedbackMuted` | `SYSTEM` | `5 s` | `"Audio feedback detected, mic paused"` *(when `VOX_HOWLING_AUTO_MUTE_ENABLED` triggers)* |
 | `P2_IMPORTANT` | `RouteAtStart` / `RouteLeg2Started` / `RouteOffRoute` / `RouteArrived` | `NAVIGATION` | `15–30 s` | Start point reached, heading to destination, off-route, arrived |
 | `P3_INFO` | `RideStarted` / `RideEnded` / `InviteReceived` | `SYSTEM` / `RIDERS` | `15 s` / `10 s` | Ride lifecycle and incoming ride invite |
 

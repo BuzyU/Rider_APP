@@ -139,6 +139,7 @@ open class VoxEngine @Inject constructor(
 
     @Volatile private var pttOverride = false
     @Volatile private var voxEnabled = true
+    internal val isVoxEnabledForTest: Boolean get() = voxEnabled
     @Volatile private var isRunning = false
     @Volatile var isHardwarePttEnabled: Boolean = true
         private set
@@ -156,12 +157,16 @@ open class VoxEngine @Inject constructor(
 
     var onMicStateChange: ((Boolean) -> Unit)? = null
     var onHowlingFeedbackAlert: ((Long) -> Unit)? = null
+    var onHardwarePttEnabledChanged: ((Boolean) -> Unit)? = null
 
     @Volatile private var lastTxFrameTime = 0L
     @Volatile private var lastRestartTime = 0L
     private var admFramesThisSec = 0
     private var consecutiveZeroAdmWatchdogTicks = 0
     private var lastEvalTime = System.currentTimeMillis()
+    private val pttLock = Any()
+    private var pttGeneration = 0L
+    private var voxSuspendedByPtt = false
 
     init {
         detector.onHowlingDetected = { ts ->
@@ -196,8 +201,10 @@ open class VoxEngine @Inject constructor(
     open fun start() {
         if (isRunning) return
         isRunning = true
-        lastEvalTime = System.currentTimeMillis()
-        consecutiveZeroAdmWatchdogTicks = 0
+        synchronized(evalLock) {
+            lastEvalTime = System.currentTimeMillis()
+            consecutiveZeroAdmWatchdogTicks = 0
+        }
         Log.d(TAG, "VOX engine starting")
 
         if (evaluator.activePath == "own") {
@@ -210,43 +217,59 @@ open class VoxEngine @Inject constructor(
         admWatchdogJob = scope.launch {
             while (isActive && isRunning) {
                 delay(1000L)
-                val now = System.currentTimeMillis()
-                val shouldTick = synchronized(evalLock) {
-                    if (now - lastEvalTime >= 1000L) {
-                        if (admFramesThisSec == 0) {
-                            consecutiveZeroAdmWatchdogTicks++
-                            consecutiveZeroAdmWatchdogTicks >= ADM_ZERO_FPS_GRACE_SECONDS
-                        } else {
-                            consecutiveZeroAdmWatchdogTicks = 0
-                            true
-                        }
-                    } else {
-                        false
-                    }
-                }
-                if (shouldTick) {
-                    evaluateCapturePathTick(now, SAMPLE_RATE)
-                }
+                stepAdmWatchdog(System.currentTimeMillis())
             }
         }
+    }
+
+    private fun stepAdmWatchdog(now: Long): String? {
+        val shouldTick = synchronized(evalLock) {
+            if (now - lastEvalTime >= 1000L) {
+                if (admFramesThisSec == 0) {
+                    consecutiveZeroAdmWatchdogTicks++
+                    consecutiveZeroAdmWatchdogTicks >= ADM_ZERO_FPS_GRACE_SECONDS
+                } else {
+                    consecutiveZeroAdmWatchdogTicks = 0
+                    true
+                }
+            } else {
+                false
+            }
+        }
+        return if (shouldTick) evaluateCapturePathTick(now, SAMPLE_RATE) else null
     }
 
     @Synchronized
     open fun stop() {
         isRunning = false
-        consecutiveZeroAdmWatchdogTicks = 0
+        synchronized(evalLock) {
+            consecutiveZeroAdmWatchdogTicks = 0
+        }
         admWatchdogJob?.cancel()
         admWatchdogJob = null
         delayedOwnFallbackJob?.cancel()
         delayedOwnFallbackJob = null
         stopOwnAudioRecord()
-        pttReleaseJob?.cancel()
-        pttReleaseJob = null
+        synchronized(pttLock) {
+            pttGeneration++
+            val hadPendingRelease = pttReleaseJob != null
+            pttReleaseJob?.cancel()
+            pttReleaseJob = null
+            if (hadPendingRelease) {
+                pttOverride = false
+            }
+            if (voxSuspendedByPtt) {
+                voxEnabled = true
+                voxSuspendedByPtt = false
+            }
+        }
         if (!pttOverride) closeMic()
         Log.d(TAG, "VOX engine stopped")
     }
 
     internal fun tickAdmWatchdogForTest(now: Long): String = evaluateCapturePathTick(now, SAMPLE_RATE)
+
+    internal fun tickAdmWatchdogStepForTest(now: Long): String? = stepAdmWatchdog(now)
 
     private fun evaluateCapturePathTick(now: Long, sampleRate: Int): String {
         val previousPath: String
@@ -439,27 +462,59 @@ open class VoxEngine @Inject constructor(
     }
 
     fun setPttOverride(open: Boolean) {
-        pttReleaseJob?.cancel()
-        pttReleaseJob = null
-        if (open) {
-            pttOverride = true
-            if (!isHybridVoxMode) {
-                voxEnabled = false
+        val gen: Long
+        synchronized(pttLock) {
+            gen = ++pttGeneration
+            pttReleaseJob?.cancel()
+            pttReleaseJob = null
+            if (open) {
+                if (!pttOverride && !isHybridVoxMode && voxEnabled) {
+                    // Temporarily pause VOX while non-hybrid PTT holds the mic; restored on release
+                    voxSuspendedByPtt = true
+                    voxEnabled = false
+                }
+                pttOverride = true
             }
+        }
+        if (open) {
             openMic(isFromVox = false)
         } else {
             val now = System.currentTimeMillis()
             detector.onPttRelease(now)
-            pttReleaseJob = scope.launch {
+            val job = scope.launch {
                 delay(200L) // 200 ms hangover tail to prevent clipping the last syllable on PTT release
-                pttOverride = false
-                closeMic()
+                val shouldClose = synchronized(pttLock) {
+                    if (pttGeneration != gen) return@synchronized false
+                    pttOverride = false
+                    if (voxSuspendedByPtt) {
+                        voxEnabled = true
+                        voxSuspendedByPtt = false
+                    }
+                    true
+                }
+                if (shouldClose) {
+                    closeMic()
+                }
+            }
+            synchronized(pttLock) {
+                if (pttGeneration == gen) {
+                    pttReleaseJob = job
+                } else {
+                    job.cancel()
+                }
             }
         }
     }
 
     fun setHardwarePttEnabled(enabled: Boolean) {
+        val prev = isHardwarePttEnabled
         isHardwarePttEnabled = enabled
+        if (!enabled && pttOverride) {
+            setPttOverride(false)
+        }
+        if (prev != enabled) {
+            onHardwarePttEnabledChanged?.invoke(enabled)
+        }
         RvLog.vox("hardware_ptt_enabled=$enabled")
     }
 
@@ -469,7 +524,10 @@ open class VoxEngine @Inject constructor(
     }
 
     fun setVoxEnabled(enabled: Boolean) {
-        voxEnabled = enabled
+        synchronized(pttLock) {
+            voxSuspendedByPtt = false
+            voxEnabled = enabled
+        }
         if (!enabled && !pttOverride) closeMic()
     }
 

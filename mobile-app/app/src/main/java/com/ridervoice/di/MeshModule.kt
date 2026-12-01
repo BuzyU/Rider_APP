@@ -205,7 +205,8 @@ object MeshModule {
         @ApplicationContext context: Context,
         wifiAwareLinkController: WifiAwareLinkController,
         bleChainLinkController: BleChainLinkController,
-        voiceAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>
+        voiceAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>,
+        securePreferences: com.ridervoice.security.SecurePreferences
     ): OfflineMeshVoiceTransport = OfflineMeshVoiceTransport(
         identityProvider = { identityRepo.get() },
         audioOwnershipArbiter = arbiter,
@@ -266,6 +267,9 @@ object MeshModule {
         }
         onWarmUpAnnouncements = {
             runCatching { voiceAnnouncementManager.get().warmUpCommonPhrases() }
+        }
+        hardwarePttEnabledProvider = {
+            securePreferences.getBoolean("settings_hardware_ptt", true)
         }
     }
 

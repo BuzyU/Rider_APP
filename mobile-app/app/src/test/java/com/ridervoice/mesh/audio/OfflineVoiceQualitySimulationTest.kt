@@ -287,6 +287,7 @@ class OfflineVoiceQualitySimulationTest {
         assertTrue("Explicit onset packet drop must recover via Opus in-band FEC (fec=${st.fecRecoveredFrames})", st.fecRecoveredFrames >= 1L)
         assertTrue("Explicit onset packet drop must retain >= 75% onset energy (was $onsetRetention%)", onsetRetention >= 75.0)
         assertEquals("Single onset packet loss must cause 0 overflow drops", 0L, st.overflowDropped)
+        assertEquals("Single onset packet loss must cause 0 mid-talkspurt un-primes", 0L, st.unprimeEvents)
     }
 
     @Test

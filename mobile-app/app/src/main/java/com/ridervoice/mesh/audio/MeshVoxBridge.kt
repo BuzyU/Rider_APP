@@ -32,7 +32,8 @@ class MeshVoxBridge(
     private val transport: VoiceTransport,
     val hardwarePttPort: HardwarePttPort? = null,
     val voxEngine: VoxEngine? = null,
-    private val dispatcher: CoroutineDispatcher = Dispatchers.Default
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val hardwarePttEnabledProvider: () -> Boolean = { true }
 ) : AutoCloseable {
 
     private var scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -83,10 +84,15 @@ class MeshVoxBridge(
         val port = hardwarePttPort ?: return
         val prior = port.onMicToggleRequest
         previousCallback = prior
-        val cb: (Boolean) -> Unit = { _ -> toggleMic() }
+        val isHardwarePttAllowed = { hardwarePttEnabledProvider() && (voxEngine?.isHardwarePttEnabled != false) }
+        val cb: (Boolean) -> Unit = { _ ->
+            if (isHardwarePttAllowed()) {
+                toggleMic()
+            }
+        }
         ownCallback = cb
         port.onMicToggleRequest = cb
-        if (!roomOwnsAudio && !port.isSessionActive) {
+        if (!roomOwnsAudio && !port.isSessionActive && isHardwarePttAllowed()) {
             port.activateSession()
             activatedByUs = true
         }

@@ -113,7 +113,13 @@ class AndroidMeshAudioCuePlayer(
             } else {
                 while (deque.size >= maxSize) {
                     val dropIdx = deque.indexOfLast { it.priority >= req.priority }
-                    if (dropIdx >= 0) deque.removeAt(dropIdx) else deque.removeLast()
+                    if (dropIdx >= 0) {
+                        deque.removeAt(dropIdx)
+                    } else {
+                        // Queue is full of strictly higher-priority alerts (e.g. P0 SOS / P1 Critical);
+                        // never evict higher-priority alerts for a lower-priority cue.
+                        return
+                    }
                 }
                 val insertAt = deque.indexOfFirst { it.priority > req.priority }
                 if (insertAt >= 0) deque.add(insertAt, req) else deque.addLast(req)

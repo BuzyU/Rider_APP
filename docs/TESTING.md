@@ -64,7 +64,7 @@ Flip each flag from `false` → `true` ONLY after its corresponding hardware tes
    - **"Say a name ('Umer'), nothing drops"** across 2 and 3 phones (VOX and PTT, plus mixed convoy with a `v0.0.3.34` APK).
    - Walk apart until link drops → return & verify auto-reconnect; swap overtake order; run 10-minute screen-locked Doze test.
 2. **VOX & Feedback Prevention (Iter 2A):**
-   - Place 2 phones 30 cm apart on loudspeaker → verify playback echo guard prevents loop and deliberate feedback triggers howling auto-mute (`~600 ms` → `2 s` cooldown).
+   - Place 2 phones 30 cm apart on loudspeaker → verify playback echo guard prevents loop; when testing `VOX_HOWLING_AUTO_MUTE_ENABLED = true` (ships `false` by default), verify deliberate feedback triggers howling auto-mute (`~600 ms` → `2 s` cooldown) with the `FeedbackMuted` cue.
 3. **Multi-Leg Map & Offline Route (Iter 2B):**
    - Start convoy away from Start Point → verify Leg 1 dashed amber polyline → ride into Start (`150 m` / `5 s`) → verify auto-transition to Leg 2 → test highway overshoot & off-route reroute → toggle Airplane Mode and verify cached Leg 2 polyline + `"Approximate"` straight-line Leg 1 bearing/distance.
 4. **On-Device Voice Announcements (Iter 3):**

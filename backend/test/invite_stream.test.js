@@ -169,6 +169,7 @@ describe('Iteration 4: Live Invites SSE Stream & Data-Only FCM', () => {
         const responses = []
         try {
             // Open 6 concurrent SSE streams for the same user (cap is 5 -> oldest evicted)
+            let oldestClosed = false
             for (let i = 0; i < 6; i++) {
                 const req = http.get({
                     hostname: '127.0.0.1',
@@ -178,10 +179,17 @@ describe('Iteration 4: Live Invites SSE Stream & Data-Only FCM', () => {
                 })
                 reqs.push(req)
                 const res = await new Promise(resolve => req.on('response', resolve))
+                assert.strictEqual(res.statusCode, 200)
+                if (i === 0) {
+                    res.on('end', () => { oldestClosed = true })
+                    res.on('close', () => { oldestClosed = true })
+                    res.resume()
+                }
                 responses.push(res)
             }
-            await new Promise(r => setTimeout(r, 40))
-            assert.ok(inviteEventHub.activeClientCount('user_cap') <= 5, 'Per-user SSE connections must be capped at 5')
+            await new Promise(r => setTimeout(r, 60))
+            assert.strictEqual(inviteEventHub.activeClientCount('user_cap'), 5, 'Per-user SSE connections must stay capped at exactly 5')
+            assert.strictEqual(oldestClosed, true, 'Oldest SSE stream must be closed upon eviction')
 
             // Publish an event and verify sweepExpiredHistory removes it once older than TTL
             inviteEventHub.publish('user_idle', 'INVITE_CREATED', { inviteId: 'inv-old' })

@@ -132,16 +132,27 @@ class InviteEventHub {
             clients = new Set()
             this._clientsByUser.set(uid, clients)
         }
-        // Cap concurrent SSE streams per user: evict oldest stream if limit reached
+        if (!this._cleanupByRes) {
+            this._cleanupByRes = new WeakMap()
+        }
+        // Cap concurrent SSE streams per user: evict oldest stream and run its cleanup synchronously
         while (clients.size >= MAX_CLIENTS_PER_USER) {
             const oldest = clients.values().next().value
             if (!oldest) break
-            clients.delete(oldest)
+            const oldestCleanup = this._cleanupByRes.get(oldest)
+            if (typeof oldestCleanup === 'function') {
+                oldestCleanup()
+            } else {
+                clients.delete(oldest)
+            }
             try {
                 if (!oldest.writableEnded && !oldest.destroyed) oldest.end()
             } catch (_err) {
                 // ignore teardown error on evicted client
             }
+        }
+        if (!this._clientsByUser.has(uid)) {
+            this._clientsByUser.set(uid, clients)
         }
         clients.add(res)
 
@@ -172,6 +183,7 @@ class InviteEventHub {
                 if (set.size === 0) this._clientsByUser.delete(uid)
             }
         }
+        this._cleanupByRes.set(res, cleanup)
 
         res.on('close', cleanup)
         res.on('error', cleanup)

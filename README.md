@@ -9,7 +9,7 @@
 ## What Exists Today
 
 ### Active Features (Enabled by Default)
-- **Online Convoy Voice (LiveKit WebRTC):** Full-duplex group voice over LiveKit (`io.livekit:livekit-android:2.25.3`) with Push-to-Talk (PTT), Voice-Activated Transmission (VOX), route-aware `AudioProfile` presets (`PHONE`, `WIRED`, `BT_SCO`, `BT_LE`), playback echo guard, howling auto-mute, and `VoiceForegroundService` (`microphone|location|connectedDevice`, 4-hour capped `PARTIAL_WAKE_LOCK`).
+- **Online Convoy Voice (LiveKit WebRTC):** Full-duplex group voice over LiveKit (`io.livekit:livekit-android:2.25.3`) with Push-to-Talk (PTT), Voice-Activated Transmission (VOX), route-aware `AudioProfile` presets (`PHONE`, `WIRED`, `BT_SCO`, `BT_LE`), playback echo guard, and `VoiceForegroundService` (`microphone|location|connectedDevice`, 4-hour capped `PARTIAL_WAKE_LOCK`).
 - **Offline Mesh Intercom (`com.ridervoice.mesh`):** Zero-infrastructure multi-hop voice intercom for up to **6 devices / 5 hops** (`MeshConfig.MAX_DEVICES = 6`, `MeshConfig.DEFAULT_TTL = 5`), enabled in both debug and release builds (`BuildConfig.OFFLINE_MESH_BUILD_ENABLED = true`, overridable via `-PenableOfflineMeshInRelease=false`). Runs over Wi-Fi Aware + BLE L2CAP CoC + shared-Wi-Fi UDP port `45454`, encrypted end-to-end with AES-256-GCM (Protocol v4) and Opus 20 ms / 20 kbps / VBR / in-band FEC ON / DTX OFF / complexity 4.
 - **Automatic Online ↔ Offline Switching:** Per-device `AutomaticSwitchStateMachine` (8 states) + convoy-wide `ConvoyCoordinator` (`CONTROL` state frames) with `3 s` failure confirmation, `4 s` recovery stability, `20 s` min dwell, and `3` transitions per `120 s` anti-flapping cap (`AntiFlappingConfig`, `ConvoyProtocolConfig`).
 - **Convoy Live Map & Multi-Leg Navigation:** Google Maps Compose + Google Places and Directions REST (`ConvoyLiveMapOverlay`, `ConvoyMapViewModel`, `GooglePlacesRouteService`, `RouteLegStateMachine`) with shared convoy routes, per-rider Leg 1 (`TO_START`) → Leg 2 (`TO_DEST`) auto-advancement, off-route detection, and offline cached Leg 2 + approximate straight-line Leg 1 fallback. **No Mapbox SDK or token is required.**
@@ -28,6 +28,7 @@ All runtime flags below live in [`mobile-app/app/src/main/java/com/ridervoice/me
 | `OFFLINE_BLE_PRIORITY_QUEUE_ENABLED` | `false` | Separates BLE `HELLO`/`CONTROL` frames into a priority queue ahead of bounded voice frames. |
 | `OFFLINE_FGS_CONNECTED_DEVICE_TYPE_ENABLED` | `false` | Dynamically attaches Android 14 (API 34) `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE` based on runtime permissions. |
 | `VOX_SPECTRAL_VAD_ENABLED` | `false` | Adds pure-Kotlin Goertzel speech-band (300–3400 Hz) + pitch-periodicity gating in `VoxDetector`. |
+| `VOX_HOWLING_AUTO_MUTE_ENABLED` | `false` | Detects sustained tonal feedback (`>= 600 ms`) and pauses VOX for `2 s` with a local `FeedbackMuted` cue. |
 | `OFFLINE_PTT_HANGOVER_ENABLED` | `false` | Adds a `200 ms` (`OFFLINE_PTT_HANGOVER_MS`) release hangover tail to offline mesh PTT. |
 | `OFFLINE_OPUS_DTX_ENABLED` | `false` | Concentus internal DTX (intentionally kept `false` so VOX owns silence suppression without mid-word un-priming). |
 | `OFFLINE_DIAGNOSTICS_COUNTERS_ENABLED` | `BuildConfig.DEBUG` | Debug-only extended mesh counters and periodic encode/decode CPU EMA telemetry. |

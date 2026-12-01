@@ -107,6 +107,9 @@ sealed class AnnouncementEvent(
         if (muted) "mic_muted" else "mic_unmuted",
         AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.SYSTEM, AnnouncementChime.SYSTEM_INFO, 2_500L
     )
+    object FeedbackMuted : AnnouncementEvent(
+        "feedback_muted", AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.SYSTEM, AnnouncementChime.SYSTEM_INFO, 5_000L
+    )
     object RouteAtStart : AnnouncementEvent(
         "route_at_start", AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.NAVIGATION, AnnouncementChime.NAVIGATION, 15_000L
     )
@@ -313,6 +316,11 @@ object AnnouncementPhrases {
                     else -> "Microphone active"
                 }
             }
+            AnnouncementEvent.FeedbackMuted -> when (lang) {
+                "hi" -> "फीडबैक मिला, माइक थोड़ी देर के लिए बंद है"
+                "mr" -> "फीडबॅक आढळला, माइक थोड्या वेळासाठी बंद आहे"
+                else -> "Audio feedback detected, mic paused briefly"
+            }
             AnnouncementEvent.RouteAtStart -> when (lang) {
                 "hi" -> "प्रारंभ बिंदु पर पहुंच गए"
                 "mr" -> "प्रारंभ बिंदूवर पोहोचले"
@@ -382,11 +390,20 @@ class VoiceAnnouncementManager(
 
         val now = clock()
         val dedupeKey = "${event.eventKey}:${event.subjectKey()}"
-        val prevMs = lastPlayedAtMs[dedupeKey]
-        if (prevMs != null && (now - prevMs) < event.cooldownMs) {
-            return false
+        var allowed = false
+        lastPlayedAtMs.compute(dedupeKey) { _, prevMs ->
+            if (prevMs != null && (now - prevMs) < event.cooldownMs) {
+                prevMs
+            } else {
+                allowed = true
+                now
+            }
         }
-        lastPlayedAtMs[dedupeKey] = now
+        if (!allowed) return false
+        if (lastPlayedAtMs.size > 128) {
+            val cutoff = now - 600_000L
+            lastPlayedAtMs.entries.removeIf { it.value < cutoff }
+        }
 
         val lang = AnnouncementPhrases.normalizeLang(securePrefs.getAppLanguage())
         val (localizedText, englishFallback) = AnnouncementPhrases.render(event, lang)
@@ -399,6 +416,19 @@ class VoiceAnnouncementManager(
             isDeafened = false
         )
         return true
+    }
+
+    /**
+     * Evaluates local device battery level and announces low (<= 20%) or critical (<= 10%)
+     * when not charging. Respects category toggle, master toggle, and cooldowns.
+     */
+    fun onLocalBatteryLevel(percent: Int, isCharging: Boolean, isDeafened: Boolean = false): Boolean {
+        if (isCharging || percent !in 1..100) return false
+        return when {
+            percent <= 10 -> announce(AnnouncementEvent.OwnBatteryCritical(percent), isDeafened = isDeafened)
+            percent <= 20 -> announce(AnnouncementEvent.OwnBatteryLow(percent), isDeafened = isDeafened)
+            else -> false
+        }
     }
 
     /** Pre-warms static high-frequency ride phrases in the user's configured language. */

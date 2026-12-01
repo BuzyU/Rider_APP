@@ -72,7 +72,7 @@ fun NavGraph(
     val pendingNavRoute by DeepLinkHolder.pendingNavRoute.collectAsStateWithLifecycle()
     LaunchedEffect(pendingNavRoute) {
         val targetRoute = pendingNavRoute
-        if (!targetRoute.isNullOrBlank()) {
+        if (DeepLinkHolder.isAllowedNavRoute(targetRoute) && targetRoute != null) {
             val hasUser = try {
                 FirebaseAuth.getInstance().currentUser != null
             } catch (_: Exception) { false }

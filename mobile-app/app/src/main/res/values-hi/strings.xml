@@ -1040,6 +1040,11 @@
     <string name="map_leg_off_route">मार्ग से भटके</string>
     <string name="map_leg_arrived">पहुंच गए</string>
     <string name="map_leg_gps_lost">· GPS सिग्नल खो गया</string>
+    <string name="map_instr_arrived">गंतव्य पर पहुंच गए</string>
+    <string name="map_instr_at_start">प्रारंभ बिंदु पर पहुंच गए</string>
+    <string name="map_instr_off_route">मार्ग से भटके · नया रास्ता खोज रहे हैं…</string>
+    <string name="map_instr_approx_to_start">अनुमानित: %1$s दिशा · प्रारंभ बिंदु %2$s</string>
+    <string name="map_instr_approx_generic">अनुमानित: प्रारंभ बिंदु की ओर चलें</string>
     <string name="settings_section_announcements">आवाज़ घोषणाएं</string>
     <string name="settings_announcements_master">आवाज़ घोषणाएं</string>
     <string name="settings_announcements_master_desc">काफिले, SOS और मार्ग के अपडेट डिवाइस पर बोलें</string>

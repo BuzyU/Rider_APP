@@ -744,7 +744,9 @@ class RoomViewModel private constructor(
         _onlineParticipants.value = emptyList()
 
         hardwarePTTManager.onMicToggleRequest = { open ->
-            onPttPressed(open)
+            if (voxEngine.isHardwarePttEnabled) {
+                onPttPressed(open)
+            }
         }
         hardwarePTTManager.activateSession()
 

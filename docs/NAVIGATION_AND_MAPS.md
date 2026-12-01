@@ -12,7 +12,7 @@ RiderVoice uses **Google Maps Compose + Google Places and Directions REST** excl
 |---|---|
 | `mobile-app/app/src/main/java/com/ridervoice/navigation/RouteLegStateMachine.kt` | Pure-Kotlin (zero Android dependency) two-leg progression, arrival, overshoot, off-route, GPS-loss, and offline approximate bearing/distance engine. |
 | `mobile-app/app/src/main/java/com/ridervoice/navigation/GooglePlacesRouteService.kt` | Place autocomplete, geocoding, and multi-step `RouteStep` parsing for Google Directions REST with Geocoder / Nominatim / OSRM fallbacks. |
-| `mobile-app/app/src/main/java/com/ridervoice/ui/viewmodels/ConvoyMapViewModel.kt` | Holds shared convoy route, live rider markers, drives `RouteLegStateMachine` from GPS updates, requests throttled reroutes when online, and triggers navigation voice announcements. |
+| `mobile-app/app/src/main/java/com/ridervoice/ui/screens/map/ConvoyMapViewModel.kt` | Holds shared convoy route, live rider markers, drives `RouteLegStateMachine` from GPS updates and a 3 s monotonic GPS-loss ticker, requests throttled reroutes when online, and triggers navigation & GPS voice announcements. |
 | `mobile-app/app/src/main/java/com/ridervoice/ui/screens/map/ConvoyLiveMapOverlay.kt` | Renders Google Maps Compose UI: Leg 1 dashed amber polyline, Leg 2 convoy polyline, rider markers, and localized (`en`/`hi`/`mr`) leg & GPS-lost badges. |
 
 ---

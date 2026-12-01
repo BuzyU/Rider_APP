@@ -52,6 +52,7 @@ interface MicController {
     fun setOpenRatio(ratio: Float) {}
     fun setSpeedKmh(kmh: Float) {}
     fun setRemotePlaybackActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {}
+    fun setLocalCueActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {}
     fun setSpeakerRoute(speaker: Boolean) {}
     fun shouldTransmitPcmFrame(pcm: ByteArray, nowMs: Long = System.currentTimeMillis()): Boolean
     fun reset(resetVoxPreference: Boolean = false) // called from transport.stop()
@@ -224,6 +225,10 @@ class MicControllerImpl(
 
     override fun setRemotePlaybackActive(active: Boolean, nowMs: Long) {
         voxDetector.setRemotePlaybackActive(active, nowMs)
+    }
+
+    override fun setLocalCueActive(active: Boolean, nowMs: Long) {
+        voxDetector.setLocalCueActive(active, nowMs)
     }
 
     override fun setSpeakerRoute(speaker: Boolean) {

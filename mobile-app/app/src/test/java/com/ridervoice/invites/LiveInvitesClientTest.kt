@@ -12,6 +12,7 @@ import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -194,5 +195,134 @@ class LiveInvitesClientTest {
         assertEquals("invites_inbox", DeepLinkHolder.pendingNavRoute.value)
         assertEquals("invites_inbox", DeepLinkHolder.consumeNavRoute())
         assertNull(DeepLinkHolder.pendingNavRoute.value)
+
+        // Allowed lobby route with query param
+        DeepLinkHolder.setNavRoute("lobby/DawnRide?name=DawnRide")
+        assertEquals("lobby/DawnRide?name=DawnRide", DeepLinkHolder.consumeNavRoute())
+
+        // Untrusted internal routes must be rejected (F-03)
+        DeepLinkHolder.setNavRoute("sos/GLOBAL")
+        assertNull("Untrusted SOS route must be rejected", DeepLinkHolder.pendingNavRoute.value)
+        DeepLinkHolder.setNavRoute("active_ride_hud/room/rider")
+        assertNull("Untrusted active_ride_hud route must be rejected", DeepLinkHolder.pendingNavRoute.value)
+        DeepLinkHolder.setNavRoute("lobby/../settings")
+        assertNull("Path traversal route must be rejected", DeepLinkHolder.pendingNavRoute.value)
+    }
+
+    @Test
+    fun inviteStreamClient_streamsLiveWithBodyLoggingInterceptor_andIsolatesAuthTransitions() {
+        val bus = InviteEventBus()
+        val received = java.util.concurrent.CopyOnWriteArrayList<InviteLiveEvent>()
+        val collectJob = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            bus.events.collect { received.add(it) }
+        }
+
+        val lastSeenHeaderIds = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val activeSockets = java.util.concurrent.CopyOnWriteArrayList<java.net.Socket>()
+        val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val pool = java.util.concurrent.Executors.newCachedThreadPool()
+        val acceptThread = Thread {
+            while (!serverSocket.isClosed) {
+                val socket = try {
+                    serverSocket.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                activeSockets.add(socket)
+                pool.execute {
+                    try {
+                        val reader = java.io.BufferedReader(java.io.InputStreamReader(socket.getInputStream()))
+                        var lastEventIdHeader = "NONE"
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Last-Event-ID:", ignoreCase = true)) {
+                                lastEventIdHeader = line.substringAfter(":").trim()
+                            }
+                        }
+                        lastSeenHeaderIds.add(lastEventIdHeader)
+                        val out = socket.getOutputStream()
+                        val headers = "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                            "Cache-Control: no-cache\r\n" +
+                            "Connection: close\r\n\r\n"
+                        out.write(headers.toByteArray(Charsets.UTF_8))
+                        out.write(": connected\n\n".toByteArray(Charsets.UTF_8))
+                        out.write("id: 42\nevent: INVITE_CREATED\ndata: {\"inviteId\":\"inv-live\",\"roomId\":\"r-live\",\"roomName\":\"Live Ride\",\"inviterHandle\":\"umer\"}\n\n".toByteArray(Charsets.UTF_8))
+                        out.flush()
+                        // Keep stream open longer than the assertion wait (proves Level.BODY logging was stripped!)
+                        val deadline = System.currentTimeMillis() + 5_000L
+                        while (System.currentTimeMillis() < deadline && !socket.isClosed && !serverSocket.isClosed) {
+                            try {
+                                Thread.sleep(25)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Client closed or test finished
+                    } finally {
+                        runCatching { socket.close() }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            // Attach HttpLoggingInterceptor(Level.BODY) just like AppModule in DEBUG builds (F-01)
+            val debugClient = okhttp3.OkHttpClient.Builder()
+                .addInterceptor(okhttp3.logging.HttpLoggingInterceptor().apply {
+                    level = okhttp3.logging.HttpLoggingInterceptor.Level.BODY
+                })
+                .build()
+
+            var currentUid: String? = null
+            val streamClient = InviteStreamClient(debugClient, bus).apply {
+                baseUrlProvider = { "http://127.0.0.1:${serverSocket.localPort}" }
+                currentUserIdProvider = { currentUid }
+            }
+
+            // 1. App starts foregrounded while signed out -> does NOT connect
+            streamClient.startForeground()
+            assertFalse(streamClient.isStreamConnected.value)
+
+            // 2. Fresh login while foregrounded -> connects immediately without background/resume (F-02)
+            currentUid = "user-A"
+            streamClient.onAuthStateChanged("user-A")
+
+            val waitDeadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < waitDeadline &&
+                received.none { it is InviteLiveEvent.InviteCreated && it.inviteId == "inv-live" }
+            ) {
+                Thread.sleep(20)
+            }
+            assertTrue(
+                "SSE event must arrive live even when base OkHttpClient has Level.BODY logging",
+                received.any { it is InviteLiveEvent.InviteCreated && it.inviteId == "inv-live" }
+            )
+
+            // 3. Sign-out immediately cancels stream and clears lastEventId (F-02)
+            currentUid = null
+            streamClient.onAuthStateChanged(null)
+            assertFalse(streamClient.isStreamConnected.value)
+
+            // 4. New account User B signs in -> must NOT inherit User A's Last-Event-ID ("42")
+            currentUid = "user-B"
+            streamClient.onAuthStateChanged("user-B")
+            val waitB = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < waitB && lastSeenHeaderIds.size < 2) {
+                Thread.sleep(20)
+            }
+            assertTrue("Expected second connection for user-B", lastSeenHeaderIds.size >= 2)
+            assertEquals("New user must NOT send previous user's Last-Event-ID", "NONE", lastSeenHeaderIds[1])
+
+            streamClient.stopForeground()
+        } finally {
+            collectJob.cancel()
+            activeSockets.forEach { runCatching { it.close() } }
+            runCatching { serverSocket.close() }
+            pool.shutdownNow()
+            acceptThread.interrupt()
+        }
     }
 }

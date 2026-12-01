@@ -153,4 +153,52 @@ class VoiceAnnouncementManagerTest {
         assertTrue("Expected >= 8 common phrases pre-warmed", fake.warmed.size >= 8)
         assertTrue(fake.warmed.any { it.contains("ऑफ़लाइन") })
     }
+
+    @Test
+    fun ownBatteryMonitor_announcesLowAndCriticalWhenUnplugged_andRespectsChargingAndCooldown() {
+        val prefs = SecurePreferences(context = null)
+        prefs.saveAppLanguage("en")
+        val fake = FakeCuePlayer()
+        var now = 10_000L
+        val mgr = VoiceAnnouncementManager(fake, prefs, clock = { now })
+
+        // Healthy battery -> silent
+        assertFalse(mgr.onLocalBatteryLevel(percent = 55, isCharging = false))
+        // Low battery while charging -> silent
+        assertFalse(mgr.onLocalBatteryLevel(percent = 15, isCharging = true))
+        // Low battery unplugged -> announces OwnBatteryLow
+        assertTrue(mgr.onLocalBatteryLevel(percent = 18, isCharging = false))
+        assertEquals("Battery low, 18 percent", fake.played.last().spokenText)
+        // Cooldown prevents repeat spam within 5 min
+        now += 60_000L
+        assertFalse(mgr.onLocalBatteryLevel(percent = 17, isCharging = false))
+        // Dropping to <= 10% fires distinct OwnBatteryCritical immediately
+        assertTrue(mgr.onLocalBatteryLevel(percent = 9, isCharging = false))
+        assertEquals("Battery critical, 9 percent", fake.played.last().spokenText)
+
+        // FeedbackMuted renders localized message when howling guard fires
+        prefs.saveAppLanguage("hi")
+        assertTrue(mgr.announce(AnnouncementEvent.FeedbackMuted))
+        assertTrue(fake.played.last().spokenText.contains("फीडबैक"))
+    }
+
+    @Test
+    fun cuePriorityQueue_p0SosPreemptsToHead_andEnforcesMaxQueueBound() {
+        val queue = AndroidMeshAudioCuePlayer.CuePriorityQueue(maxSize = 4)
+        queue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.SYSTEM_INFO, 3, "info-1", "info-1", 1L))
+        queue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.RIDER_EVENT, 2, "rider-1", "rider-1", 2L))
+        queue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.NAVIGATION, 2, "nav-1", "nav-1", 3L))
+        queue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.SYSTEM_INFO, 3, "info-2", "info-2", 4L))
+        // Overflow with P1 -> must evict lowest-priority tail (P3) and keep size <= 4
+        queue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.CONNECTION_LOST, 1, "conn-1", "conn-1", 5L))
+        assertEquals(4, queue.size)
+
+        // P0 SOS must jump straight to head and keep size <= 4
+        queue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.SOS_URGENT, 0, "sos-1", "sos-1", 6L))
+        assertEquals(4, queue.size)
+        assertEquals("sos-1", queue.pollFirst()?.spokenText)
+        assertEquals("conn-1", queue.pollFirst()?.spokenText)
+        assertEquals("rider-1", queue.pollFirst()?.spokenText)
+        assertEquals("nav-1", queue.pollFirst()?.spokenText)
+    }
 }

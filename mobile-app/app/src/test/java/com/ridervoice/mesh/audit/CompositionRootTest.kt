@@ -43,7 +43,7 @@ class CompositionRootTest {
         val bleChainController = MeshModule.provideBleChainLinkController(mockContext)
         val wifiWatcher = MeshModule.provideWifiNetworkWatcher(mockContext)
         val diagnosticsRepo = MeshModule.provideMeshDiagnosticsRepository()
-        val meshTransport = MeshModule.provideOfflineMeshVoiceTransport(identityRepo, arbiter, locks, routeController, hardwarePttPort, wifiWatcher, diagnosticsRepo, mockContext, wifiAwareController, bleChainController)
+        val meshTransport = MeshModule.provideOfflineMeshVoiceTransport(identityRepo, arbiter, locks, routeController, hardwarePttPort, wifiWatcher, diagnosticsRepo, mockContext, wifiAwareController, bleChainController, mockk(relaxed = true))
         val liveKitManager = mockk<LiveKitManager>(relaxed = true)
         val voxEngine = mockk<com.ridervoice.audio.VoxEngine>(relaxed = true)
         val lkTransport = MeshModule.provideLiveKitVoiceTransport(liveKitManager, arbiter, voxEngine, mockk(relaxed = true))

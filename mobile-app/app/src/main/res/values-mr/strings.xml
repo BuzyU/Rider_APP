@@ -1040,6 +1040,11 @@
     <string name="map_leg_off_route">मार्गाबाहेर</string>
     <string name="map_leg_arrived">पोहोचले</string>
     <string name="map_leg_gps_lost">· GPS सिग्नल गेला</string>
+    <string name="map_instr_arrived">गंतव्यावर पोहोचले</string>
+    <string name="map_instr_at_start">प्रारंभ बिंदूवर पोहोचले</string>
+    <string name="map_instr_off_route">मार्गाबाहेर · नवीन मार्ग शोधत आहे…</string>
+    <string name="map_instr_approx_to_start">अंदाजे: %1$s दिशा · प्रारंभ बिंदू %2$s</string>
+    <string name="map_instr_approx_generic">अंदाजे: प्रारंभ बिंदूकडे जा</string>
     <string name="settings_section_announcements">आवाज सूचना</string>
     <string name="settings_announcements_master">आवाज सूचना</string>
     <string name="settings_announcements_master_desc">ताफा, SOS आणि मार्गाचे अपडेट्स डिव्हाइसवर बोला</string>

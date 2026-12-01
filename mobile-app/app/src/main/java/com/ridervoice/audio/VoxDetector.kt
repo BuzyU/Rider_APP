@@ -16,7 +16,7 @@ data class VoxConfig(
     val maxOpenWithoutSpeechMs: Int = 8000,
     val hpCutoffHz: Float = 130f,
     val enableSpectralVad: Boolean = false,
-    val enableHowlingGuard: Boolean = true,
+    val enableHowlingGuard: Boolean = false,
     val playbackGuardEchoTailMs: Long = 150L,
     val playbackGuardSpeakerMultiplier: Float = 2.4f,
     val playbackGuardHeadsetMultiplier: Float = 1.35f,
@@ -140,6 +140,14 @@ class SpectralVoiceClassifier {
         private val HIGH_FREQS = doubleArrayOf(4500.0, 5600.0, 6800.0)
     }
 
+    // Pre-allocated scratch buffer (no per-frame heap allocation on audio thread)
+    private var scratch = DoubleArray(0)
+
+    private fun ensureScratch(n: Int): DoubleArray {
+        if (scratch.size < n) scratch = DoubleArray(n)
+        return scratch
+    }
+
     fun analyze(frame: ShortArray, count: Int, sampleRate: Int): SpectralFeatures {
         if (count < 32 || sampleRate <= 0) {
             return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
@@ -149,27 +157,40 @@ class SpectralVoiceClassifier {
         val n = count / step
         if (n < 32) return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
 
-        // Compute mean-removed float signal & ZCR
+        // Boxcar anti-aliasing average before decimation when step > 1 (e.g. 48 kHz -> 16 kHz)
+        val x = ensureScratch(n)
         var mean = 0.0
         var idx = 0
-        for (k in 0 until n) {
-            mean += frame[idx].toDouble()
-            idx += step
+        if (step == 1) {
+            for (k in 0 until n) {
+                val s = frame[k].toDouble()
+                x[k] = s
+                mean += s
+            }
+        } else {
+            val invStep = 1.0 / step
+            for (k in 0 until n) {
+                var acc = 0.0
+                for (j in 0 until step) {
+                    acc += frame[idx + j].toDouble()
+                }
+                val s = acc * invStep
+                x[k] = s
+                mean += s
+                idx += step
+            }
         }
         mean /= n
 
-        val x = DoubleArray(n)
         var zc = 0
         var prev = 0.0
-        idx = 0
         for (k in 0 until n) {
-            val v = frame[idx].toDouble() - mean
+            val v = x[k] - mean
             x[k] = v
             if (k > 0 && ((v >= 0.0 && prev < 0.0) || (v < 0.0 && prev >= 0.0))) {
                 zc++
             }
             prev = v
-            idx += step
         }
         val zcr = zc.toFloat() / (n - 1).coerceAtLeast(1)
 
@@ -262,6 +283,13 @@ class SpectralVoiceClassifier {
  */
 class HowlingDetector(private val sustainedMs: Long = 600L) {
     private var tonalAccumMs = 0L
+    // Pre-allocated scratch buffer (zero per-frame heap allocation on audio thread)
+    private var scratch = DoubleArray(0)
+
+    private fun ensureScratch(n: Int): DoubleArray {
+        if (scratch.size < n) scratch = DoubleArray(n)
+        return scratch
+    }
 
     fun reset() {
         tonalAccumMs = 0L
@@ -277,25 +305,38 @@ class HowlingDetector(private val sustainedMs: Long = 600L) {
         val n = count / step
         if (n < 32) return false
 
-        var sumSq = 0.0
-        var maxAbs = 0.0
+        val x = ensureScratch(n)
         var mean = 0.0
         var idx = 0
-        for (k in 0 until n) {
-            mean += frame[idx].toDouble()
-            idx += step
+        if (step == 1) {
+            for (k in 0 until n) {
+                val s = frame[k].toDouble()
+                x[k] = s
+                mean += s
+            }
+        } else {
+            val invStep = 1.0 / step
+            for (k in 0 until n) {
+                var acc = 0.0
+                for (j in 0 until step) {
+                    acc += frame[idx + j].toDouble()
+                }
+                val s = acc * invStep
+                x[k] = s
+                mean += s
+                idx += step
+            }
         }
         mean /= n
 
-        val x = DoubleArray(n)
-        idx = 0
+        var sumSq = 0.0
+        var maxAbs = 0.0
         for (k in 0 until n) {
-            val v = frame[idx].toDouble() - mean
+            val v = x[k] - mean
             x[k] = v
             sumSq += v * v
             val a = kotlin.math.abs(v)
             if (a > maxAbs) maxAbs = a
-            idx += step
         }
         val rms = kotlin.math.sqrt(sumSq / n)
         if (rms < 300.0) {
@@ -366,9 +407,12 @@ class VoxDetector(
     @Volatile var speedExtra = 1.0f
     @Volatile var remotePlaybackActive: Boolean = false
         private set
+    @Volatile var localCueActive: Boolean = false
+        private set
     @Volatile var isSpeakerRoute: Boolean = false
         private set
     @Volatile private var remotePlaybackStoppedAtMs: Long = 0L
+    @Volatile private var localCueStoppedAtMs: Long = 0L
     @Volatile private var howlingCooldownUntilMs: Long = 0L
     var onHowlingDetected: ((Long) -> Unit)? = null
     @Volatile var lastSpectralFeatures: SpectralFeatures? = null
@@ -405,10 +449,13 @@ class VoxDetector(
     fun effectiveOpenThreshold(now: Long): Float {
         val base = openThreshold
         if (!com.ridervoice.mesh.FeatureFlags.VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED) return base
-        val inGuard = remotePlaybackActive ||
+        val inRemoteGuard = remotePlaybackActive ||
             (remotePlaybackStoppedAtMs > 0L && now >= remotePlaybackStoppedAtMs &&
                 (now - remotePlaybackStoppedAtMs) < cfg.playbackGuardEchoTailMs)
-        if (!inGuard) return base
+        val inLocalCueGuard = localCueActive ||
+            (localCueStoppedAtMs > 0L && now >= localCueStoppedAtMs &&
+                (now - localCueStoppedAtMs) < cfg.playbackGuardEchoTailMs)
+        if (!inRemoteGuard && !inLocalCueGuard) return base
         val mult = if (isSpeakerRoute) cfg.playbackGuardSpeakerMultiplier else cfg.playbackGuardHeadsetMultiplier
         return base * mult
     }
@@ -421,6 +468,16 @@ class VoxDetector(
             remotePlaybackStoppedAtMs = 0L
         }
         remotePlaybackActive = active
+    }
+
+    @Synchronized
+    fun setLocalCueActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        if (localCueActive && !active) {
+            localCueStoppedAtMs = nowMs
+        } else if (active) {
+            localCueStoppedAtMs = 0L
+        }
+        localCueActive = active
     }
 
     fun setSpeakerRoute(speaker: Boolean) {
@@ -589,7 +646,7 @@ class VoxDetector(
         isOpen: Boolean,
         frameDurationMs: Long = ((count * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
     ): Decision {
-        val useHowlingGuard = cfg.enableHowlingGuard && com.ridervoice.mesh.FeatureFlags.VOX_HOWLING_AUTO_MUTE_ENABLED
+        val useHowlingGuard = cfg.enableHowlingGuard || com.ridervoice.mesh.FeatureFlags.VOX_HOWLING_AUTO_MUTE_ENABLED
         if (isOpen && useHowlingGuard && rms >= closeThreshold) {
             if (howlingDetector.inspect(pcm, count, sampleRate, frameDurationMs)) {
                 howlingTriggerCount++
@@ -665,6 +722,8 @@ class VoxDetector(
         if (now == 0L) {
             remotePlaybackActive = false
             remotePlaybackStoppedAtMs = 0L
+            localCueActive = false
+            localCueStoppedAtMs = 0L
             howlingCooldownUntilMs = 0L
         }
     }

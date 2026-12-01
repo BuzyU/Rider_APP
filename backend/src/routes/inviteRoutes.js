@@ -17,7 +17,6 @@ const router = express.Router()
 const prisma = require('../db')
 const notificationService = require('../services/notificationService')
 const emailService = require('../services/emailService')
-const cacheService = require('../services/cacheService')
 const inviteEventHub = require('../services/inviteEventHub')
 const { resolveRoom, ResolverError, invalidateRoom } = require('../services/roomResolver')
 const { issueRoomToken } = require('../services/tokenService')
@@ -117,8 +116,7 @@ router.post('/invite', async (req, res, next) => {
             return res.status(409).json({ error: 'Rider is already a member', code: 'ALREADY_MEMBER' })
         }
 
-        cacheService.del(`lobby_status:${room.name}`)
-        cacheService.del(`lobby_status:${room.id}`)
+        invalidateRoom(room)
 
         // G9 – notify: only if actually created/updated (not already ACCEPTED)
         if (created || invite.status === 'PENDING') {

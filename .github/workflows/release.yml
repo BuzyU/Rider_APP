@@ -112,6 +112,8 @@ jobs:
 
       - name: Build Release APK
         working-directory: mobile-app
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
           MESH_FLAG="true"
           if [ "${{ inputs.enableOfflineMeshInRelease || github.event.inputs.enableOfflineMeshInRelease }}" = "false" ]; then

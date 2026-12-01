@@ -453,8 +453,9 @@ router.get('/:roomRef/status', async (req, res, next) => {
             }
         })
 
-        // Check cache (per-viewer 1.5s cache)
-        const cacheKey = `lobby_status:${room.id}:${requesterId}`
+        // Check cache (per-viewer + allowSolo 1.5s cache)
+        const allowSolo = req.query.allowSolo === 'true' || req.query.allowSolo === true || req.body?.allowSolo === true
+        const cacheKey = `lobby_status:${room.id}:${requesterId}:${allowSolo ? '1' : '0'}`
         const cached = cacheService.get(cacheKey)
         if (cached) {
             return res.json(cached)
@@ -569,8 +570,6 @@ router.get('/:roomRef/status', async (req, res, next) => {
         const formattedInvites = visibleInvites
             .filter(inv => inv.status !== 'LEFT')
             .map(formatInviteRow)
-
-        const allowSolo = req.query.allowSolo === 'true' || req.query.allowSolo === true || req.body?.allowSolo === true
 
         // A2 StartRideGate:
         // 1. Must be owner

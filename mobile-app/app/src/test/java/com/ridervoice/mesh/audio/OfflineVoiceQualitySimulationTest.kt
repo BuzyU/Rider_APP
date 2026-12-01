@@ -246,6 +246,47 @@ class OfflineVoiceQualitySimulationTest {
         assertTrue("10% loss tail retention must stay strong (was ${r10.tailRetentionPct}%)", r10.tailRetentionPct >= 75.0)
         assertTrue("20% loss body retention must beat baseline 75.4% (was ${r20.bodyRetentionPct}%)", r20.bodyRetentionPct >= 75.4)
         assertTrue("20% loss tail retention must beat baseline 71.1% (was ${r20.tailRetentionPct}%)", r20.tailRetentionPct >= 71.1)
+        assertTrue("10% burst-2 body retention must remain >= 80% (was ${rBurst.bodyRetentionPct}%)", rBurst.bodyRetentionPct >= 80.0)
+        assertTrue("10% burst-2 tail retention must remain >= 75% (was ${rBurst.tailRetentionPct}%)", rBurst.tailRetentionPct >= 75.0)
+    }
+
+    @Test
+    fun explicitOnsetPacketLoss_recoversViaInbandFecWithoutMidTalkspurtUnprime() {
+        val signal = buildSpeechSignal(30, 1.0, 42L)
+        val encoder = OpusVoiceEncoder()
+        val refDecoder = com.ridervoice.mesh.audio.codec.OpusVoiceDecoder()
+        val refDecoded = ShortArray(30 * spf)
+        var rxClock = 1_000L
+        val jb = MultiSourceJitterBufferManager(clock = { rxClock })
+        val playedChunks = ArrayList<ShortArray>()
+
+        // Explicitly drop onset frame #2 (inside 0..3 onset window) so recovery does not depend on RNG seed luck
+        for (f in 0 until 30) {
+            val pcm = shortsToBytes(signal, f * spf, spf)
+            val enc = encoder.encode(pcm)
+            System.arraycopy(bytesToShorts(refDecoder.decode(enc)), 0, refDecoded, f * spf, spf)
+            rxClock = 1_000L + f * 20L
+            if (f != 2) {
+                jb.onVoicePacket("peer-onset-loss", f + 1, enc, epoch = 1, audioFormat = AudioFormatId.OPUS_16K_MONO_20MS)
+            }
+            val (mixed, _) = jb.pollMixedFrame()
+            playedChunks.add(if (mixed != null) bytesToShorts(mixed) else ShortArray(spf))
+        }
+        repeat(6) {
+            rxClock += 20L
+            val (mixed, _) = jb.pollMixedFrame()
+            playedChunks.add(if (mixed != null) bytesToShorts(mixed) else ShortArray(spf))
+        }
+
+        val played = ShortArray(playedChunks.size * spf)
+        for (i in playedChunks.indices) System.arraycopy(playedChunks[i], 0, played, i * spf, spf)
+        val lag = findBestSampleLag(refDecoded, played, minLag = 0, maxLag = spf * 7)
+        val onsetRetention = 100.0 * segmentRms(played, lag, lag + 4 * spf) / max(1.0, segmentRms(refDecoded, 0, 4 * spf))
+        val st = jb.stats()
+
+        assertTrue("Explicit onset packet drop must recover via Opus in-band FEC (fec=${st.fecRecoveredFrames})", st.fecRecoveredFrames >= 1L)
+        assertTrue("Explicit onset packet drop must retain >= 75% onset energy (was $onsetRetention%)", onsetRetention >= 75.0)
+        assertEquals("Single onset packet loss must cause 0 overflow drops", 0L, st.overflowDropped)
     }
 
     @Test

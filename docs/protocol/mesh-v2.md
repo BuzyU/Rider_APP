@@ -99,14 +99,14 @@ Source: `HelloCodec.kt`, `MeshConfig.kt`, `OfflineMeshVoiceTransport.kt`.
 
 ## 5. Shipped Codec Parameters & Measured Frame Sizes
 
-Source: `MeshConfig.kt`, `FeatureFlags.kt`, `OpusVoiceCodec.kt`, Iteration 1 JVM simulation (`OfflineVoiceSimulationTest`).
+Source: `MeshConfig.kt`, `FeatureFlags.kt`, `VoiceCodec.kt`, Iteration 1 JVM simulation (`OfflineVoiceQualitySimulationTest`).
 
 | Parameter | Shipped Value | Source / Flag |
 |---|---|---|
 | Sample rate / channels / frame | `16,000 Hz`, mono, `20 ms` (`320` samples) | `MeshConfig.SAMPLE_RATE`, `FRAME_MS`, `SAMPLES_PER_FRAME` |
 | Target bitrate | **`20,000 bps` (20 kbps) VBR** | `MeshConfig.OPUS_BITRATE_BPS` / `FeatureFlags.OFFLINE_OPUS_BITRATE_BPS` |
 | Encoder complexity | **`4`** (Concentus 1.0.2; ~2.57× lower JVM encode CPU than `c=6+DTX`) | `MeshConfig.OPUS_COMPLEXITY` / `FeatureFlags.OFFLINE_OPUS_COMPLEXITY` |
-| In-band FEC | **Enabled** (`OPUS_SET_INBAND_FEC = true`) | `OpusVoiceCodec.kt` |
+| In-band FEC | **Enabled** (`OPUS_SET_INBAND_FEC = true`) | `VoiceCodec.kt` |
 | Concentus internal DTX | **Disabled (`false`)** — VOX owns silence suppression | `FeatureFlags.OFFLINE_OPUS_DTX_ENABLED = false` |
 | Measured silence payload (DTX=OFF, VBR) | Zero input: avg `8.8 B` (min `7`, max `40`); ambient noise: avg `49.7 B` (min `45`, max `57`) | JVM measurement (Iter 1); on-device helmet silence `unverified` |
 | Typical speech datagram (20 kbps) | ~`79 B` (`17 + ~50 + 12`), bounded `<= 150 B` | `MeshConfig.MAX_VOICE_DATAGRAM_BYTES = 150` |

@@ -8,15 +8,15 @@
 
 | Layer | Location | Command | Current Count | Notes |
 |---|---|---|---|---|
-| **Android JVM Unit & Robolectric Tests** | `mobile-app/app/src/test/java/com/ridervoice/` (`252` test classes) | `cd mobile-app && ./gradlew :app:testDebugUnitTest` | **`1144 / 1144` PASS** | Enforced `>= .github/test-census-floor` (`1144`) and 37 mapped tests in `.github/plan-test-matrix.md`. |
+| **Android JVM Unit & Robolectric Tests** | `mobile-app/app/src/test/java/com/ridervoice/` (`252` test classes) | `cd mobile-app && ./gradlew :app:testDebugUnitTest` | **`1150 / 1150` PASS** | Enforced `>= .github/test-census-floor` (`1150`) and 37 mapped tests in `.github/plan-test-matrix.md`. |
 | **Android Lint** | `mobile-app/app/` | `./gradlew :app:lintDebug` | **0 errors** | Checks resource parity, API safety, unused/broken manifests. |
-| **Release Build & DEX Flag Gate** | `mobile-app/app/` | `ALLOW_INSECURE_RELEASE_BUILD=true ./gradlew :app:assembleRelease :app:verifyReleaseOfflineMeshFlags` | **PASS** (`31.89 MB`) | Proves R8 minification passes and release DEX keeps offline mesh enabled. |
-| **Backend Unit & Flow Tests** | `backend/test/` | `cd backend && npm run lint && npm test` | **`186 / 186` PASS** | Covers lobby, invites, SSE stream, data-only FCM, cache ms TTLs, rate limits, schema drift. |
+| **Release Build & DEX Flag Gate** | `mobile-app/app/` | `ALLOW_INSECURE_RELEASE_BUILD=true ./gradlew :app:assembleRelease :app:verifyReleaseOfflineMeshFlags` | **PASS** (`31.91 MB`) | Proves R8 minification passes and release DEX keeps offline mesh enabled. |
+| **Backend Unit & Flow Tests** | `backend/test/` | `cd backend && npm run lint && npm test` | **`187 / 187` PASS** | Covers lobby, invites, SSE stream (including 5-connection cap & history sweep), data-only FCM, cache ms TTLs, rate limits, schema drift. |
 | **CI Contract & Invariant Scripts** | `.github/scripts/` | `bash .github/scripts/mesh-commit-guard.sh && bash .github/scripts/mesh-commit-guard.test.sh && bash .github/scripts/mesh-invariants.sh` | **PASS** (`6/6` guard tests) | Enforces frozen paths, locked plan bit-identity (`4c6aa85`), test floor, doc/code invariants. |
 | **Physical Multi-Device / RF / Helmet Tests** | Real Android phones (see Section 4) | Manual field run | **`RUNTIME VERIFICATION REQUIRED`** | Never claimed passed by JVM tests. |
 
 ### How the Census Floor & Plan Matrix Work
-- `.github/test-census-floor` holds the minimum passing Android unit test count (`1144`). It can only go **up**; dropping below it fails CI unless an explicit `TEST-REMOVAL:` rationale is authorized.
+- `.github/test-census-floor` holds the minimum passing Android unit test count (`1150`). It can only go **up**; dropping below it fails CI unless an explicit `TEST-REMOVAL:` rationale is authorized.
 - `.github/plan-test-matrix.md` maps `37` `Class#method` offline-mesh requirements to unit tests. `.github/workflows/build.yml` parses the JUnit XML output and fails if any of the 37 tests did not execute and pass.
 
 ---
@@ -25,11 +25,11 @@
 
 | Harness / Suite | What It Simulates | Verified Results |
 |---|---|---|
-| `OfflineVoiceSimulationTest` + `JitterBufferTest` + `MeshAudioCodecTest` | Real Concentus Opus `20 ms / 20 kbps / c=4 / DTX=OFF / FEC=ON` + jitter buffer across 0–20% loss, burst loss, VOX pre-roll, 24-bit wrap, 6-node linear chain, 50 start/stop thread cycles, BLE priority queue, API 34 FGS permission matrix | **0% loss:** onset/body/tail `100.0% / 100.0% / 100.0%`; **5% loss:** onset `100.0%` (target ≥ `95%`); **10% loss:** `97.6% / 91.9% / 99.9%`; **20% loss:** `100.0% / 97.2% / 86.4%`; **10% 2-frame burst:** `100.0% / 95.0% / 84.2%`; **0% loss VOX & PTT:** `0` overflow drops, `0` mid-talkspurt un-primes; **24-bit wrap (`0xFFFFFF → 0x000000`):** `0` drops; **6-node chain:** `30/30` frames across 5 hops; **50 lifecycle cycles:** `0` leaked threads; **VBR silence payload:** zero avg `8.8 B`, ambient avg `49.7 B`. |
-| `VoxSpectralVadCorpusTest` & `VoxFeedbackAndWatchdogTest` | Synthetic engine rumble (`<250 Hz`), broadband wind (`>4 kHz`), 5 dB SNR helmet speech, sustained tonal howling (`>= 600 ms`), playback echo boost, 1 s ADM 0-fps fallback | Speech passes, synthetic wind/rumble rejected when enabled; howling triggers auto-mute + `2 s` cooldown; playback guard boosts threshold (`2.4×` speaker / `1.35×` headset + `150 ms` tail); 0-fps watchdog switches to `AudioRecord`. |
-| `RouteLegStateMachineTest` | Full Leg 1→Leg 2 approach, GPS accuracy jitter, highway overshoot, late-joiner skip-start, off-route (`>120 m` for `8 s`) + `20 s` throttled reroute, GPS loss, offline approximate Leg 1 + cached Leg 2, Google Directions & OSRM multi-step JSON parsing | `10 / 10` tests passing. |
-| `VoiceAnnouncementManagerTest` | `en`/`hi`/`mr` phrase resolution from `SecurePreferences.getAppLanguage()`, `RiderNamePronouncer`, cooldowns, P0 SOS preemption, local VOX suppression | `5 / 5` tests passing. |
-| `LiveInvitesClientTest` & `backend/test/invite_stream.test.js` | Per-user SSE isolation, 50-event `Last-Event-ID` replay, data-only high-priority FCM, SSE disconnect polling fallback, `cacheService` ms TTLs | All mobile (`5`) & backend (`3`) invite stream tests passing. |
+| `OfflineVoiceQualitySimulationTest` + `OfflineAudioResilienceTest` | Real Concentus Opus `20 ms / 20 kbps / c=4 / DTX=OFF / FEC=ON` + jitter buffer across 0–20% loss, 2-frame burst loss, explicit onset-frame drop FEC recovery, VOX pre-roll, 24-bit wrap, 6-node linear chain, 50 start/stop thread cycles, BLE priority queue, API 34 FGS permission matrix | **0% loss:** onset/body/tail `100.0% / 100.0% / 100.0%`; **explicit onset drop:** FEC recovers `>= 75%` onset energy with `0` overflow drops; **10% loss:** `97.6% / 91.9% / 99.9%`; **20% loss:** `100.0% / 97.2% / 86.4%`; **10% 2-frame burst:** `100.0% / 95.0% / 84.2%`; **0% loss VOX & PTT:** `0` overflow drops, `0` mid-talkspurt un-primes; **24-bit wrap (`0xFFFFFF → 0x000000`):** `0` drops; **6-node chain:** `30/30` frames across 5 hops; **50 lifecycle cycles:** `0` leaked threads; **VBR silence payload:** zero avg `8.8 B`, ambient avg `49.7 B`. |
+| `VoxSpectralVadCorpusTest` & `VoxFeedbackAndWatchdogTest` | Synthetic engine rumble (`<250 Hz`), broadband wind (`>4 kHz`), 5 dB SNR helmet speech, 48 kHz boxcar decimation, sustained tonal howling (`>= 600 ms`), independent remote-speaker vs local-cue playback echo boost, ADM 0-fps fallback | Speech passes, synthetic wind/rumble rejected when enabled; howling triggers auto-mute + `2 s` cooldown (flag OFF by default); playback guard boosts threshold (`2.4×` speaker / `1.35×` headset + `150 ms` tail); ADM watchdog uses 3 s grace before fallback. |
+| `RouteLegStateMachineTest` | Full Leg 1→Leg 2 approach, GPS accuracy jitter, `NaN` accuracy guard, highway overshoot, late-joiner skip-start, off-route (`>120 m` for `8 s`) + `20 s` throttled reroute, GPS loss, offline approximate Leg 1 + cached Leg 2, Google Directions & OSRM multi-step JSON parsing | `11 / 11` tests passing. |
+| `VoiceAnnouncementManagerTest` | `en`/`hi`/`mr` phrase resolution from `SecurePreferences.getAppLanguage()`, `RiderNamePronouncer`, cooldowns, `CuePriorityQueue` P0 SOS head preemption & max-bound eviction, local own-battery low/critical thresholds, `FeedbackMuted` | `7 / 7` tests passing. |
+| `LiveInvitesClientTest` & `backend/test/invite_stream.test.js` | Real OkHttp streaming with `HttpLoggingInterceptor(Level.BODY)` stripped, fresh-login start & sign-out/account-switch `Last-Event-ID` reset, `NAV_ROUTE` allowlist validation, per-user SSE isolation & 5-connection cap, 50-event `Last-Event-ID` replay, data-only high-priority FCM, SSE disconnect polling fallback, `cacheService` ms TTLs | All mobile (`6`) & backend (`4`) invite stream tests passing. |
 | `ProtocolConstantsDocSyncTest` & `ProtocolSpecVectorTest` | Byte-level Packet v4 vectors, HKDF/GCM/PBKDF2 `120,000` iterations, `AntiFlappingConfig` timers, doc-to-code truth | All passing. |
 
 ---
@@ -44,7 +44,7 @@
 | **Phone B** (Mid-tier) | Android 12 / 13 | Yes / No | Yes / No | Yes / No | `en` / `hi` / `mr` |
 | **Phone C** (API 34 — FGS target) | Android 14 | Yes / No | Yes / No | Yes / No | `en` / `hi` / `mr` |
 
-### B. All 6 `"Flip After Testing"` Flags (`FeatureFlags.kt`)
+### B. All 7 `"Flip After Testing"` Flags (`FeatureFlags.kt`)
 
 Flip each flag from `false` → `true` ONLY after its corresponding hardware test passes:
 
@@ -55,6 +55,7 @@ Flip each flag from `false` → `true` ONLY after its corresponding hardware tes
 | `OFFLINE_BLE_PRIORITY_QUEUE_ENABLED` | Force BLE-only 3-phone convoy with continuous PTT | `HELLO` / peer list stays green; zero false peer timeouts |
 | `OFFLINE_FGS_CONNECTED_DEVICE_TYPE_ENABLED` | Phone C (API 34) across all 4 mic/BT permission combos | Zero `SecurityException` on FGS start/restart |
 | `VOX_SPECTRAL_VAD_ENABLED` | Calibrate against the 4 real helmet/wind WAV clips below | ≥95% speech open at 60 km/h; <5% false open on wind/engine |
+| `VOX_HOWLING_AUTO_MUTE_ENABLED` | 2 phones side-by-side on loudspeaker + real horns/speech | Auto-mutes real feedback with `FeedbackMuted` cue; 0 false mutes on horns/speech |
 | `OFFLINE_PTT_HANGOVER_ENABLED` | Rapid short-word PTT bursts ("Umer", "Stop") on 2 phones | Zero trailing syllable clipping; clean release within `200 ms` |
 
 ### C. Scenario-by-Scenario Field Checklist

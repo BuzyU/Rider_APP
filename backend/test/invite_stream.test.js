@@ -159,4 +159,39 @@ describe('Iteration 4: Live Invites SSE Stream & Data-Only FCM', () => {
             notificationService.sendToUser = origSendToUser
         }
     })
+
+    it('caps concurrent SSE connections per user and sweeps expired history entries', async () => {
+        const app = buildAuthedApp('user_cap')
+        const server = http.createServer(app)
+        await new Promise(r => server.listen(0, r))
+        const { port } = server.address()
+        const reqs = []
+        const responses = []
+        try {
+            // Open 6 concurrent SSE streams for the same user (cap is 5 -> oldest evicted)
+            for (let i = 0; i < 6; i++) {
+                const req = http.get({
+                    hostname: '127.0.0.1',
+                    port,
+                    path: '/api/invites/stream',
+                    headers: { 'x-test-uid': 'user_cap' }
+                })
+                reqs.push(req)
+                const res = await new Promise(resolve => req.on('response', resolve))
+                responses.push(res)
+            }
+            await new Promise(r => setTimeout(r, 40))
+            assert.ok(inviteEventHub.activeClientCount('user_cap') <= 5, 'Per-user SSE connections must be capped at 5')
+
+            // Publish an event and verify sweepExpiredHistory removes it once older than TTL
+            inviteEventHub.publish('user_idle', 'INVITE_CREATED', { inviteId: 'inv-old' })
+            assert.strictEqual(inviteEventHub._historyByUser.has('user_idle'), true)
+            inviteEventHub.sweepExpiredHistory(Date.now() + 11 * 60 * 1000)
+            assert.strictEqual(inviteEventHub._historyByUser.has('user_idle'), false)
+        } finally {
+            for (const res of responses) res.destroy()
+            for (const req of reqs) req.destroy()
+            await new Promise(r => server.close(r))
+        }
+    })
 })

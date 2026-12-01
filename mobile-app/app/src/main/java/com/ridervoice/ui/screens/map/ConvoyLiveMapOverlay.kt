@@ -1049,11 +1049,37 @@ private fun HostedRouteBanner(
         }
     }.joinToString(" · ")
 
+    val localizedLegInstruction = when {
+        route.legState == RouteLegState.ARRIVED -> stringResource(R.string.map_instr_arrived)
+        route.legState == RouteLegState.AT_START -> stringResource(R.string.map_instr_at_start)
+        route.legState == RouteLegState.OFF_ROUTE -> stringResource(R.string.map_instr_off_route)
+        route.isApproximateLeg1 -> {
+            val distM = route.activeLegTargetMeters
+            val deg = route.activeLegBearingDeg
+            if (distM != null && deg != null) {
+                val distLabel = if (distM >= 1000) {
+                    val km = ((distM / 100.0).roundToInt() / 10.0).toString()
+                    "$km km"
+                } else {
+                    "$distM m"
+                }
+                stringResource(
+                    R.string.map_instr_approx_to_start,
+                    com.ridervoice.navigation.RouteLegStateMachine.cardinalDirection(deg),
+                    distLabel
+                )
+            } else {
+                stringResource(R.string.map_instr_approx_generic)
+            }
+        }
+        else -> route.nextInstruction
+    }
+
     val subtitleText = buildList {
         if (isPreStartLobby) {
             add(stringResource(R.string.map_lobby_meetup_banner_hint))
-        } else if (!route.nextInstruction.isNullOrBlank()) {
-            add(route.nextInstruction)
+        } else if (!localizedLegInstruction.isNullOrBlank()) {
+            add(localizedLegInstruction)
         }
         if (etaParts.isNotBlank()) add(etaParts)
     }.joinToString(" · ").ifBlank { stringResource(R.string.map_route_resolving_hint) }
@@ -1399,7 +1425,9 @@ private fun ConvoyGoogleMapViewport(
         val selfLatLngNow = state.selfRider?.latLng
         if (activeRoute != null) {
             // Leg 1 polyline (or straight-line approximate guide when offline) while navigating to start
-            if (activeRoute.legState == RouteLegState.TO_START || activeRoute.legState == RouteLegState.OFF_ROUTE) {
+            val isOnLeg1 = activeRoute.legState == RouteLegState.TO_START ||
+                (activeRoute.legState == RouteLegState.OFF_ROUTE && activeRoute.preOffRouteState == RouteLegState.TO_START)
+            if (isOnLeg1) {
                 val startTarget = activeRoute.originLatLng ?: activeRoute.meetupLatLng
                 if (activeRoute.leg1PolylinePoints.size >= 2) {
                     Polyline(

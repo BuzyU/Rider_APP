@@ -310,4 +310,17 @@ class RouteLegStateMachineTest {
         assertEquals(null, GooglePlacesRouteService.parseDirectionsResponse("""{"status":"ZERO_RESULTS","routes":[]}"""))
         assertEquals(null, GooglePlacesRouteService.parseOsrmDirectionsResponse("""{"code":"NoRoute","routes":[]}"""))
     }
+
+    @Test
+    fun nanGpsAccuracy_doesNotBypassOffRouteDetection() {
+        val sm = RouteLegStateMachine()
+        sm.setRoute(start = convoyStart, destination = convoyDest, leg1Poly = leg1Poly, leg2Poly = leg2Poly)
+        assertEquals(RouteLegState.TO_DEST, sm.onLocationUpdate(convoyStart.lat, convoyStart.lng, 10f, 1_000L).state)
+
+        // Stray ~300 m east with NaN accuracy (F-05 regression check)
+        sm.onLocationUpdate(18.5300, 73.8530, Float.NaN, 10_000L)
+        val off = sm.onLocationUpdate(18.5320, 73.8530, Float.NaN, 19_000L)
+        assertEquals("NaN accuracy must fall back to 0m expansion and still detect OFF_ROUTE", RouteLegState.OFF_ROUTE, off.state)
+        assertTrue(off.shouldReroute)
+    }
 }

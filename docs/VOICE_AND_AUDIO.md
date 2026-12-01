@@ -37,9 +37,9 @@ Source: `mobile-app/app/src/main/java/com/ridervoice/audio/AudioProfile.kt`.
 
 ## 2. Offline Mesh Audio Pipeline & Jitter Buffer
 
-Source: `MeshConfig.kt`, `FeatureFlags.kt`, `JitterBuffer.kt`, `OpusVoiceCodec.kt`, `OfflineMeshVoiceTransport.kt`.
+Source: `MeshConfig.kt`, `FeatureFlags.kt`, `JitterBuffer.kt`, `VoiceCodec.kt`, `OfflineMeshVoiceTransport.kt`.
 
-- **Capture & Format:** `16,000 Hz` mono 16-bit PCM, `20 ms` frames (`320` samples, `640 B`). Platform AEC/NS/AGC attached on `VOICE_COMMUNICATION` when `MeshConfig.USE_PLATFORM_EFFECTS_ON_VOICE_COMM_SOURCE = true`.
+- **Capture & Format:** `16,000 Hz` mono 16-bit PCM, `20 ms` frames (`320` samples, `640 B`). Platform AEC and NS are attached on `VOICE_COMMUNICATION` when `MeshConfig.USE_PLATFORM_EFFECTS_ON_VOICE_COMM_SOURCE = true` (platform AGC is intentionally disabled so quiet ambient noise is not boosted into VOX).
 - **Codec (Concentus 1.0.2):** `20 ms`, **`20,000 bps` VBR**, in-band FEC **ON**, DTX **OFF** (`FeatureFlags.OFFLINE_OPUS_DTX_ENABLED = false`), complexity **`4`** (`MeshConfig.OPUS_COMPLEXITY = 4`). Wire-compatible with `v0.0.3.34`.
 - **Dedicated Threads:** Single-thread `Process.THREAD_PRIORITY_URGENT_AUDIO` capture and playout executors (`OFFLINE_DEDICATED_AUDIO_THREADS_ENABLED = true`), shut down cleanly on `stop()`.
 - **Per-Source Jitter Buffer (`SourceJitterBuffer`, `JitterBuffer.kt`):**
@@ -63,8 +63,8 @@ Source: `VoxDetector.kt`, `VoxEngine.kt`, `FeatureFlags.kt`, `MicController.kt`.
 ### Guards & Watchdogs
 1. **Spectral/Pitch VAD (`SpectralVoiceClassifier`, `VOX_SPECTRAL_VAD_ENABLED = false`):** Pure-Kotlin Goertzel speech-band energy (`300–3400 Hz`) vs low-frequency engine rumble (`<250 Hz`) and high-frequency wind (`>4 kHz`) plus decimated pitch autocorrelation (`85–350 Hz`) and zero-crossing rate. Ships **OFF** until tuned on real helmet/wind WAV clips.
 2. **Playback Feedback / Echo Guard (`VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED = true`):** Wired into both `LiveKitManager` and `OfflineMeshVoiceTransport`. Elevates VOX open threshold by `2.4×` (`playbackGuardSpeakerMultiplier`) on speakerphone or `1.35×` (`playbackGuardHeadsetMultiplier`) on headset, plus a `150 ms` echo tail (`playbackGuardEchoTailMs`).
-3. **Howling Auto-Mute (`HowlingDetector`, `VOX_HOWLING_AUTO_MUTE_ENABLED = true`):** Detects sustained (`>= 600 ms`) narrowband tonal oscillation (`500–4000 Hz`, autocorrelation `>= 0.86`, sinusoidal crest factor `1.15..1.85`) and auto-mutes with a `2,000 ms` cooldown (`howlingCooldownMs`).
-4. **ADM 0-fps Watchdog (`VoxEngine.kt`):** If WebRTC `JavaAudioDeviceModule.setSamplesReadyCallback` delivers 0 frames for `1 s`, automatically falls back to direct `AudioRecord` capture.
+3. **Howling Auto-Mute (`HowlingDetector`, `VOX_HOWLING_AUTO_MUTE_ENABLED = false`):** Detects sustained (`>= 600 ms`) narrowband tonal oscillation (`500–4000 Hz`, autocorrelation `>= 0.86`, sinusoidal crest factor `1.15..1.85`), auto-mutes with a `2,000 ms` cooldown (`howlingCooldownMs`), and triggers `AnnouncementEvent.FeedbackMuted`. Ships **OFF** until validated on real helmets/loudspeakers so horns, chimes, or sustained vowels cannot silently mute a rider.
+4. **ADM 0-fps Watchdog (`VoxEngine.kt`):** If WebRTC `JavaAudioDeviceModule.setSamplesReadyCallback` delivers 0 frames for `3` consecutive seconds (`ADM_ZERO_FPS_GRACE_SECONDS = 3`), automatically falls back to direct `AudioRecord` capture under synchronized lifecycle locking.
 5. **Offline PTT Hangover (`OFFLINE_PTT_HANGOVER_ENABLED = false`):** Optional `200 ms` (`OFFLINE_PTT_HANGOVER_MS`) tail on offline PTT release; ships OFF to preserve immediate cutoff contract until field tested.
 
 ---
@@ -105,7 +105,7 @@ Source: `VoiceAnnouncementManager.kt`, `MeshAudioAlertPlayer.kt` (`AndroidMeshAu
 | `OFFLINE_FORMAT_SWITCH_PRESERVE_OTHER_SOURCES` | `true` | Per-source decoder switch | Already ON |
 | `OFFLINE_DEDICATED_AUDIO_THREADS_ENABLED` | `true` | Dedicated `URGENT_AUDIO` threads | Already ON |
 | `VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED` | `true` | Playback echo threshold boost | Already ON |
-| `VOX_HOWLING_AUTO_MUTE_ENABLED` | `true` | Narrowband howling auto-mute | Already ON |
+| `VOX_HOWLING_AUTO_MUTE_ENABLED` | `false` | Narrowband howling auto-mute + alert | Loudspeaker & horn false-positive test |
 | `OFFLINE_BLOCKING_AUDIOTRACK_PACING_ENABLED` | `false` | Blocking `AudioTrack.write()` clock | 3-phone 10-min hardware test |
 | `VOX_SPECTRAL_VAD_ENABLED` | `false` | Goertzel + pitch VAD gating | 4-clip helmet/wind WAV calibration |
 | `OFFLINE_PTT_HANGOVER_ENABLED` | `false` | `200 ms` offline PTT release tail | 2-phone short-word PTT test |

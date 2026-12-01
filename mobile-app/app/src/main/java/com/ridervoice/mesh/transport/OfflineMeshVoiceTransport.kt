@@ -275,10 +275,17 @@ class OfflineMeshVoiceTransport(
     private var peerProjectorJob: Job? = null
     private var expireJob: Job? = null
     private var playbackSpeakersJob: Job? = null
+    private var howlingMonitorJob: Job? = null
     private var voiceTxJob: Job? = null
     internal data class CapturedAudioFrame(val pcm: ByteArray, val captureNanos: Long = 0L, val isGated: Boolean = false)
     private var voiceTxChannel: Channel<CapturedAudioFrame>? = null
     val voiceTxChannelDrops = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** Optional announcement hooks wired by DI (keeps mesh/ isolated from announcements/ UI). */
+    var onPeerPresenceAnnouncement: ((connected: Boolean, displayName: String?, isDeafened: Boolean) -> Unit)? = null
+    var onHowlingAnnouncement: ((isDeafened: Boolean) -> Unit)? = null
+    var onWarmUpAnnouncements: (() -> Unit)? = null
+    private val announcedConnectedPeers = LinkedHashMap<String, String>()
 
     @Volatile private var cachedLocalIp: String = ""
     @Volatile private var cachedBroadcastAddr: String = "255.255.255.255"
@@ -624,6 +631,28 @@ class OfflineMeshVoiceTransport(
         _hasValidRoute.value = result.hasValidRoute
         _activeSpeakers.value = result.activeSpeakers
         _participants.value = result.participants
+
+        val peerCb = onPeerPresenceAnnouncement
+        if (peerCb != null) {
+            val currentOnline = LinkedHashMap<String, String>()
+            for (p in result.participants) {
+                if (p.id != currentIdentity.deviceId && p.isOnline) {
+                    currentOnline[p.id] = p.name
+                }
+            }
+            for ((id, name) in currentOnline) {
+                if (!announcedConnectedPeers.containsKey(id)) {
+                    peerCb(true, name, _deafened.value)
+                }
+            }
+            for ((id, prevName) in announcedConnectedPeers) {
+                if (!currentOnline.containsKey(id)) {
+                    peerCb(false, prevName, _deafened.value)
+                }
+            }
+            announcedConnectedPeers.clear()
+            announcedConnectedPeers.putAll(currentOnline)
+        }
     }
 
     private fun failEnable(failure: EnableAudioResult.Failure): EnableAudioResult.Failure {
@@ -707,6 +736,17 @@ class OfflineMeshVoiceTransport(
                 graphRepository?.currentSnapshot()?.let { updateProjectedPeers(it) }
             }
         }
+        howlingMonitorJob?.cancel()
+        howlingMonitorJob = transportScope?.launch {
+            var lastAlertTs = micController.howlingAlert.value
+            micController.howlingAlert.collect { ts ->
+                if (ts > 0L && ts != lastAlertTs) {
+                    lastAlertTs = ts
+                    onHowlingAnnouncement?.invoke(_deafened.value)
+                }
+            }
+        }
+        onWarmUpAnnouncements?.invoke()
 
         if (!locksHeld) {
             locks.acquire()
@@ -946,6 +986,9 @@ class OfflineMeshVoiceTransport(
             expireJob = null
             playbackSpeakersJob?.cancel()
             playbackSpeakersJob = null
+            howlingMonitorJob?.cancel()
+            howlingMonitorJob = null
+            announcedConnectedPeers.clear()
             voiceTxJob?.cancel()
             voiceTxJob = null
             voiceTxChannel?.close()

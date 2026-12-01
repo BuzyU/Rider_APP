@@ -1,6 +1,7 @@
 package com.ridervoice.invites
 
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.google.firebase.auth.FirebaseAuth
 import com.ridervoice.utils.Constants
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.logging.HttpLoggingInterceptor
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -31,11 +33,13 @@ import kotlin.random.Random
  *
  * Lifecycle:
  * - Connects ONLY while app is foregrounded and user is signed in (`startForeground()`).
+ * - Automatically reacts to Firebase Auth sign-in/sign-out/account-switch while foregrounded,
+ *   canceling any open socket and clearing `lastEventId` on sign-out or user change so events
+ *   never leak across accounts on the same device.
+ * - Strips [HttpLoggingInterceptor] from the streaming OkHttpClient so `Level.BODY` in debug builds
+ *   never buffers the infinite SSE body and hangs `call.execute()`.
  * - Disconnects immediately when app backgrounds (`stopForeground()`) so battery isn't drained;
  *   background and killed delivery is handled by data-only high-priority FCM in [com.ridervoice.services.FcmService].
- * - Reconnects with exponential backoff + jitter and sends `Last-Event-ID` to replay missed events.
- * - Exposes [isStreamConnected] so [com.ridervoice.ui.viewmodels.InvitesInboxViewModel] falls back
- *   to periodic polling while SSE is unreachable.
  */
 @Singleton
 class InviteStreamClient @Inject constructor(
@@ -43,11 +47,25 @@ class InviteStreamClient @Inject constructor(
     private val inviteEventBus: InviteEventBus
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleLock = Any()
+
+    @VisibleForTesting
+    internal var baseUrlProvider: () -> String = { Constants.BASE_URL }
+
+    @VisibleForTesting
+    internal var currentUserIdProvider: () -> String? = {
+        runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+    }
+
     private val sseClient: OkHttpClient by lazy {
-        okHttpClient.newBuilder()
+        val builder = okHttpClient.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
-            .build()
+        // Critical: HttpLoggingInterceptor(Level.BODY) buffers the entire response body until EOF,
+        // which hangs an infinite text/event-stream forever and leaks memory in debug builds.
+        builder.interceptors().removeAll { it is HttpLoggingInterceptor }
+        builder.networkInterceptors().removeAll { it is HttpLoggingInterceptor }
+        builder.build()
     }
 
     private val _isStreamConnected = MutableStateFlow(false)
@@ -55,24 +73,95 @@ class InviteStreamClient @Inject constructor(
 
     @Volatile private var lastEventId: String? = null
     @Volatile private var activeCall: Call? = null
+    @Volatile private var isForegrounded: Boolean = false
+    @Volatile private var activeUserId: String? = null
     private var streamJob: Job? = null
+    private var authListenerRegistered: Boolean = false
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        onAuthStateChanged(runCatching { auth.currentUser?.uid }.getOrNull())
+    }
+
+    private fun ensureAuthListenerRegistered() {
+        if (authListenerRegistered) return
+        runCatching {
+            FirebaseAuth.getInstance().addAuthStateListener(authStateListener)
+            authListenerRegistered = true
+        }
+    }
 
     fun startForeground() {
-        val signedIn = runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
-        if (!signedIn) return
-        if (streamJob?.isActive == true) return
+        synchronized(lifecycleLock) {
+            isForegrounded = true
+            ensureAuthListenerRegistered()
+            val uid = currentUserIdProvider()
+            if (uid == null) {
+                cancelStreamLocked(clearLastEventId = true)
+                return
+            }
+            if (activeUserId != null && activeUserId != uid) {
+                cancelStreamLocked(clearLastEventId = true)
+            }
+            activeUserId = uid
+            if (streamJob?.isActive == true) return
+            launchStreamLocked(uid)
+        }
+    }
 
+    fun stopForeground() {
+        synchronized(lifecycleLock) {
+            isForegrounded = false
+            cancelStreamLocked(clearLastEventId = false)
+        }
+    }
+
+    /**
+     * Handles sign-in, sign-out, or account switch while foregrounded or backgrounded.
+     * Always aborts the previous user's open SSE socket and clears `lastEventId` on user change/logout.
+     */
+    fun onAuthStateChanged(newUid: String?) {
+        synchronized(lifecycleLock) {
+            if (newUid == null) {
+                activeUserId = null
+                cancelStreamLocked(clearLastEventId = true)
+                return
+            }
+            val switchedUser = activeUserId != null && activeUserId != newUid
+            if (switchedUser) {
+                cancelStreamLocked(clearLastEventId = true)
+            }
+            activeUserId = newUid
+            if (isForegrounded && streamJob?.isActive != true) {
+                launchStreamLocked(newUid)
+            }
+        }
+    }
+
+    private fun cancelStreamLocked(clearLastEventId: Boolean) {
+        streamJob?.cancel()
+        streamJob = null
+        runCatching { activeCall?.cancel() }
+        activeCall = null
+        if (clearLastEventId) {
+            lastEventId = null
+        }
+        _isStreamConnected.value = false
+    }
+
+    private fun launchStreamLocked(boundUid: String) {
         streamJob = scope.launch {
             var attempt = 0
-            while (isActive) {
-                val stillSignedIn = runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
-                if (!stillSignedIn) {
+            while (isActive && isForegrounded) {
+                val currentUid = currentUserIdProvider()
+                if (currentUid == null || currentUid != boundUid) {
                     _isStreamConnected.value = false
                     break
                 }
-                val connectedCleanly = runOnce()
+                val connectedCleanly = runOnce(boundUid)
                 _isStreamConnected.value = false
-                if (!isActive) break
+                if (!isActive || !isForegrounded) break
+                val stillSameUser = currentUserIdProvider() == boundUid
+                if (!stillSameUser) break
                 attempt = if (connectedCleanly) 0 else (attempt + 1)
                 val waitMs = computeBackoffMs(attempt, Random.nextLong(0L, 500L))
                 delay(waitMs)
@@ -80,16 +169,8 @@ class InviteStreamClient @Inject constructor(
         }
     }
 
-    fun stopForeground() {
-        streamJob?.cancel()
-        streamJob = null
-        runCatching { activeCall?.cancel() }
-        activeCall = null
-        _isStreamConnected.value = false
-    }
-
-    private fun runOnce(): Boolean {
-        val baseUrl = Constants.BASE_URL.trimEnd('/')
+    private fun runOnce(boundUid: String): Boolean {
+        val baseUrl = baseUrlProvider().trimEnd('/')
         val url = "$baseUrl/api/invites/stream"
         val reqBuilder = Request.Builder()
             .url(url)
@@ -109,6 +190,7 @@ class InviteStreamClient @Inject constructor(
                     Log.w(TAG, "SSE stream HTTP ${response.code}")
                     return false
                 }
+                if (activeUserId != boundUid || !isForegrounded) return false
                 val body = response.body ?: return false
                 _isStreamConnected.value = true
                 // Trigger an immediate sync on connect/reconnect to catch anything outside ring buffer
@@ -119,12 +201,12 @@ class InviteStreamClient @Inject constructor(
                 var curId: String? = null
                 val curData = StringBuilder()
 
-                while (true) {
+                while (isForegrounded && activeUserId == boundUid) {
                     val line = reader.readLine() ?: break
                     receivedAnyData = true
                     when {
                         line.isEmpty() -> {
-                            if (curData.isNotEmpty()) {
+                            if (curData.isNotEmpty() && activeUserId == boundUid) {
                                 curId?.let { lastEventId = it }
                                 dispatchSseFrame(curEvent, curData.toString())
                             }

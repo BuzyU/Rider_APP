@@ -204,7 +204,8 @@ object MeshModule {
         diagnosticsRepo: MeshDiagnosticsRepository,
         @ApplicationContext context: Context,
         wifiAwareLinkController: WifiAwareLinkController,
-        bleChainLinkController: BleChainLinkController
+        bleChainLinkController: BleChainLinkController,
+        voiceAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>
     ): OfflineMeshVoiceTransport = OfflineMeshVoiceTransport(
         identityProvider = { identityRepo.get() },
         audioOwnershipArbiter = arbiter,
@@ -244,7 +245,29 @@ object MeshModule {
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
         }
-    )
+    ).apply {
+        onPeerPresenceAnnouncement = { connected, displayName, deafened ->
+            runCatching {
+                val event = if (connected) {
+                    com.ridervoice.announcements.AnnouncementEvent.RiderConnected(displayName)
+                } else {
+                    com.ridervoice.announcements.AnnouncementEvent.RiderDisconnected(displayName)
+                }
+                voiceAnnouncementManager.get().announce(event, isDeafened = deafened)
+            }
+        }
+        onHowlingAnnouncement = { deafened ->
+            runCatching {
+                voiceAnnouncementManager.get().announce(
+                    com.ridervoice.announcements.AnnouncementEvent.FeedbackMuted,
+                    isDeafened = deafened
+                )
+            }
+        }
+        onWarmUpAnnouncements = {
+            runCatching { voiceAnnouncementManager.get().warmUpCommonPhrases() }
+        }
+    }
 
     @Provides
     @Singleton
@@ -303,8 +326,12 @@ object MeshModule {
         preferredLanguageProvider = { securePreferences.getAppLanguage() },
         volumeProvider = { securePreferences.getAnnouncementVolume() },
         onPlaybackActiveChanged = { playing ->
-            runCatching { voxEngine.get().setRemotePlaybackActive(playing) }
-            runCatching { meshTransport.get().micController.setRemotePlaybackActive(playing) }
+            runCatching { voxEngine.get().setLocalCueActive(playing) }
+            runCatching { meshTransport.get().micController.setLocalCueActive(playing) }
+        },
+        isConnectionCueAllowedProvider = {
+            securePreferences.isAnnouncementsEnabled() &&
+                securePreferences.isAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_CONNECTION)
         }
     )
 

@@ -15,6 +15,7 @@ This document is an honest ledger of everything that ships disabled, requires re
 | `OFFLINE_BLE_PRIORITY_QUEUE_ENABLED` | Needs real BLE L2CAP CoC saturation testing | 3-phone BLE-only continuous PTT test confirming `HELLO`/`CONTROL` never starve |
 | `OFFLINE_FGS_CONNECTED_DEVICE_TYPE_ENABLED` | Android 14 (API 34) throws `SecurityException` if FGS type mismatches runtime permission | Physical Android 14 test across all 4 mic/BT permission combinations |
 | `VOX_SPECTRAL_VAD_ENABLED` | Tuned only on synthetic wind/engine/speech signals so far | Calibration against 4 real 16 kHz helmet/wind WAV recordings (`docs/TESTING.md`) |
+| `VOX_HOWLING_AUTO_MUTE_ENABLED` | Narrowband tonal detection could false-trigger on horns, chimes, or held vowels on the road | 2-phone loudspeaker feedback + real horn/speech false-positive road test |
 | `OFFLINE_PTT_HANGOVER_ENABLED` | Preserves immediate PTT release cutoff contract (`MeshAudioTest`) | 2-phone rapid short-word PTT field test confirming clean `200 ms` release |
 | `OFFLINE_OPUS_DTX_ENABLED` | Concentus internal DTX caused mid-utterance un-priming (62.3% onset baseline) | **Keep `false`** — VOX gate handles silence suppression |
 

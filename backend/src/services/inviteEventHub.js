@@ -11,7 +11,9 @@
  */
 
 const MAX_HISTORY_PER_USER = 50
+const MAX_CLIENTS_PER_USER = 5
 const HISTORY_TTL_MS = 10 * 60 * 1000
+const HISTORY_SWEEP_INTERVAL_MS = 5 * 60 * 1000
 const HEARTBEAT_INTERVAL_MS = 25 * 1000
 
 class InviteEventHub {
@@ -21,6 +23,22 @@ class InviteEventHub {
         this._clientsByUser = new Map()
         /** @type {Map<string, Array<{ id: number, event: string, data: object, ts: number }>>} */
         this._historyByUser = new Map()
+        this._historySweepTimer = setInterval(() => this.sweepExpiredHistory(), HISTORY_SWEEP_INTERVAL_MS)
+        if (typeof this._historySweepTimer.unref === 'function') {
+            this._historySweepTimer.unref()
+        }
+    }
+
+    sweepExpiredHistory(now = Date.now()) {
+        const cutoff = now - HISTORY_TTL_MS
+        for (const [uid, history] of this._historyByUser.entries()) {
+            while (history.length > 0 && history[0].ts < cutoff) {
+                history.shift()
+            }
+            if (history.length === 0) {
+                this._historyByUser.delete(uid)
+            }
+        }
     }
 
     /**
@@ -113,6 +131,17 @@ class InviteEventHub {
         if (!clients) {
             clients = new Set()
             this._clientsByUser.set(uid, clients)
+        }
+        // Cap concurrent SSE streams per user: evict oldest stream if limit reached
+        while (clients.size >= MAX_CLIENTS_PER_USER) {
+            const oldest = clients.values().next().value
+            if (!oldest) break
+            clients.delete(oldest)
+            try {
+                if (!oldest.writableEnded && !oldest.destroyed) oldest.end()
+            } catch (_err) {
+                // ignore teardown error on evicted client
+            }
         }
         clients.add(res)
 

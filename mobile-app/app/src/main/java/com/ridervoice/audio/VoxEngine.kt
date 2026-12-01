@@ -147,27 +147,36 @@ open class VoxEngine @Inject constructor(
 
     private var pollJob: Job? = null
     private var admWatchdogJob: Job? = null
+    private var delayedOwnFallbackJob: Job? = null
     private var pttReleaseJob: Job? = null
     private var audioRecord: AudioRecord? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val evalLock = Any()
+    private val recordLock = Any()
 
     var onMicStateChange: ((Boolean) -> Unit)? = null
+    var onHowlingFeedbackAlert: ((Long) -> Unit)? = null
 
     @Volatile private var lastTxFrameTime = 0L
     @Volatile private var lastRestartTime = 0L
     private var admFramesThisSec = 0
+    private var consecutiveZeroAdmWatchdogTicks = 0
     private var lastEvalTime = System.currentTimeMillis()
 
     init {
         detector.onHowlingDetected = { ts ->
             _howlingAlert.value = ts
+            onHowlingFeedbackAlert?.invoke(ts)
             Log.w(TAG, "Acoustic howling detected; VOX auto-muted at $ts")
         }
     }
 
     fun setRemotePlaybackActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {
         detector.setRemotePlaybackActive(active, nowMs)
+    }
+
+    fun setLocalCueActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        detector.setLocalCueActive(active, nowMs)
     }
 
     fun setSpeakerRoute(speaker: Boolean) {
@@ -188,19 +197,34 @@ open class VoxEngine @Inject constructor(
         if (isRunning) return
         isRunning = true
         lastEvalTime = System.currentTimeMillis()
+        consecutiveZeroAdmWatchdogTicks = 0
         Log.d(TAG, "VOX engine starting")
 
         if (evaluator.activePath == "own") {
             startOwnAudioRecord()
         }
 
-        // Watchdog ensures adm -> own fallback triggers even when ADM delivers 0 frames/sec
+        // Watchdog ensures adm -> own fallback triggers even when ADM delivers 0 frames/sec,
+        // requiring 3 consecutive 0-fps seconds so initial WebRTC ICE/DTLS settle never opens a competing AudioRecord.
         admWatchdogJob?.cancel()
         admWatchdogJob = scope.launch {
             while (isActive && isRunning) {
                 delay(1000L)
                 val now = System.currentTimeMillis()
-                if (now - lastEvalTime >= 1000L) {
+                val shouldTick = synchronized(evalLock) {
+                    if (now - lastEvalTime >= 1000L) {
+                        if (admFramesThisSec == 0) {
+                            consecutiveZeroAdmWatchdogTicks++
+                            consecutiveZeroAdmWatchdogTicks >= ADM_ZERO_FPS_GRACE_SECONDS
+                        } else {
+                            consecutiveZeroAdmWatchdogTicks = 0
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                }
+                if (shouldTick) {
                     evaluateCapturePathTick(now, SAMPLE_RATE)
                 }
             }
@@ -210,8 +234,11 @@ open class VoxEngine @Inject constructor(
     @Synchronized
     open fun stop() {
         isRunning = false
+        consecutiveZeroAdmWatchdogTicks = 0
         admWatchdogJob?.cancel()
         admWatchdogJob = null
+        delayedOwnFallbackJob?.cancel()
+        delayedOwnFallbackJob = null
         stopOwnAudioRecord()
         pttReleaseJob?.cancel()
         pttReleaseJob = null
@@ -230,6 +257,7 @@ open class VoxEngine @Inject constructor(
             frames = admFramesThisSec
             newPath = evaluator.onSecondTick(frames, _isMicOpen.value, now)
             admFramesThisSec = 0
+            if (frames > 0) consecutiveZeroAdmWatchdogTicks = 0
             lastEvalTime = now
         }
         RvLog.vox("path=$newPath frames_per_s=$frames mic_open=${_isMicOpen.value} switches=${evaluator.pathSwitchCount} rate=$sampleRate")
@@ -237,12 +265,17 @@ open class VoxEngine @Inject constructor(
         if (previousPath != newPath) {
             Log.i(TAG, "Capture path transitioned from $previousPath to $newPath (total switches: ${evaluator.pathSwitchCount})")
             if (newPath == "adm") {
+                delayedOwnFallbackJob?.cancel()
+                delayedOwnFallbackJob = null
                 stopOwnAudioRecord()
             } else if (isRunning) {
-                scope.launch {
+                delayedOwnFallbackJob?.cancel()
+                delayedOwnFallbackJob = scope.launch {
                     delay(500)
-                    if (evaluator.activePath == "own" && isRunning && audioRecord == null) {
-                        startOwnAudioRecord()
+                    synchronized(recordLock) {
+                        if (evaluator.activePath == "own" && isRunning && !evaluator.isAdmAlive() && audioRecord == null) {
+                            startOwnAudioRecordLocked()
+                        }
                     }
                 }
             }
@@ -251,7 +284,13 @@ open class VoxEngine @Inject constructor(
     }
 
     private fun startOwnAudioRecord() {
-        if (audioRecord != null || pollJob?.isActive == true) return
+        synchronized(recordLock) {
+            startOwnAudioRecordLocked()
+        }
+    }
+
+    private fun startOwnAudioRecordLocked() {
+        if (!isRunning || audioRecord != null || pollJob?.isActive == true) return
         if (evaluator.isAdmAlive()) {
             Log.d(TAG, "startOwnAudioRecord skipped: ADM is still alive")
             return
@@ -330,15 +369,21 @@ open class VoxEngine @Inject constructor(
     }
 
     private fun stopOwnAudioRecord() {
-        pollJob?.cancel()
-        pollJob = null
-        try {
-            audioRecord?.stop()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error stopping AudioRecord", e)
+        synchronized(recordLock) {
+            pollJob?.cancel()
+            pollJob = null
+            try {
+                audioRecord?.stop()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error stopping AudioRecord", e)
+            }
+            audioRecord?.release()
+            audioRecord = null
         }
-        audioRecord?.release()
-        audioRecord = null
+    }
+
+    companion object {
+        const val ADM_ZERO_FPS_GRACE_SECONDS = 3
     }
 
     val pathSwitchCount: Int get() = evaluator.pathSwitchCount
@@ -398,6 +443,9 @@ open class VoxEngine @Inject constructor(
         pttReleaseJob = null
         if (open) {
             pttOverride = true
+            if (!isHybridVoxMode) {
+                voxEnabled = false
+            }
             openMic(isFromVox = false)
         } else {
             val now = System.currentTimeMillis()

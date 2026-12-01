@@ -36,6 +36,24 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var appEvents: com.ridervoice.state.AppEvents
     @Inject lateinit var apiService: com.ridervoice.network.ApiService
     @Inject lateinit var inviteStreamClient: com.ridervoice.invites.InviteStreamClient
+    @Inject lateinit var activeRideRepository: com.ridervoice.state.ActiveRideRepository
+    @Inject lateinit var voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager
+
+    private var batteryReceiverRegistered = false
+    private val batteryReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent == null || !::voiceAnnouncementManager.isInitialized) return
+            if (!::activeRideRepository.isInitialized || activeRideRepository.state.value == null) return
+            val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+            if (level < 0 || scale <= 0) return
+            val percent = (level * 100) / scale
+            val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+            val isCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+            voiceAnnouncementManager.onLocalBatteryLevel(percent, isCharging)
+        }
+    }
 
     private val showPermissionRationale = mutableStateOf(false)
 
@@ -60,9 +78,19 @@ class MainActivity : ComponentActivity() {
         if (::inviteStreamClient.isInitialized) {
             inviteStreamClient.startForeground()
         }
+        if (!batteryReceiverRegistered) {
+            runCatching {
+                registerReceiver(batteryReceiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                batteryReceiverRegistered = true
+            }
+        }
     }
 
     override fun onStop() {
+        if (batteryReceiverRegistered) {
+            runCatching { unregisterReceiver(batteryReceiver) }
+            batteryReceiverRegistered = false
+        }
         if (::inviteStreamClient.isInitialized) {
             inviteStreamClient.stopForeground()
         }
@@ -101,7 +129,9 @@ class MainActivity : ComponentActivity() {
         val initialRoute = if (!deepLinkToken.isNullOrBlank()) {
             com.ridervoice.navigation.Routes.joinViaTokenPath(deepLinkToken)
         } else {
-            intent?.getStringExtra("NAV_ROUTE")
+            intent?.getStringExtra("NAV_ROUTE")?.takeIf {
+                com.ridervoice.navigation.DeepLinkHolder.isAllowedNavRoute(it)
+            }
         }
 
         setContent {

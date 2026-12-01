@@ -48,25 +48,11 @@ class InviteEventBus @Inject constructor() {
     private val _pendingInviteCount = MutableStateFlow(0)
     val pendingInviteCount: StateFlow<Int> = _pendingInviteCount.asStateFlow()
 
-    private val _pendingNavRoute = MutableStateFlow<String?>(null)
-    val pendingNavRoute: StateFlow<String?> = _pendingNavRoute.asStateFlow()
-
     fun emit(event: InviteLiveEvent) {
         _events.tryEmit(event)
     }
 
     fun updatePendingCount(count: Int) {
         _pendingInviteCount.value = count.coerceAtLeast(0)
-    }
-
-    fun emitNavRoute(route: String?) {
-        val clean = route?.trim()?.takeIf { it.isNotBlank() } ?: return
-        _pendingNavRoute.value = clean
-    }
-
-    fun consumeNavRoute(route: String) {
-        if (_pendingNavRoute.value == route) {
-            _pendingNavRoute.value = null
-        }
     }
 }

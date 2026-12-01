@@ -388,8 +388,12 @@ class RouteLegStateMachine(
             return false
         }
         val distToPoly = distanceToPolylineMeters(pos, poly)
-        val effectiveThreshold = offRouteThresholdMeters +
-            accuracyMeters.toDouble().coerceIn(0.0, 50.0)
+        val cleanAcc = if (accuracyMeters.isFinite() && accuracyMeters > 0f) {
+            accuracyMeters.toDouble().coerceAtMost(50.0)
+        } else {
+            0.0
+        }
+        val effectiveThreshold = offRouteThresholdMeters + cleanAcc
         if (distToPoly > effectiveThreshold) {
             if (offRouteSinceMs < 0L) offRouteSinceMs = nowMs
             if (nowMs - offRouteSinceMs >= offRouteDurationMs) {

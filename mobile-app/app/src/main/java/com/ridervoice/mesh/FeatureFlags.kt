@@ -100,9 +100,13 @@ object FeatureFlags {
     @Volatile
     var VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED: Boolean = true
 
-    /** Pure-logic narrowband howling detector: auto-closes mic with cooldown if sustained tonal feedback >= 600 ms is detected (ships ON). */
+    /**
+     * Hardware-dependent: narrowband howling detector that auto-closes mic with cooldown if sustained
+     * tonal feedback >= 600 ms is detected. Ships OFF until validated on real helmets/loudspeakers so
+     * horns, chimes, or sustained vowels cannot silently mute a rider on the road.
+     */
     @Volatile
-    var VOX_HOWLING_AUTO_MUTE_ENABLED: Boolean = true
+    var VOX_HOWLING_AUTO_MUTE_ENABLED: Boolean = false
 
     /** Hardware-dependent: enables 200 ms offline PTT release hangover tail (ships OFF to preserve instant PTT cutoff contract; flip after device test). */
     @Volatile

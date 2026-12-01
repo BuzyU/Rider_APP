@@ -80,6 +80,8 @@ class OfflineAudioCapture(
 
     @Volatile
     private var micEnabled: Boolean = false
+    @Volatile
+    private var sessionGeneration: Long = 0L
     private var captureScope: CoroutineScope? = null
     private var dedicatedDispatcher: ExecutorCoroutineDispatcher? = null
     private var recordJob: Job? = null
@@ -154,21 +156,28 @@ class OfflineAudioCapture(
         }
 
         audioRecordSource = recSource
+        val myGen = ++sessionGeneration
         _isCapturing.value = true
+        var ownedDedicatedExec: ExecutorCoroutineDispatcher? = null
         val activeDispatcher: CoroutineDispatcher = if (
             com.ridervoice.mesh.FeatureFlags.OFFLINE_DEDICATED_AUDIO_THREADS_ENABLED &&
             dispatcher === Dispatchers.IO
         ) {
-            dedicatedDispatcher?.close()
+            dedicatedDispatcher?.let { prev ->
+                if (recordJob?.isActive != true) runCatching { prev.close() }
+            }
             Executors.newSingleThreadExecutor { r ->
                 Thread(r, "rv-mesh-capture").apply { isDaemon = true }
-            }.asCoroutineDispatcher().also { dedicatedDispatcher = it }
+            }.asCoroutineDispatcher().also {
+                dedicatedDispatcher = it
+                ownedDedicatedExec = it
+            }
         } else {
             dispatcher
         }
         val scope = CoroutineScope(SupervisorJob() + activeDispatcher)
         captureScope = scope
-        recordJob = scope.launch {
+        val launched = scope.launch {
             val previousPriority = runCatching { android.os.Process.getThreadPriority(0) }.getOrNull()
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val frameBuf = ByteArray(MeshConfig.BYTES_PER_FRAME)
@@ -236,24 +245,34 @@ class OfflineAudioCapture(
                 onHardwareBusy()
             } finally {
                 previousPriority?.let { p -> runCatching { android.os.Process.setThreadPriority(p) } }
-                releaseInternal(recSource)
+                releaseInternal(recSource, myGen)
             }
         }
+        ownedDedicatedExec?.let { exec ->
+            launched.invokeOnCompletion {
+                runCatching { exec.close() }
+            }
+        }
+        recordJob = launched
         return CaptureStart.Started
     }
 
     @Synchronized
     fun stop() {
+        sessionGeneration++
         _isCapturing.value = false
-        recordJob?.cancel()
+        val job = recordJob
         recordJob = null
+        job?.cancel()
         captureScope?.cancel()
         captureScope = null
-        audioRecordSource?.let { releaseInternal(it) }
+        audioRecordSource?.let { releaseInternal(it, expectedGen = null) }
         audioRecordSource = null
         releaseEffects()
-        dedicatedDispatcher?.let { exec ->
-            runCatching { exec.close() }
+        // If job is still winding down, invokeOnCompletion will close the executor after finally runs;
+        // if no active job owns it, close immediately.
+        if (job == null || job.isCompleted) {
+            dedicatedDispatcher?.let { exec -> runCatching { exec.close() } }
         }
         dedicatedDispatcher = null
     }
@@ -267,8 +286,10 @@ class OfflineAudioCapture(
         agc = null
     }
 
-    private fun releaseInternal(rec: AudioRecordSource) {
-        _isCapturing.value = false
+    private fun releaseInternal(rec: AudioRecordSource, expectedGen: Long? = null) {
+        if (expectedGen == null || sessionGeneration == expectedGen) {
+            _isCapturing.value = false
+        }
         releaseEffects()
         runCatching { rec.stop() }
         runCatching { rec.release() }

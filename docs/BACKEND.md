@@ -58,7 +58,7 @@ Source: `backend/src/services/inviteEventHub.js`, `backend/src/routes/inviteRout
 - **Response Headers:** `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`, `X-Accel-Buffering: no`.
 - **Keepalive & Replay:**
   - Heartbeat comment every **`25,000 ms`** (`HEARTBEAT_INTERVAL_MS = 25 * 1000`).
-  - Bounded per-user ring buffer of **`50` events** / **`10 min`** (`MAX_HISTORY_PER_USER = 50`, `HISTORY_TTL_MS = 10 * 60 * 1000`) supporting `Last-Event-ID` resume on reconnect.
+  - Bounded per-user ring buffer of **`50` events** / **`10 min`** (`MAX_HISTORY_PER_USER = 50`, `HISTORY_TTL_MS = 10 * 60 * 1000`, swept periodically) supporting `Last-Event-ID` resume on reconnect, with a per-user cap of **`5` concurrent SSE streams** (`MAX_CLIENTS_PER_USER = 5`, evicting oldest on overflow).
 - **Event Types Emitted:** `INVITE_CREATED`, `INVITE_ACCEPTED`, `INVITE_DECLINED`, `ROOM_ENDED`.
 - **Single-Instance Limitation & Scaling Note:** `InviteEventHub` stores client streams and history in Node process memory (matching the single-instance free-tier Render deployment in `render.yaml`). Scaling past 1 replica requires replacing the in-process map with Redis Pub/Sub or Supabase Realtime / Postgres `LISTEN/NOTIFY` (parked; see [`docs/KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md)).
 
@@ -128,4 +128,4 @@ npm run lint
 npm test
 ```
 
-Current verified status: `eslint` `0` errors (`19` pre-existing warnings), **`186 / 186` tests passing** (`0` fail, `0` skip).
+Current verified status: `eslint` `0` errors (`19` pre-existing warnings), **`187 / 187` tests passing** (`0` fail, `0` skip).

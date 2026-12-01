@@ -22,8 +22,18 @@ object DeepLinkHolder {
         return t
     }
 
+    private val ALLOWED_LOBBY_ROUTE_REGEX = Regex(
+        "^lobby/[A-Za-z0-9_\\-%.+]+(?:\\?name=[A-Za-z0-9_\\-%.+]+)?$"
+    )
+
+    fun isAllowedNavRoute(route: String?): Boolean {
+        val clean = route?.trim() ?: return false
+        if (clean.isEmpty() || clean.length > 256 || clean.contains("..")) return false
+        return clean == Routes.INVITES_INBOX || ALLOWED_LOBBY_ROUTE_REGEX.matches(clean)
+    }
+
     fun setNavRoute(route: String?) {
-        val clean = route?.trim()?.takeIf { it.isNotBlank() } ?: return
+        val clean = route?.trim()?.takeIf { isAllowedNavRoute(it) } ?: return
         _pendingNavRoute.value = clean
     }
 

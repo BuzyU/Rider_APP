@@ -88,6 +88,12 @@ class LiveKitManager @Inject constructor(
     @Inject
     internal fun attachAnnouncementManager(mgr: com.ridervoice.announcements.VoiceAnnouncementManager) {
         voiceAnnouncementManager = mgr
+        voxEngine.onHowlingFeedbackAlert = {
+            mgr.announce(
+                com.ridervoice.announcements.AnnouncementEvent.FeedbackMuted,
+                isDeafened = _deafened.value
+            )
+        }
     }
 
     private var room: Room? = null
@@ -516,6 +522,7 @@ class LiveKitManager @Inject constructor(
             reconnectAttempts = 0
             updateParticipantList()
             if (!silentProbeMode) {
+                voiceAnnouncementManager?.warmUpCommonPhrases()
                 ensureRemoteAudioTracksEnabled()
                 startVoxSafely()
             }

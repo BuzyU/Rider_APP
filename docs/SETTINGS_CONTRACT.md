@@ -24,10 +24,10 @@
 | `announcements_cat_navigation` | `Boolean` | `true` | `VoiceAnnouncementManager.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
 | `announcements_cat_system` | `Boolean` | `true` | `VoiceAnnouncementManager.kt`, `SettingsViewModel.kt` | Settings → Voice Announcements | **Yes** |
 | `settings_open_mic` | `Boolean` | `true` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `MeshModule.kt`, `SettingsViewModel.kt` | Settings → Audio / Room | **No** (cleared on logout) |
-| `settings_vox_sensitivity` | `String` (`LOW`/`MEDIUM`/`HIGH`) | `"MEDIUM"` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
+| `settings_vox_sensitivity` | `String` (`"Low"`/`"Medium"`/`"High"`) | `"Medium"` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
 | `settings_noise_cancellation` | `Boolean` | `true` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
-| `settings_hardware_ptt` | `Boolean` | `false` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
-| `settings_hybrid_vox` | `Boolean` | `false` | `AudioSettingsApplier.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
+| `settings_hardware_ptt` | `Boolean` | `true` | `AudioSettingsApplier.kt`, `RoomViewModel.kt` (gates `HardwarePTTManager`), `SettingsViewModel.kt` | Settings → Audio | **No** |
+| `settings_hybrid_vox` | `Boolean` | `true` | `AudioSettingsApplier.kt`, `VoxEngine.kt`, `RoomViewModel.kt`, `SettingsViewModel.kt` | Settings → Audio | **No** |
 | `network_diagnostics_enabled` | `Boolean` | `false` | `SettingsViewModel.kt`, `VoiceForegroundService.kt`, `DiagnosticsManager` | Settings → Diagnostics | **No** |
 | `share_diagnostics_host_enabled` | `Boolean` | `true` | `SettingsViewModel.kt`, `HostSetupViewModel.kt` | Settings → Diagnostics | **No** |
 | `diagnostics_consent_shown` | `Boolean` | `false` | `SettingsViewModel.kt` | Diagnostics consent prompt | **No** |

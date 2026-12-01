@@ -1040,6 +1040,11 @@
     <string name="map_leg_off_route">Off Route</string>
     <string name="map_leg_arrived">Arrived</string>
     <string name="map_leg_gps_lost">· GPS Lost</string>
+    <string name="map_instr_arrived">Arrived at destination</string>
+    <string name="map_instr_at_start">Arrived at starting point</string>
+    <string name="map_instr_off_route">Off route · Rerouting…</string>
+    <string name="map_instr_approx_to_start">Approximate: Head %1$s · %2$s to start</string>
+    <string name="map_instr_approx_generic">Approximate: Head to starting point</string>
     <string name="settings_section_announcements">VOICE ANNOUNCEMENTS</string>
     <string name="settings_announcements_master">Voice Announcements</string>
     <string name="settings_announcements_master_desc">Speak convoy, SOS, and route updates on-device</string>

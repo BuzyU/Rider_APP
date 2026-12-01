@@ -102,6 +102,7 @@ data class ConvoyRouteUiState(
     val estimatedDurationMin: Int? = null,
     val nextInstruction: String? = null,
     val legState: RouteLegState = RouteLegState.NO_ROUTE,
+    val preOffRouteState: RouteLegState = RouteLegState.NO_ROUTE,
     val isApproximateLeg1: Boolean = false,
     val gpsLost: Boolean = false,
     val activeLegTargetMeters: Int? = null,
@@ -183,6 +184,7 @@ class ConvoyMapViewModel private constructor(
     private val routePlacesService: GooglePlacesRouteService?,
     private val lazyOfflineEnginePort: dagger.Lazy<OfflineRoomEnginePort>? = null,
     private val voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager? = null,
+    private val enableGpsLossTicker: Boolean = false,
     @Suppress("UNUSED_PARAMETER") privateCtorMarker: Boolean
 ) : ViewModel() {
 
@@ -205,6 +207,7 @@ class ConvoyMapViewModel private constructor(
         routePlacesService = routePlacesService,
         lazyOfflineEnginePort = offlineEnginePort,
         voiceAnnouncementManager = voiceAnnouncementManager,
+        enableGpsLossTicker = true,
         privateCtorMarker = false
     )
 
@@ -240,6 +243,13 @@ class ConvoyMapViewModel private constructor(
     @VisibleForTesting
     internal var nowMsProvider: () -> Long = { System.currentTimeMillis() }
 
+    /** Monotonic clock for RouteLegStateMachine dwell/timeout/cooldown math (immune to NTP jumps). */
+    @VisibleForTesting
+    internal var legClockMsProvider: () -> Long = {
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()?.takeIf { it > 0L }
+            ?: nowMsProvider()
+    }
+
     @VisibleForTesting
     internal var locationPermissionChecker: () -> Boolean = {
         ContextCompat.checkSelfPermission(
@@ -258,6 +268,7 @@ class ConvoyMapViewModel private constructor(
     val legTransitionEvents: SharedFlow<RouteLegState> = _legTransitionEvents.asSharedFlow()
     private var lastRouteRoomRef: String? = null
     private var lastRouteEnrichKey: String? = null
+    private var leg1AutoFetchKey: String? = null
     @Volatile private var rerouteInFlight = false
 
     private val routeFeed = combine(
@@ -398,13 +409,19 @@ class ConvoyMapViewModel private constructor(
             locationService.currentLocation.collect { loc ->
                 if (loc != null) {
                     val prev = legStateMachine.snapshot.state
+                    val prevGpsLost = legStateMachine.snapshot.gpsLost
                     val updated = legStateMachine.onLocationUpdate(
                         lat = loc.latitude,
                         lng = loc.longitude,
                         accuracyMeters = loc.accuracy,
-                        nowMs = nowMsProvider()
+                        nowMs = legClockMsProvider()
                     )
                     legSnapshotFlow.value = updated
+                    if (prevGpsLost && !updated.gpsLost) {
+                        voiceAnnouncementManager?.announce(
+                            com.ridervoice.announcements.AnnouncementEvent.GpsRestored
+                        )
+                    }
                     if (updated.state != prev) {
                         _legTransitionEvents.tryEmit(updated.state)
                         val annEvent = when (updated.state) {
@@ -422,8 +439,41 @@ class ConvoyMapViewModel private constructor(
                     }
                     if (updated.shouldReroute) {
                         triggerOffRouteReroute(loc)
+                    } else if (
+                        updated.state == RouteLegState.TO_START &&
+                        updated.isApproximateLeg1 &&
+                        !offlineEngineActive.value &&
+                        leg1AutoFetchKey != lastRouteEnrichKey &&
+                        !rerouteInFlight
+                    ) {
+                        // First GPS fix arrived after refreshRoute() ran -> fetch real Leg 1 polyline once
+                        leg1AutoFetchKey = lastRouteEnrichKey
+                        triggerOffRouteReroute(loc)
                     }
                 }
+            }
+        }
+        if (enableGpsLossTicker) {
+            viewModelScope.launch {
+                while (true) {
+                    kotlinx.coroutines.delay(3_000L)
+                    tickGpsWatchdog()
+                }
+            }
+        }
+    }
+
+    @VisibleForTesting
+    internal fun tickGpsWatchdog() {
+        val prev = legStateMachine.snapshot
+        if (prev.state == RouteLegState.NO_ROUTE) return
+        val updated = legStateMachine.onTick(legClockMsProvider())
+        if (updated != prev) {
+            legSnapshotFlow.value = updated
+            if (!prev.gpsLost && updated.gpsLost) {
+                voiceAnnouncementManager?.announce(
+                    com.ridervoice.announcements.AnnouncementEvent.GpsLost
+                )
             }
         }
     }
@@ -678,7 +728,7 @@ class ConvoyMapViewModel private constructor(
                         lat = selfLoc.latitude,
                         lng = selfLoc.longitude,
                         accuracyMeters = selfLoc.accuracy,
-                        nowMs = nowMsProvider()
+                        nowMs = legClockMsProvider()
                     )
                 }
             } else {
@@ -963,6 +1013,7 @@ class ConvoyMapViewModel private constructor(
                     estimatedDurationMin = r.estimatedDurationMin,
                     nextInstruction = nextInstruction,
                     legState = legSnapshot.state,
+                    preOffRouteState = legSnapshot.preOffRouteState,
                     isApproximateLeg1 = legSnapshot.isApproximateLeg1,
                     gpsLost = legSnapshot.gpsLost,
                     activeLegTargetMeters = legSnapshot.distanceToActiveTargetMeters,

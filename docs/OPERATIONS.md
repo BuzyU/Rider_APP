@@ -77,7 +77,7 @@ Because a legacy Google Maps key previously existed in git history before commit
    - **Places API**
 4. Save the new key to:
    - Local developer machine: `mobile-app/local.properties` → `MAPS_API_KEY=<new_key>` (git-ignored).
-   - GitHub Actions: **Repository Settings → Secrets and variables → Actions → New repository secret** named `MAPS_API_KEY` (and pass `MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}` in release builds when you want Maps tiles active in CI-built APKs).
+   - GitHub Actions: **Repository Settings → Secrets and variables → Actions → New repository secret** named `MAPS_API_KEY` (`.github/workflows/release.yml` automatically passes `MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}` into `assembleRelease`).
 5. **Revoke / delete** the old exposed key in Google Cloud Console.
 
 ---

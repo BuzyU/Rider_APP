@@ -139,4 +139,46 @@ class VoxFeedbackAndWatchdogTest {
         assertFalse("Howling must auto-close offline VOX gate", controller.voxArmed.value)
         assertTrue("Howling alert timestamp must be emitted", controller.howlingAlert.value > 0L)
     }
+
+    @Test
+    fun howlingGuard_shipsOffByDefault_andLocalCueDoesNotClearRemoteSpeakerGuard() {
+        assertFalse(
+            "VOX_HOWLING_AUTO_MUTE_ENABLED must default false until field-validated on helmets/horns (F-13)",
+            FeatureFlags.VOX_HOWLING_AUTO_MUTE_ENABLED
+        )
+        assertEquals(3, VoxEngine.ADM_ZERO_FPS_GRACE_SECONDS)
+
+        val detector = VoxDetector(
+            cfg = VoxConfig(
+                initialFloor = 400f,
+                openRatio = 3.0f,
+                playbackGuardSpeakerMultiplier = 2.4f,
+                playbackGuardEchoTailMs = 150L
+            )
+        )
+        detector.setSpeakerRoute(true)
+        detector.setRemotePlaybackActive(true, 1_000L)
+        detector.setLocalCueActive(true, 1_100L)
+        // Announcement finishes while remote rider is STILL speaking -> echo guard MUST remain active (F-06)
+        detector.setLocalCueActive(false, 1_400L)
+        assertEquals(
+            "Ending local announcement must not clear active remote playback echo guard",
+            400f * 3.0f * 2.4f,
+            detector.effectiveOpenThreshold(2_000L),
+            0.01f
+        )
+
+        // 48 kHz boxcar-decimated spectral analysis must recognize multi-formant voiced speech cleanly
+        val classifier = SpectralVoiceClassifier()
+        val pcm48k = ShortArray(960) { i ->
+            val t = i / 48000.0
+            (2200.0 * sin(2.0 * PI * 150.0 * t) +
+                4500.0 * sin(2.0 * PI * 380.0 * t) +
+                4200.0 * sin(2.0 * PI * 620.0 * t) +
+                3600.0 * sin(2.0 * PI * 950.0 * t) +
+                2800.0 * sin(2.0 * PI * 1350.0 * t)).toInt().toShort()
+        }
+        val feat = classifier.analyze(pcm48k, pcm48k.size, 48000)
+        assertTrue("48 kHz boxcar-decimated speech must classify as speech-like", feat.isSpeechLike)
+    }
 }

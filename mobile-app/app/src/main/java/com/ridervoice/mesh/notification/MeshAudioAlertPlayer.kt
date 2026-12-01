@@ -71,14 +71,15 @@ class AndroidMeshAudioCuePlayer(
     private val context: Context,
     private val preferredLanguageProvider: () -> String = { "system" },
     private val volumeProvider: () -> Float = { 0.85f },
-    private val onPlaybackActiveChanged: ((Boolean) -> Unit)? = null
+    private val onPlaybackActiveChanged: ((Boolean) -> Unit)? = null,
+    private val isConnectionCueAllowedProvider: () -> Boolean = { true }
 ) : MeshAudioCuePlayer {
     private data class PcmCue(
         val sampleRate: Int,
         val samples: ShortArray
     )
 
-    private data class CueRequest(
+    internal data class CueRequest(
         val event: MeshStatusEvent?,
         val chime: AnnouncementChime,
         val priority: Int,
@@ -86,6 +87,43 @@ class AndroidMeshAudioCuePlayer(
         val fallbackEnglishText: String,
         val enqueuedAtMs: Long
     )
+
+    /**
+     * Pure-Kotlin bounded priority queue for audio cues.
+     * P0 SOS always preempts to the head of the queue; lower priorities insert in order and evict lowest-priority tail on overflow.
+     */
+    internal class CuePriorityQueue(
+        private val maxSize: Int = 8,
+        private val deque: ArrayDeque<CueRequest> = ArrayDeque()
+    ) {
+
+        val size: Int get() = deque.size
+
+        fun enqueue(req: CueRequest) {
+            if (req.event == MeshStatusEvent.OFFLINE_ACTIVE) {
+                deque.removeAll { it.event == MeshStatusEvent.STARTING_OFFLINE }
+            } else if (req.event == MeshStatusEvent.ONLINE_RECOVERED) {
+                deque.removeAll { it.event == MeshStatusEvent.STARTING_ONLINE }
+            }
+            if (req.priority == 0) {
+                while (deque.size >= maxSize) {
+                    deque.removeLast()
+                }
+                deque.addFirst(req)
+            } else {
+                while (deque.size >= maxSize) {
+                    val dropIdx = deque.indexOfLast { it.priority >= req.priority }
+                    if (dropIdx >= 0) deque.removeAt(dropIdx) else deque.removeLast()
+                }
+                val insertAt = deque.indexOfFirst { it.priority > req.priority }
+                if (insertAt >= 0) deque.add(insertAt, req) else deque.addLast(req)
+            }
+        }
+
+        fun pollFirst(): CueRequest? = if (deque.isEmpty()) null else deque.removeFirst()
+
+        fun clear() = deque.clear()
+    }
 
     private val appContext = context.applicationContext ?: context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -126,6 +164,7 @@ class AndroidMeshAudioCuePlayer(
     private val synthWaiters = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val queueLock = Any()
     private val cueDeque = ArrayDeque<CueRequest>()
+    private val cueQueue = CuePriorityQueue(maxSize = 8, deque = cueDeque)
     private val cueWake = Channel<Unit>(capacity = Channel.CONFLATED)
     private var workerJob: Job? = null
 
@@ -145,7 +184,7 @@ class AndroidMeshAudioCuePlayer(
         workerJob = scope.launch {
             while (!released.get()) {
                 val req = synchronized(queueLock) {
-                    if (cueDeque.isEmpty()) null else cueDeque.removeFirst()
+                    cueQueue.pollFirst()
                 }
                 if (req == null) {
                     if (cueWake.receiveCatching().isClosed) break
@@ -291,7 +330,7 @@ class AndroidMeshAudioCuePlayer(
         fallbackEnglishText: String,
         isDeafened: Boolean
     ) {
-        if (isDeafened || released.get()) return
+        if (isDeafened || released.get() || !isConnectionCueAllowedProvider()) return
         val chime = when (event) {
             MeshStatusEvent.OFFLINE_ACTIVE -> AnnouncementChime.SWITCH_OFFLINE
             MeshStatusEvent.ONLINE_RECOVERED -> AnnouncementChime.SWITCH_ONLINE
@@ -335,22 +374,7 @@ class AndroidMeshAudioCuePlayer(
 
     private fun enqueueRequest(req: CueRequest) {
         synchronized(queueLock) {
-            if (req.event == MeshStatusEvent.OFFLINE_ACTIVE) {
-                cueDeque.removeAll { it.event == MeshStatusEvent.STARTING_OFFLINE }
-            } else if (req.event == MeshStatusEvent.ONLINE_RECOVERED) {
-                cueDeque.removeAll { it.event == MeshStatusEvent.STARTING_ONLINE }
-            }
-            if (req.priority == 0) {
-                // P0 SOS preempts queued lower-priority items
-                cueDeque.addFirst(req)
-            } else {
-                while (cueDeque.size >= 8) {
-                    val dropIdx = cueDeque.indexOfLast { it.priority >= req.priority }
-                    if (dropIdx >= 0) cueDeque.removeAt(dropIdx) else cueDeque.removeLast()
-                }
-                val insertAt = cueDeque.indexOfFirst { it.priority > req.priority }
-                if (insertAt >= 0) cueDeque.add(insertAt, req) else cueDeque.addLast(req)
-            }
+            cueQueue.enqueue(req)
         }
         cueWake.trySend(Unit)
     }
@@ -815,7 +839,7 @@ class AndroidMeshAudioCuePlayer(
 
     override fun release() {
         if (!released.compareAndSet(false, true)) return
-        synchronized(queueLock) { cueDeque.clear() }
+        synchronized(queueLock) { cueQueue.clear() }
         cueWake.close()
         ttsInitDeferred.complete(false)
         workerJob?.cancel()

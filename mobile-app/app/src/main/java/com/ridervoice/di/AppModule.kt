@@ -19,9 +19,11 @@ object AppModule {
 
     object AuthTokenCache {
         private data class Entry(val uid: String, val token: String, val expiryTime: Long)
+        private val stateLock = Any()
         private val refreshLock = Any()
         @Volatile private var entry: Entry? = null
         @Volatile private var forceRefreshNext: Boolean = false
+        private var clearGeneration: Long = 0L
 
         val cachedToken: String? get() = entry?.token
         val expiryTime: Long get() = entry?.expiryTime ?: 0L
@@ -35,20 +37,31 @@ object AppModule {
             if (!forceRefreshNext && fast != null && fast.uid == uid && fast.expiryTime > nowMs) {
                 return fast.token
             }
+            // Serialize network token refreshes on refreshLock while keeping clear()/markUnauthorized()
+            // lock-free wrt network I/O (only taking fast stateLock, never blocking the Main Thread).
             synchronized(refreshLock) {
-                val current = entry
-                if (!forceRefreshNext && current != null && current.uid == uid && current.expiryTime > nowMs) {
-                    return current.token
+                val startClearGen: Long
+                val force: Boolean
+                synchronized(stateLock) {
+                    val current = entry
+                    if (!forceRefreshNext && current != null && current.uid == uid && current.expiryTime > nowMs) {
+                        return current.token
+                    }
+                    startClearGen = clearGeneration
+                    force = forceRefreshNext
                 }
-                val force = forceRefreshNext
                 val fetched = fetcher(force)
                 if (fetched != null) {
-                    val uidAfter = runCatching {
-                        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                    val auth = runCatching {
+                        com.google.firebase.auth.FirebaseAuth.getInstance()
                     }.getOrNull()
-                    if (uidAfter == null || uidAfter == uid) {
-                        entry = Entry(uid = uid, token = fetched, expiryTime = nowMs + 45 * 60 * 1000)
-                        forceRefreshNext = false
+                    synchronized(stateLock) {
+                        // Distinguish JVM unit tests (auth == null) from signed-out state (auth.currentUser == null)
+                        val stillSameUser = auth == null || auth.currentUser?.uid == uid
+                        if (clearGeneration == startClearGen && stillSameUser) {
+                            entry = Entry(uid = uid, token = fetched, expiryTime = nowMs + 45 * 60 * 1000)
+                            forceRefreshNext = false
+                        }
                     }
                 }
                 return fetched
@@ -56,19 +69,21 @@ object AppModule {
         }
 
         fun markUnauthorized(failedToken: String? = null) {
-            synchronized(refreshLock) {
+            synchronized(stateLock) {
                 val current = entry
                 if (failedToken != null && current != null && current.token != failedToken) {
                     // A newer token has already replaced the failed one; do not wipe it
                     return
                 }
+                clearGeneration++
                 entry = null
                 forceRefreshNext = true
             }
         }
 
         fun clear() {
-            synchronized(refreshLock) {
+            synchronized(stateLock) {
+                clearGeneration++
                 entry = null
                 forceRefreshNext = false
             }
@@ -104,7 +119,11 @@ object AppModule {
                         nowMs = System.currentTimeMillis()
                     ) { forceRefresh ->
                         try {
-                            com.google.android.gms.tasks.Tasks.await(user.getIdToken(forceRefresh)).token
+                            com.google.android.gms.tasks.Tasks.await(
+                                user.getIdToken(forceRefresh),
+                                15,
+                                java.util.concurrent.TimeUnit.SECONDS
+                            ).token
                         } catch (e: Exception) {
                             e.printStackTrace()
                             null

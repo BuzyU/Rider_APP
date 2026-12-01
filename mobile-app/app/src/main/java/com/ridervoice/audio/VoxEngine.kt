@@ -167,6 +167,7 @@ open class VoxEngine @Inject constructor(
     private val pttLock = Any()
     private var pttGeneration = 0L
     private var voxSuspendedByPtt = false
+    private var pttReleasePending = false
 
     init {
         detector.onHowlingDetected = { ts ->
@@ -252,7 +253,8 @@ open class VoxEngine @Inject constructor(
         stopOwnAudioRecord()
         synchronized(pttLock) {
             pttGeneration++
-            val hadPendingRelease = pttReleaseJob != null
+            val hadPendingRelease = pttReleasePending || pttReleaseJob != null
+            pttReleasePending = false
             pttReleaseJob?.cancel()
             pttReleaseJob = null
             if (hadPendingRelease) {
@@ -468,12 +470,15 @@ open class VoxEngine @Inject constructor(
             pttReleaseJob?.cancel()
             pttReleaseJob = null
             if (open) {
+                pttReleasePending = false
                 if (!pttOverride && !isHybridVoxMode && voxEnabled) {
                     // Temporarily pause VOX while non-hybrid PTT holds the mic; restored on release
                     voxSuspendedByPtt = true
                     voxEnabled = false
                 }
                 pttOverride = true
+            } else {
+                pttReleasePending = true
             }
         }
         if (open) {
@@ -485,6 +490,7 @@ open class VoxEngine @Inject constructor(
                 delay(200L) // 200 ms hangover tail to prevent clipping the last syllable on PTT release
                 val shouldClose = synchronized(pttLock) {
                     if (pttGeneration != gen) return@synchronized false
+                    pttReleasePending = false
                     pttOverride = false
                     if (voxSuspendedByPtt) {
                         voxEnabled = true

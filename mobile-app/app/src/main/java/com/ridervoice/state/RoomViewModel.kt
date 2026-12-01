@@ -1106,8 +1106,11 @@ class RoomViewModel private constructor(
         if (mCb != null && hardwarePTTManager.onMicToggleRequest === mCb) {
             hardwarePTTManager.onMicToggleRequest = null
         }
+        val hadAttachment = hwCb != null || mCb != null
         micToggleCallback = null
-        hardwarePTTManager.deactivateSession()
+        if (hadAttachment) {
+            hardwarePTTManager.deactivateSession()
+        }
     }
 
     override fun onCleared() {

@@ -220,7 +220,13 @@ class InviteStreamClient @Inject constructor(
             call.execute().use { response ->
                 if (!response.isSuccessful) {
                     if (response.code == 401) {
-                        com.ridervoice.di.AppModule.AuthTokenCache.markUnauthorized()
+                        val isCurrent = synchronized(lifecycleLock) {
+                            streamGeneration == myGen && activeUserId == boundUid
+                        }
+                        if (isCurrent) {
+                            val failedToken = response.request.header("Authorization")?.removePrefix("Bearer ")
+                            com.ridervoice.di.AppModule.AuthTokenCache.markUnauthorized(failedToken)
+                        }
                     }
                     Log.w(TAG, "SSE stream HTTP ${response.code}")
                     return false

@@ -18,10 +18,8 @@ import com.ridervoice.network.ApiService
 import com.ridervoice.ui.screens.PostRideSummaryScreen
 import com.ridervoice.ui.screens.RideReplayScreen
 import com.ridervoice.ui.screens.RideStatsScreen
-import com.ridervoice.ui.screens.RoutePlannerScreen
 import com.ridervoice.ui.theme.RiderVoiceTheme
 import com.ridervoice.ui.viewmodels.RideStatsViewModel
-import com.ridervoice.ui.viewmodels.RoutePlannerViewModel
 import io.mockk.mockk
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +34,6 @@ import org.robolectric.annotation.Config
  * - Injected values render accurately on PostRideSummaryScreen, RideReplayScreen, and RideStatsScreen.
  * - Absent metrics render honest placeholders ("--") or empty states, never fabricated values.
  * - Error states render visibly (RideReplayScreen InlineError).
- * - RoutePlannerScreen clearly tags offline preview route metrics as "Preview estimate".
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w411dp-h891dp", application = Application::class)
@@ -175,21 +172,5 @@ class RealDataBindingTest {
         composeRule.onNodeWithText("12.5 km").assertDoesNotExist()
         composeRule.onNodeWithText("< 1m").assertDoesNotExist()
         composeRule.onNodeWithText("LR").assertDoesNotExist()
-    }
-
-    @Test
-    fun routePlannerScreen_labelsStaticPreviewMetricsHonestly() {
-        val vm = RoutePlannerViewModel()
-        vm.updateOrigin("Pune")
-        vm.updateDestination("Lonavala")
-
-        composeRule.setContent {
-            RiderVoiceTheme {
-                RoutePlannerScreen(onBackClick = {}, viewModel = vm)
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("route_preview_estimate_badge").assertIsDisplayed()
     }
 }

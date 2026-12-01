@@ -179,7 +179,6 @@ class AccessibilitySemanticsTest {
                         onStartRideClick = {},
                         onSquadClick = {},
                         onSettingsClick = {},
-                        onRoutePlannerClick = {},
                         onRideHistoryClick = {},
                         onDeviceSetupClick = {},
                         onInvitesInboxClick = {}

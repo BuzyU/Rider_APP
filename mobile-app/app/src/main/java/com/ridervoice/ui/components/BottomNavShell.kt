@@ -335,7 +335,6 @@ fun MoreMenuBottomSheet(
     onAccountClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onDeviceSetupClick: () -> Unit,
-    onRoutePlannerClick: (() -> Unit)? = null,
     onInvitesInboxClick: (() -> Unit)? = null,
     onSignOutClick: () -> Unit
 ) {
@@ -429,17 +428,6 @@ fun MoreMenuBottomSheet(
                             onDeviceSetupClick()
                         }
                     )
-                    if (onRoutePlannerClick != null) {
-                        MoreSheetRow(
-                            icon = RvIcons.Map,
-                            title = stringResource(R.string.route_planner_title),
-                            subtitle = stringResource(R.string.menu_route_planner_subtitle),
-                            onClick = {
-                                onDismiss()
-                                onRoutePlannerClick()
-                            }
-                        )
-                    }
                     if (onInvitesInboxClick != null) {
                         MoreSheetRow(
                             icon = RvIcons.Mail,

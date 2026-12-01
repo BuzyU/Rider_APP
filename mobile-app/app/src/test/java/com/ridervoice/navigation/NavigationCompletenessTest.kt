@@ -100,7 +100,6 @@ class NavigationCompletenessTest {
                     onAccountClick = {},
                     onSettingsClick = {},
                     onDeviceSetupClick = {},
-                    onRoutePlannerClick = {},
                     onInvitesInboxClick = {},
                     onSignOutClick = { signOutClicked = true }
                 )
@@ -223,7 +222,6 @@ class NavigationCompletenessTest {
             Routes.POST_RIDE_SUMMARY,
             Routes.ACCOUNT,
             Routes.SQUAD_REQUESTS,
-            Routes.ROUTE_PLANNER,
             Routes.JOIN_ROOM,
             Routes.JOIN_VIA_TOKEN,
             Routes.RIDE_REPLAY,
@@ -340,7 +338,7 @@ class NavigationCompletenessTest {
             )
         }
 
-        val drillDown = listOf(Routes.HOST_SETUP, Routes.LOBBY, Routes.POST_RIDE_SUMMARY, Routes.ROUTE_PLANNER)
+        val drillDown = listOf(Routes.HOST_SETUP, Routes.LOBBY, Routes.POST_RIDE_SUMMARY)
         for (route in drillDown) {
             assertNotEquals(
                 "Drill-down route $route should animate when reduceMotion = false",

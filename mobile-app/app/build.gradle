@@ -235,9 +235,6 @@ dependencies {
     implementation "androidx.credentials:credentials-play-services-auth:1.2.2"
     implementation "com.google.android.libraries.identity.googleid:googleid:1.1.0"
 
-    implementation "com.mapbox.maps:android:11.2.0"
-    implementation "com.mapbox.extension:maps-compose:11.2.0"
-
     implementation "com.google.maps.android:maps-compose:2.15.0"
     implementation "com.google.android.gms:play-services-maps:18.2.0"
     implementation "com.google.android.gms:play-services-location:21.1.0"

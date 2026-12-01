@@ -266,4 +266,48 @@ class RouteLegStateMachineTest {
         assertEquals(1, s1.activeStepIndex)
         assertEquals("Turn right onto University Rd", s1.currentInstruction)
     }
+
+    @Test
+    fun offlineOffRoute_flagsOffRouteWithoutRequestingNetworkReroute_andRecoversWhenBackOnTrack() {
+        val sm = RouteLegStateMachine()
+        sm.setRoute(
+            start = convoyStart,
+            destination = convoyDest,
+            leg1Poly = emptyList(),
+            leg2Poly = leg2Poly,
+            offline = true
+        )
+        assertEquals(RouteLegState.TO_DEST, sm.onLocationUpdate(convoyStart.lat, convoyStart.lng, 10f, 1_000L).state)
+
+        // Stray ~300 m east for >= 8 s while offline
+        sm.onLocationUpdate(18.5300, 73.8530, 10f, 10_000L)
+        val off = sm.onLocationUpdate(18.5320, 73.8530, 10f, 19_000L)
+        assertEquals(RouteLegState.OFF_ROUTE, off.state)
+        assertFalse("Offline off-route must NOT trigger network reroute", off.shouldReroute)
+
+        // Return onto the cached Leg 2 corridor -> automatically recovers to TO_DEST
+        val back = sm.onLocationUpdate(18.5350, 73.8500, 10f, 25_000L)
+        assertEquals(RouteLegState.TO_DEST, back.state)
+    }
+
+    @Test
+    fun setRoute_withSameEndpointsPreservesLegProgress_andRejectsMalformedDirections() {
+        val sm = RouteLegStateMachine()
+        sm.setRoute(start = convoyStart, destination = convoyDest, leg1Poly = leg1Poly, leg2Poly = leg2Poly)
+        assertEquals(RouteLegState.TO_DEST, sm.onLocationUpdate(convoyStart.lat, convoyStart.lng, 10f, 1_000L).state)
+
+        // Updating route with identical endpoints preserves TO_DEST instead of resetting to TO_START
+        val preserved = sm.setRoute(
+            start = convoyStart,
+            destination = convoyDest,
+            leg1Poly = leg1Poly,
+            leg2Poly = leg2Poly,
+            preserveProgressIfSameEndpoints = true
+        )
+        assertEquals(RouteLegState.TO_DEST, preserved.state)
+
+        // Non-OK Google Directions & empty OSRM payloads safely return null
+        assertEquals(null, GooglePlacesRouteService.parseDirectionsResponse("""{"status":"ZERO_RESULTS","routes":[]}"""))
+        assertEquals(null, GooglePlacesRouteService.parseOsrmDirectionsResponse("""{"code":"NoRoute","routes":[]}"""))
+    }
 }

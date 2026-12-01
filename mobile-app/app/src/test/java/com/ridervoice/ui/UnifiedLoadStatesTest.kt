@@ -28,7 +28,6 @@ import com.ridervoice.ui.screens.InvitesInboxScreen
 import com.ridervoice.ui.screens.LobbyScreen
 import com.ridervoice.ui.screens.RideReplayScreen
 import com.ridervoice.ui.screens.RideStatsScreen
-import com.ridervoice.ui.screens.RoutePlannerScreen
 import com.ridervoice.ui.screens.SquadScreen
 import com.ridervoice.ui.theme.RiderVoiceTheme
 import com.ridervoice.ui.viewmodels.HomeState
@@ -37,11 +36,8 @@ import com.ridervoice.ui.viewmodels.InviteFriendsViewModel
 import com.ridervoice.ui.viewmodels.InvitesInboxViewModel
 import com.ridervoice.ui.viewmodels.LobbyLoadState
 import com.ridervoice.ui.viewmodels.LobbyViewModel
-import com.ridervoice.ui.viewmodels.NearbyRider
 import com.ridervoice.ui.viewmodels.RideStatsState
 import com.ridervoice.ui.viewmodels.RideStatsViewModel
-import com.ridervoice.ui.viewmodels.RoutePlannerState
-import com.ridervoice.ui.viewmodels.RoutePlannerViewModel
 import com.ridervoice.ui.viewmodels.SquadUiState
 import com.ridervoice.ui.viewmodels.SquadViewModel
 import io.mockk.every
@@ -233,7 +229,6 @@ class UnifiedLoadStatesTest {
                         onStartRideClick = {},
                         onSquadClick = {},
                         onSettingsClick = {},
-                        onRoutePlannerClick = {},
                         onRideHistoryClick = {},
                         onDeviceSetupClick = {},
                         isLoading = isLoading,
@@ -473,53 +468,5 @@ class UnifiedLoadStatesTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("No GPS track recorded").assertDoesNotExist()
-    }
-
-    @Test
-    fun routePlannerScreen_transitionsLoadingWithoutEmptyFlash_errorRetry_emptyAndContent() {
-        val routeFlow = MutableStateFlow(RoutePlannerState())
-        val vm = mockk<RoutePlannerViewModel>(relaxed = true) {
-            every { uiState } returns routeFlow
-        }
-        var isLoading by mutableStateOf(true)
-        var errorMsg by mutableStateOf<String?>(null)
-        var retryCount = 0
-
-        composeRule.setContent {
-            RiderVoiceTheme {
-                RoutePlannerScreen(
-                    viewModel = vm,
-                    onBackClick = {},
-                    isLoading = isLoading,
-                    errorMessage = errorMsg,
-                    onRetry = { retryCount++ }
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("rv_state_loading").assertIsDisplayed()
-        composeRule.onNodeWithTag("rv_state_empty").assertDoesNotExist()
-
-        composeRule.runOnUiThread {
-            isLoading = false
-            errorMsg = "Route unavailable"
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("rv_state_error").assertIsDisplayed()
-        composeRule.onNodeWithText("Retry").performClick()
-        assertEquals(1, retryCount)
-
-        composeRule.runOnUiThread { errorMsg = null }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("rv_state_empty").assertIsDisplayed()
-
-        composeRule.runOnUiThread {
-            routeFlow.value = RoutePlannerState(
-                nearbyRiders = listOf(NearbyRider(handle = "arjun", distanceKm = "3.2"))
-            )
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("@arjun").assertIsDisplayed()
     }
 }

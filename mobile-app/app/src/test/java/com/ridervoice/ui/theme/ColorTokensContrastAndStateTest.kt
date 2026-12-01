@@ -131,8 +131,7 @@ class ColorTokensContrastAndStateTest {
         val javaRoot = File(mainDir, "java/com/ridervoice")
         val acceptedGradientFiles = setOf(
             "ui/screens/HomeScreen.kt",
-            "ui/screens/RideReplayScreen.kt",
-            "ui/screens/RoutePlannerScreen.kt"
+            "ui/screens/RideReplayScreen.kt"
         )
         val violations = mutableListOf<String>()
         listOf(File(javaRoot, "ui"), File(javaRoot, "mesh/ui")).filter { it.isDirectory }.forEach { dir ->

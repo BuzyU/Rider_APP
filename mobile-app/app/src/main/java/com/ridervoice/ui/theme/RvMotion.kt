@@ -69,7 +69,6 @@ object RvMotion {
         Routes.DEVICE_SETUP to RouteTransitionPolicy.DRILL_DOWN,
         Routes.POST_RIDE_SUMMARY to RouteTransitionPolicy.DRILL_DOWN,
         Routes.SQUAD_REQUESTS to RouteTransitionPolicy.DRILL_DOWN,
-        Routes.ROUTE_PLANNER to RouteTransitionPolicy.DRILL_DOWN,
         Routes.JOIN_ROOM to RouteTransitionPolicy.DRILL_DOWN,
         Routes.JOIN_VIA_TOKEN to RouteTransitionPolicy.DRILL_DOWN,
         Routes.RIDE_REPLAY to RouteTransitionPolicy.DRILL_DOWN,

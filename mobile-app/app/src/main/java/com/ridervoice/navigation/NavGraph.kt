@@ -248,7 +248,6 @@ fun NavGraph(
                 onSosClick           = { navController.navigate(Routes.sosPath("GLOBAL")) },
                 onSquadClick         = { navController.navigate(Routes.SQUAD) },
                 onSettingsClick      = { navController.navigate(Routes.SETTINGS) },
-                onRoutePlannerClick  = { navController.navigate(Routes.ROUTE_PLANNER) },
                 onRideHistoryClick   = { navController.navigate(Routes.RIDE_STATS) },
                 onDeviceSetupClick   = { navController.navigate(Routes.deviceSetupPath("GLOBAL", isHost = false)) },
                 onAccountClick       = { navController.navigate(Routes.ACCOUNT) },
@@ -494,7 +493,6 @@ fun NavGraph(
                 }
             )
         }
-        composable(Routes.ROUTE_PLANNER){ RoutePlannerScreen(onBackClick = { navController.popBackStack() }) }
         composable(Routes.RIDE_STATS) {
             RideStatsScreen(
                 onBackClick = { navController.popBackStack() },

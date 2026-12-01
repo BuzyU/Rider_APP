@@ -2,7 +2,6 @@
 <resources>
     <string name="app_name">RiderVoice</string>
     <string name="app_tagline">अपने राइडिंग ग्रुप से बात करें, हैंड्स-फ़्री।</string>
-    <string name="mapbox_access_token" translatable="false">pk.eyJ1IjoicmlkZXJ2b2ljZSIsImEiOiJjbTByaWRlcnZvaWNlMDAwMDExIn0.dummy_public_key</string>
 
     <!-- Navigation & Titles -->
     <string name="nav_home">होम</string>
@@ -160,20 +159,10 @@
     <string name="update_failed_title">अपडेट विफल रहा</string>
 
     <!-- Route Planner -->
-    <string name="route_planner_title">रूट प्लानर</string>
-    <string name="route_planner_waypoint_badge">वेपॉइंट प्लॉटर</string>
-    <string name="route_origin_placeholder">प्रस्थान बिंदु</string>
     <string name="route_dest_placeholder">गंतव्य / पर्वतीय दर्रा</string>
     <string name="route_routing_characteristic">रूट प्रकार</string>
     <string name="route_radar_view">रडार दृश्य</string>
-    <string name="route_mapbox_sat">मैपबॉक्स सैटेलाइट</string>
-    <string name="route_switch_mapbox">मैपबॉक्स दृश्य पर जाएं</string>
-    <string name="route_switch_radar">रडार दृश्य पर जाएं</string>
-    <string name="route_configure_mapbox">मैपबॉक्स कुंजी कॉन्फ़िगर करें</string>
-    <string name="route_export_gpx">GPX ट्रैक निर्यात करें</string>
     <string name="route_invert_swap">रूट उल्टा करें (अदला-बदली)</string>
-    <string name="route_clear">रूट हटाएं</string>
-    <string name="route_nearby_riders_simulated">निकटवर्ती राइडर्स (सिम्युलेटेड पूर्वावलोकन)</string>
 
     <!-- Post Ride Summary -->
     <string name="summary_ride_complete">राइड पूर्ण हुई</string>
@@ -430,7 +419,6 @@
     <string name="action_create_account">खाता बनाएं</string>
     <string name="action_later">बाद में</string>
     <string name="action_download">डाउनलोड करें</string>
-    <string name="action_activate">सक्रिय करें</string>
     <string name="action_open_settings">सेटिंग्स खोलें</string>
     <string name="tab_dashboard">डैशबोर्ड</string>
     <string name="tab_history">इतिहास</string>
@@ -440,7 +428,6 @@
     <string name="menu_account_subtitle">राइडर नाम, मोटरसाइकिल और विवरण</string>
     <string name="menu_audio_title">ऑडियो और हेलमेट सेटअप</string>
     <string name="menu_audio_subtitle">Bluetooth इंटरकॉम और माइक रूटिंग</string>
-    <string name="menu_route_planner_subtitle">वेपॉइंट्स और ऑफ़लाइन रडार योजना</string>
     <string name="menu_inbox_title">इनबॉक्स</string>
     <string name="menu_inbox_subtitle">लंबित ग्रुप राइड आमंत्रण</string>
     <string name="dialog_add_rider_title">राइडर जोड़ें</string>
@@ -471,7 +458,6 @@
     <string name="speed_kmh_value">%1$d किमी/घं</string>
     <string name="distance_km_value">%1$s किमी</string>
     <string name="distance_m_value">%1$d मी</string>
-    <string name="elevation_m_value">%1$s मी</string>
     <string name="cd_muted">म्यूट</string>
     <string name="label_ride_code">राइड कोड</string>
     <string name="update_whats_new_version">v%1$s में नया क्या है</string>
@@ -762,28 +748,7 @@
     <string name="history_avg_speed">औसत %1$s किमी/घं</string>
     <string name="history_top_speed">शीर्ष %1$s किमी/घं</string>
     <string name="cd_open_replay">रीप्ले खोलें</string>
-    <string name="cd_route_options">रूट विकल्प</string>
-    <string name="toast_gpx_exported">रूट Downloads में GPX के रूप में निर्यात किया गया</string>
-    <string name="cd_use_my_gps">मेरी GPS लोकेशन उपयोग करें</string>
-    <string name="route_dest_short">गंतव्य</string>
     <string name="cd_swap_route">प्रारंभ और गंतव्य बदलें</string>
-    <string name="route_pref_fastest">सबसे तेज़</string>
-    <string name="route_pref_scenic">दर्शनीय</string>
-    <string name="route_pref_twisty">घुमावदार</string>
-    <string name="route_pref_offroad">ऑफ़-रोड</string>
-    <string name="route_mode_offline_radar">ऑफ़लाइन रडार</string>
-    <string name="route_mode_mapbox">Mapbox</string>
-    <string name="cd_switch_display_mode">दृश्य मोड बदलें</string>
-    <string name="route_stat_distance">दूरी</string>
-    <string name="route_stat_duration">अनुमानित समय</string>
-    <string name="route_stat_elevation">ऊंचाई</string>
-    <string name="route_save_button">रूट सहेजें</string>
-    <string name="toast_route_saved">रूट \'%1$s\' लॉगबुक में सहेजा गया!</string>
-    <string name="route_mapbox_dialog_title">Mapbox एक्सेस टोकन</string>
-    <string name="route_mapbox_dialog_desc">वेक्टर मैप टाइल्स के लिए अपना पब्लिक Mapbox टोकन (pk.eyJ...) दर्ज करें, या ऑफ़लाइन रडार दृश्य का उपयोग जारी रखें।</string>
-    <string name="toast_mapbox_saved">Mapbox कुंजी सहेजी और सक्रिय की गई</string>
-    <string name="toast_mapbox_invalid">कृपया \'pk.\' से शुरू होने वाला मान्य Mapbox पब्लिक टोकन दर्ज करें</string>
-    <string name="route_use_offline_radar">ऑफ़लाइन रडार उपयोग करें</string>
     <string name="settings_section_profile">प्रोफ़ाइल</string>
     <string name="settings_view_account">खाता देखें</string>
     <string name="settings_section_display">डिस्प्ले और भाषा</string>
@@ -859,7 +824,6 @@
         <item quantity="other">वॉइस में %1$d राइडर्स</item>
     </plurals>
     <string name="action_continue">जारी रखें</string>
-    <string name="route_preview_estimate">पूर्वावलोकन अनुमान</string>
     <string name="update_cat_whats_new">नया क्या है</string>
     <string name="update_cat_improvements">सुधार</string>
     <string name="update_cat_bug_fixes">बग फ़िक्स</string>

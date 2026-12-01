@@ -398,28 +398,6 @@
     </issue>
 
     <issue
-        id="Untranslatable"
-        message="The resource string &quot;mapbox_access_token&quot; is marked as translatable=&quot;false&quot;, but is translated to &quot;hi&quot; (Hindi) here"
-        errorLine1="    &lt;string name=&quot;mapbox_access_token&quot; translatable=&quot;false&quot;>pk.eyJ1IjoicmlkZXJ2b2ljZSIsImEiOiJjbTByaWRlcnZvaWNlMDAwMDExIn0.dummy_public_key&lt;/string>"
-        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values-hi/strings.xml"
-            line="5"
-            column="40"/>
-    </issue>
-
-    <issue
-        id="Untranslatable"
-        message="The resource string &quot;mapbox_access_token&quot; is marked as translatable=&quot;false&quot;, but is translated to &quot;mr&quot; (Marathi) here"
-        errorLine1="    &lt;string name=&quot;mapbox_access_token&quot; translatable=&quot;false&quot;>pk.eyJ1IjoicmlkZXJ2b2ljZSIsImEiOiJjbTByaWRlcnZvaWNlMDAwMDExIn0.dummy_public_key&lt;/string>"
-        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values-mr/strings.xml"
-            line="5"
-            column="40"/>
-    </issue>
-
-    <issue
         id="PluralsCandidate"
         message="Formatting %d followed by words (&quot;Samples&quot;): This should probably be a plural rather than a string"
         errorLine1="    &lt;string name=&quot;diagnostics_monitoring_active&quot;>Monitoring Active — %1$d Samples Logged&lt;/string>"
@@ -1697,39 +1675,6 @@
 
     <issue
         id="UnusedResources"
-        message="The resource `R.string.route_planner_title` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_planner_title&quot;>Route Planner&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="164"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.string.route_planner_waypoint_badge` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_planner_waypoint_badge&quot;>Waypoint Plotter&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="165"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.string.route_origin_placeholder` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_origin_placeholder&quot;>Origin / Starting Point&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="166"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
         message="The resource `R.string.route_dest_placeholder` appears to be unused"
         errorLine1="    &lt;string name=&quot;route_dest_placeholder&quot;>Destination / Mountain Pass&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
@@ -1763,78 +1708,12 @@
 
     <issue
         id="UnusedResources"
-        message="The resource `R.string.route_mapbox_sat` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_mapbox_sat&quot;>Mapbox Sat&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="170"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.string.route_switch_mapbox` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_switch_mapbox&quot;>Switch to Mapbox View&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="171"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.string.route_switch_radar` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_switch_radar&quot;>Switch to Radar View&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="172"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.string.route_configure_mapbox` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_configure_mapbox&quot;>Configure Mapbox Key&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="173"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.string.route_export_gpx` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_export_gpx&quot;>Export GPX Track&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="174"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
         message="The resource `R.string.route_invert_swap` appears to be unused"
         errorLine1="    &lt;string name=&quot;route_invert_swap&quot;>Invert Route (Swap)&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
             file="src/main/res/values/strings.xml"
             line="175"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.string.route_clear` appears to be unused"
-        errorLine1="    &lt;string name=&quot;route_clear&quot;>Clear Route&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="176"
             column="13"/>
     </issue>
 

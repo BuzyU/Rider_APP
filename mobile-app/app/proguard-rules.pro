@@ -6,10 +6,6 @@
 -dontwarn io.livekit.android.**
 -dontwarn org.webrtc.**
 
-# Mapbox Native & Maps Compose
--keep class com.mapbox.** { *; }
--dontwarn com.mapbox.**
-
 # Room Database & SQLite
 -keep class androidx.room.** { *; }
 -dontwarn androidx.room.**

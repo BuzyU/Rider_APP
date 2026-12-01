@@ -18,9 +18,6 @@ ui/screens/DeviceSetupScreen.kt:radar | Compose animation label (not user-visibl
 ui/screens/DeviceSetupScreen.kt:radarRotate | Compose animation label (not user-visible)
 ui/screens/DeviceSetupScreen.kt:radarScale | Compose animation label (not user-visible)
 ui/screens/DeviceSetupScreen.kt:radarAlpha | Compose animation label (not user-visible)
-ui/screens/RoutePlannerScreen.kt:RadarSweep | Compose animation label (not user-visible)
-ui/screens/RoutePlannerScreen.kt:SweepAngle | Compose animation label (not user-visible)
-ui/screens/RoutePlannerScreen.kt:PulseScale | Compose animation label (not user-visible)
 ui/screens/SplashScreen.kt:alpha | Compose animation label (not user-visible)
 ui/screens/SplashScreen.kt:scale | Compose animation label (not user-visible)
 ui/screens/room/RideTopBar.kt:pulse | Compose animation label (not user-visible)
@@ -41,8 +38,6 @@ ui/screens/LobbyScreen.kt:— | Status symbol
 ui/screens/RideReplayScreen.kt:$index | Numeric milestone index
 ui/screens/RideReplayScreen.kt:${(timelineProgress * 100).toInt()}% | Numeric percentage format
 ui/screens/RideReplayScreen.kt:${playbackSpeed}x | Numeric playback speed multiplier
-ui/screens/RoutePlannerScreen.kt:@${rider.handle} | Dynamic rider handle format
-ui/screens/RoutePlannerScreen.kt:pk.eyJ... | Mapbox API token prefix syntax example
 ui/screens/SosScreen.kt:${countdown}s | Numeric countdown seconds format
 ui/screens/EmergencyAlertActivity.kt:${countdown}s | Numeric countdown seconds format
 ui/screens/LoginScreen.kt:RiderVoice | Brand wordmark

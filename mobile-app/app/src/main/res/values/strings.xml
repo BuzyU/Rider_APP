@@ -2,7 +2,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">RiderVoice</string>
     <string name="app_tagline">Talk to your riding group, hands-free.</string>
-    <string name="mapbox_access_token" translatable="false">pk.eyJ1IjoicmlkZXJ2b2ljZSIsImEiOiJjbTByaWRlcnZvaWNlMDAwMDExIn0.dummy_public_key</string>
 
     <!-- Navigation & Titles -->
     <string name="nav_home">Home</string>
@@ -161,20 +160,10 @@
     <string name="update_failed_title">Update failed</string>
 
     <!-- Route Planner -->
-    <string name="route_planner_title">Route Planner</string>
-    <string name="route_planner_waypoint_badge">Waypoint Plotter</string>
-    <string name="route_origin_placeholder">Origin / Starting Point</string>
     <string name="route_dest_placeholder">Destination / Mountain Pass</string>
     <string name="route_routing_characteristic">Routing Characteristic</string>
     <string name="route_radar_view">Radar View</string>
-    <string name="route_mapbox_sat">Mapbox Sat</string>
-    <string name="route_switch_mapbox">Switch to Mapbox View</string>
-    <string name="route_switch_radar">Switch to Radar View</string>
-    <string name="route_configure_mapbox">Configure Mapbox Key</string>
-    <string name="route_export_gpx">Export GPX Track</string>
     <string name="route_invert_swap">Invert Route (Swap)</string>
-    <string name="route_clear">Clear Route</string>
-    <string name="route_nearby_riders_simulated">Nearby Riders (Simulated Preview)</string>
 
     <!-- Post Ride Summary -->
     <string name="summary_ride_complete">Ride Complete</string>
@@ -430,7 +419,6 @@
     <string name="action_create_account">Create Account</string>
     <string name="action_later">Later</string>
     <string name="action_download">Download</string>
-    <string name="action_activate">Activate</string>
     <string name="action_open_settings">Open Settings</string>
     <string name="tab_dashboard">Dashboard</string>
     <string name="tab_history">History</string>
@@ -440,7 +428,6 @@
     <string name="menu_account_subtitle">Rider name, motorcycle &amp; details</string>
     <string name="menu_audio_title">Audio &amp; Helmet Setup</string>
     <string name="menu_audio_subtitle">Bluetooth intercom &amp; mic routing</string>
-    <string name="menu_route_planner_subtitle">Plan waypoints &amp; offline radar</string>
     <string name="menu_inbox_title">Inbox</string>
     <string name="menu_inbox_subtitle">Pending group ride invitations</string>
     <string name="dialog_add_rider_title">Add Rider</string>
@@ -471,7 +458,6 @@
     <string name="speed_kmh_value">%1$d km/h</string>
     <string name="distance_km_value">%1$s km</string>
     <string name="distance_m_value">%1$dm</string>
-    <string name="elevation_m_value">%1$s m</string>
     <string name="cd_muted">Muted</string>
     <string name="label_ride_code">RIDE CODE</string>
     <string name="update_whats_new_version">WHAT\'S NEW IN v%1$s</string>
@@ -762,28 +748,7 @@
     <string name="history_avg_speed">Avg %1$s km/h</string>
     <string name="history_top_speed">Top %1$s km/h</string>
     <string name="cd_open_replay">Open replay</string>
-    <string name="cd_route_options">Route Options</string>
-    <string name="toast_gpx_exported">Route exported as GPX to Downloads</string>
-    <string name="cd_use_my_gps">Use My GPS Location</string>
-    <string name="route_dest_short">Destination</string>
     <string name="cd_swap_route">Swap Origin and Destination</string>
-    <string name="route_pref_fastest">Fastest</string>
-    <string name="route_pref_scenic">Scenic</string>
-    <string name="route_pref_twisty">Twisty</string>
-    <string name="route_pref_offroad">Off-road</string>
-    <string name="route_mode_offline_radar">Offline Radar</string>
-    <string name="route_mode_mapbox">Mapbox</string>
-    <string name="cd_switch_display_mode">Switch Display Mode</string>
-    <string name="route_stat_distance">Distance</string>
-    <string name="route_stat_duration">Est. duration</string>
-    <string name="route_stat_elevation">Elevation</string>
-    <string name="route_save_button">Save Route</string>
-    <string name="toast_route_saved">Route \'%1$s\' saved to logbook!</string>
-    <string name="route_mapbox_dialog_title">Mapbox Access Token</string>
-    <string name="route_mapbox_dialog_desc">Enter your public Mapbox token (pk.eyJ...) to enable vector terrain tiles, or continue using the offline Radar view.</string>
-    <string name="toast_mapbox_saved">Mapbox key saved &amp; activated</string>
-    <string name="toast_mapbox_invalid">Please enter a valid Mapbox public token starting with \'pk.\'</string>
-    <string name="route_use_offline_radar">Use Offline Radar</string>
     <string name="settings_section_profile">PROFILE</string>
     <string name="settings_view_account">View account</string>
     <string name="settings_section_display">DISPLAY &amp; LANGUAGE</string>
@@ -859,7 +824,6 @@
         <item quantity="other">%1$d riders in voice</item>
     </plurals>
     <string name="action_continue">Continue</string>
-    <string name="route_preview_estimate">Preview estimate</string>
     <string name="update_cat_whats_new">What\'s new</string>
     <string name="update_cat_improvements">Improvements</string>
     <string name="update_cat_bug_fixes">Bug fixes</string>

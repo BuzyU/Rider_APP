@@ -51,7 +51,6 @@ fun HomeScreen(
     onStartRideClick: (String) -> Unit,
     onSquadClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    onRoutePlannerClick: () -> Unit,
     onRideHistoryClick: () -> Unit,
     onDeviceSetupClick: () -> Unit,
     onInvitesInboxClick: () -> Unit = { onJoinRideClick() },

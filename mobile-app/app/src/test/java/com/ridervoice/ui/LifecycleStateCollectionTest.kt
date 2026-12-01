@@ -163,7 +163,6 @@ class LifecycleStateCollectionTest {
                             onStartRideClick = {},
                             onSquadClick = {},
                             onSettingsClick = {},
-                            onRoutePlannerClick = {},
                             onRideHistoryClick = {},
                             onDeviceSetupClick = {},
                             onInvitesInboxClick = {}

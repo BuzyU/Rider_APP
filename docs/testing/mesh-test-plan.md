@@ -46,7 +46,7 @@
 
 Per the honesty and evidence contract:
 - Automated tests run exclusively inside JVM test harnesses.
-- Physical device, multi-device radio, Bluetooth helmet, and real cellular blackout tests are tracked in [PHYSICAL_TEST_CHECKLIST.md](./PHYSICAL_TEST_CHECKLIST.md) as **NOT EXECUTED**.
+- Physical device, multi-device radio, Bluetooth helmet, and real cellular blackout tests are tracked in [TESTING.md](../TESTING.md) as **NOT EXECUTED**.
 
 ---
 

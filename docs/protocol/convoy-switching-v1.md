@@ -105,7 +105,7 @@ Roster-independent so two phones with mismatched snapshots identify an `OFFLINE`
 
 ### 3.3 Readiness Records (`recordCount` × 27 B each)
 
-Per Phase 0 Item 1 (`CONVOY_SWITCHING_PHASE0_MISMATCH_REPORT.md`), readiness records carry a dedicated 64-bit CSPRNG `senderIncarnation` rather than relying on 32-bit `MeshPacketV4.epoch`.
+Per the convoy switching design (see `docs/implementation/mesh/PLAN_DEVIATIONS.md`), readiness records carry a dedicated 64-bit CSPRNG `senderIncarnation` rather than relying on 32-bit `MeshPacketV4.epoch`.
 
 | Offset | Width | Field | Notes |
 |---|---|---|---|

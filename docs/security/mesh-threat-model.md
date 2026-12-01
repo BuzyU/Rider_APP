@@ -133,4 +133,4 @@ Automated unit tests verified cryptographic separation and secret hygiene in JVM
 - `AdversarialTest.kt`: Verified rejection of tampered bytes, invalid tag, corrupted IV, bad sequence, and replayed packets.
 - `SessionKdfTest.kt`: Verified slow-KDF timing, Crockford Base32 normalization, and key derivation parity.
 
-*Note: Multi-device RF and physical range testing are tracked in `docs/testing/PHYSICAL_TEST_CHECKLIST.md` as NOT EXECUTED.*
+*Note: Multi-device RF and physical range testing are tracked in `docs/TESTING.md` as NOT EXECUTED.*

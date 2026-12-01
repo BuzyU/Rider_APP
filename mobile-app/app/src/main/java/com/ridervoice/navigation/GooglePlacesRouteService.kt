@@ -42,7 +42,8 @@ data class ComputedDirections(
     val encodedPolyline: String,
     val distanceMeters: Int,
     val durationMinutes: Int,
-    val nextInstruction: String? = null
+    val nextInstruction: String? = null,
+    val steps: List<RouteStep> = emptyList()
 )
 
 @Singleton
@@ -467,50 +468,68 @@ class GooglePlacesRouteService @Inject constructor(
                 val distanceMeters = route.optDouble("distance", 0.0).toInt().coerceAtLeast(1)
                 val durationSec = route.optDouble("duration", 0.0)
                 val durationMinutes = ((durationSec + 59.0) / 60.0).toInt().coerceAtLeast(1)
-                val nextStep = extractOsrmNextInstruction(route.optJSONArray("legs"))
+                val steps = extractOsrmSteps(route.optJSONArray("legs"))
+                val nextStep = steps.firstOrNull()?.instruction
                 ComputedDirections(
                     encodedPolyline = poly,
                     distanceMeters = distanceMeters,
                     durationMinutes = durationMinutes,
-                    nextInstruction = nextStep
+                    nextInstruction = nextStep,
+                    steps = steps
                 )
             } catch (_: Exception) {
                 null
             }
         }
 
-        private fun extractOsrmNextInstruction(legs: JSONArray?): String? {
-            val firstLeg = legs?.optJSONObject(0) ?: return null
-            val steps = firstLeg.optJSONArray("steps") ?: return null
-            for (i in 0 until steps.length()) {
-                val step = steps.optJSONObject(i) ?: continue
-                val maneuver = step.optJSONObject("maneuver") ?: continue
-                val type = maneuver.optString("type").trim()
-                if (type.equals("arrive", ignoreCase = true)) continue
-                val modifier = maneuver.optString("modifier").trim()
-                val roadName = step.optString("name").trim()
-                val action = when (type) {
-                    "depart" -> "Head"
-                    "turn" -> if (modifier.isNotBlank()) "Turn $modifier" else "Turn"
-                    "new name" -> "Continue"
-                    "roundabout", "rotary" -> "Take roundabout"
-                    "fork", "off ramp", "on ramp" -> if (modifier.isNotBlank()) "Keep $modifier" else "Take ramp"
-                    else -> type.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        private fun extractOsrmSteps(legs: JSONArray?): List<RouteStep> {
+            if (legs == null) return emptyList()
+            val out = mutableListOf<RouteStep>()
+            for (legIdx in 0 until legs.length()) {
+                val leg = legs.optJSONObject(legIdx) ?: continue
+                val steps = leg.optJSONArray("steps") ?: continue
+                for (i in 0 until steps.length()) {
+                    val step = steps.optJSONObject(i) ?: continue
+                    val maneuver = step.optJSONObject("maneuver") ?: continue
+                    val type = maneuver.optString("type").trim()
+                    if (type.equals("arrive", ignoreCase = true)) continue
+                    val modifier = maneuver.optString("modifier").trim()
+                    val roadName = step.optString("name").trim()
+                    val action = when (type) {
+                        "depart" -> "Head"
+                        "turn" -> if (modifier.isNotBlank()) "Turn $modifier" else "Turn"
+                        "new name" -> "Continue"
+                        "roundabout", "rotary" -> "Take roundabout"
+                        "fork", "off ramp", "on ramp" -> if (modifier.isNotBlank()) "Keep $modifier" else "Take ramp"
+                        else -> type.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                    }
+                    val formatted = buildString {
+                        append(action)
+                        if (type == "depart" && modifier.isNotBlank()) {
+                            append(' ')
+                            append(modifier)
+                        }
+                        if (roadName.isNotBlank()) {
+                            append(" on ")
+                            append(roadName)
+                        }
+                    }.trim()
+                    val loc = maneuver.optJSONArray("location")
+                    val endLng = loc?.optDouble(0, Double.NaN) ?: Double.NaN
+                    val endLat = loc?.optDouble(1, Double.NaN) ?: Double.NaN
+                    if (formatted.isNotBlank()) {
+                        out.add(
+                            RouteStep(
+                                instruction = formatted,
+                                distanceMeters = step.optDouble("distance", 0.0).toInt().coerceAtLeast(0),
+                                endLat = if (endLat.isNaN()) 0.0 else endLat,
+                                endLng = if (endLng.isNaN()) 0.0 else endLng
+                            )
+                        )
+                    }
                 }
-                val formatted = buildString {
-                    append(action)
-                    if (type == "depart" && modifier.isNotBlank()) {
-                        append(' ')
-                        append(modifier)
-                    }
-                    if (roadName.isNotBlank()) {
-                        append(" on ")
-                        append(roadName)
-                    }
-                }.trim()
-                if (formatted.isNotBlank()) return formatted
             }
-            return null
+            return out
         }
 
         @VisibleForTesting
@@ -604,16 +623,30 @@ class GooglePlacesRouteService @Inject constructor(
                 val legs = route.optJSONArray("legs")
                 var totalDist = 0
                 var totalSec = 0
-                var firstInstruction: String? = null
+                val parsedSteps = mutableListOf<RouteStep>()
                 if (legs != null) {
                     for (i in 0 until legs.length()) {
                         val leg = legs.optJSONObject(i) ?: continue
                         totalDist += leg.optJSONObject("distance")?.optInt("value", 0) ?: 0
                         totalSec += leg.optJSONObject("duration")?.optInt("value", 0) ?: 0
-                        if (firstInstruction == null) {
-                            val rawHtml = leg.optJSONArray("steps")?.optJSONObject(0)?.optString("html_instructions").orEmpty()
+                        val stepsArr = leg.optJSONArray("steps") ?: continue
+                        for (sIdx in 0 until stepsArr.length()) {
+                            val sObj = stepsArr.optJSONObject(sIdx) ?: continue
+                            val rawHtml = sObj.optString("html_instructions").orEmpty()
                             val cleanText = rawHtml.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
-                            if (cleanText.isNotBlank()) firstInstruction = cleanText
+                            if (cleanText.isBlank()) continue
+                            val endLoc = sObj.optJSONObject("end_location")
+                            val endLat = endLoc?.optDouble("lat", 0.0) ?: 0.0
+                            val endLng = endLoc?.optDouble("lng", 0.0) ?: 0.0
+                            val stepDist = sObj.optJSONObject("distance")?.optInt("value", 0) ?: 0
+                            parsedSteps.add(
+                                RouteStep(
+                                    instruction = cleanText,
+                                    distanceMeters = stepDist,
+                                    endLat = endLat,
+                                    endLng = endLng
+                                )
+                            )
                         }
                     }
                 }
@@ -621,7 +654,8 @@ class GooglePlacesRouteService @Inject constructor(
                     encodedPolyline = poly,
                     distanceMeters = totalDist,
                     durationMinutes = ((totalSec + 59) / 60).coerceAtLeast(1),
-                    nextInstruction = firstInstruction
+                    nextInstruction = parsedSteps.firstOrNull()?.instruction,
+                    steps = parsedSteps
                 )
             } catch (_: Exception) {
                 null

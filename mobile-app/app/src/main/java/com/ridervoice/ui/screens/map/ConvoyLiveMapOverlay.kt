@@ -90,6 +90,7 @@ import com.google.maps.android.compose.MarkerState
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
 import com.ridervoice.R
+import com.ridervoice.navigation.RouteLegState
 import com.ridervoice.ui.theme.Ink
 import com.ridervoice.ui.theme.InkBorderStrong
 import com.ridervoice.ui.theme.InkDisabled
@@ -1085,6 +1086,52 @@ private fun HostedRouteBanner(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.Center
             ) {
+                val legBadgeText = when (route.legState) {
+                    RouteLegState.TO_START -> if (route.isApproximateLeg1) {
+                        stringResource(R.string.map_leg_to_start_approx)
+                    } else {
+                        stringResource(R.string.map_leg_to_start)
+                    }
+                    RouteLegState.AT_START -> stringResource(R.string.map_leg_at_start)
+                    RouteLegState.TO_DEST -> stringResource(R.string.map_leg_to_dest)
+                    RouteLegState.OFF_ROUTE -> stringResource(R.string.map_leg_off_route)
+                    RouteLegState.ARRIVED -> stringResource(R.string.map_leg_arrived)
+                    RouteLegState.NO_ROUTE -> null
+                }
+                if (legBadgeText != null || route.gpsLost) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(RvSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (legBadgeText != null) {
+                            val badgeColor = when (route.legState) {
+                                RouteLegState.OFF_ROUTE -> StatusWarn
+                                RouteLegState.TO_START -> StatusWarn
+                                RouteLegState.AT_START, RouteLegState.ARRIVED -> Moss
+                                else -> Pop
+                            }
+                            Text(
+                                text = legBadgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("map_route_leg_badge")
+                            )
+                        }
+                        if (route.gpsLost) {
+                            Text(
+                                text = stringResource(R.string.map_leg_gps_lost),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusWarn,
+                                maxLines = 1,
+                                modifier = Modifier.testTag("map_route_gps_lost_badge")
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = routeText,
                     style = MaterialTheme.typography.labelLarge,
@@ -1347,10 +1394,31 @@ private fun ConvoyGoogleMapViewport(
         properties = mapProperties,
         uiSettings = mapUiSettings
     ) {
-        // 1. Hosted Convoy Route Polyline & Endpoint Pins (Start A -> Meet-up M -> Destination B)
+        // 1. Hosted Convoy Route Polyline & Endpoint Pins (Leg 1: Self -> Start, Leg 2: Start A -> Meet-up M -> Destination B)
         val activeRoute = state.route
         val selfLatLngNow = state.selfRider?.latLng
         if (activeRoute != null) {
+            // Leg 1 polyline (or straight-line approximate guide when offline) while navigating to start
+            if (activeRoute.legState == RouteLegState.TO_START || activeRoute.legState == RouteLegState.OFF_ROUTE) {
+                val startTarget = activeRoute.originLatLng ?: activeRoute.meetupLatLng
+                if (activeRoute.leg1PolylinePoints.size >= 2) {
+                    Polyline(
+                        points = activeRoute.leg1PolylinePoints,
+                        color = StatusWarn,
+                        width = 10f,
+                        pattern = listOf(Dash(24f), Gap(12f)),
+                        zIndex = 0.75f
+                    )
+                } else if (activeRoute.isApproximateLeg1 && selfLatLngNow != null && startTarget != null) {
+                    Polyline(
+                        points = listOf(selfLatLngNow, startTarget),
+                        color = StatusWarn,
+                        width = 8f,
+                        pattern = listOf(Dash(18f), Gap(14f)),
+                        zIndex = 0.75f
+                    )
+                }
+            }
             if (activeRoute.polylinePoints.size >= 2) {
                 Polyline(
                     points = activeRoute.polylinePoints,

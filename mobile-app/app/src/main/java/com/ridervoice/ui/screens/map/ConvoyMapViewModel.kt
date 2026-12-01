@@ -16,7 +16,11 @@ import com.ridervoice.engine.OfflineRoomEnginePort
 import com.ridervoice.models.ConvoyRoute
 import com.ridervoice.models.Participant
 import com.ridervoice.models.RiderLocation
+import com.ridervoice.navigation.GeoPoint
 import com.ridervoice.navigation.GooglePlacesRouteService
+import com.ridervoice.navigation.RouteLegSnapshot
+import com.ridervoice.navigation.RouteLegState
+import com.ridervoice.navigation.RouteLegStateMachine
 import com.ridervoice.network.ApiService
 import com.ridervoice.network.ConnectionState
 import com.ridervoice.network.LiveKitManager
@@ -27,9 +31,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -88,11 +95,17 @@ data class ConvoyRouteUiState(
     val meetupPoint: String? = null,
     val meetupLatLng: LatLng? = null,
     val polylinePoints: List<LatLng> = emptyList(),
+    val leg1PolylinePoints: List<LatLng> = emptyList(),
     val distanceMeters: Int? = null,
     val distanceToDestinationMeters: Int? = null,
     val distanceToMeetupMeters: Int? = null,
     val estimatedDurationMin: Int? = null,
-    val nextInstruction: String? = null
+    val nextInstruction: String? = null,
+    val legState: RouteLegState = RouteLegState.NO_ROUTE,
+    val isApproximateLeg1: Boolean = false,
+    val gpsLost: Boolean = false,
+    val activeLegTargetMeters: Int? = null,
+    val activeLegBearingDeg: Int? = null
 ) {
     val hasAnyRouteInfo: Boolean
         get() = !originName.isNullOrBlank() ||
@@ -235,8 +248,14 @@ class ConvoyMapViewModel private constructor(
     private val controls = MutableStateFlow(MapControlState())
     private val resolvedRouteFlow = MutableStateFlow<ConvoyRoute?>(null)
     private val resolvedNextInstructionFlow = MutableStateFlow<String?>(null)
+    private val leg1PolylineFlow = MutableStateFlow<List<LatLng>>(emptyList())
+    private val legStateMachine = RouteLegStateMachine()
+    private val legSnapshotFlow = MutableStateFlow(RouteLegSnapshot())
+    private val _legTransitionEvents = MutableSharedFlow<RouteLegState>(extraBufferCapacity = 8)
+    val legTransitionEvents: SharedFlow<RouteLegState> = _legTransitionEvents.asSharedFlow()
     private var lastRouteRoomRef: String? = null
     private var lastRouteEnrichKey: String? = null
+    @Volatile private var rerouteInFlight = false
 
     private val routeFeed = combine(
         activeRideRepository.state,
@@ -358,7 +377,43 @@ class ConvoyMapViewModel private constructor(
         )
     }
 
-    val uiState: StateFlow<ConvoyMapUiState> = combine(liveFeed, controls, resolvedNextInstructionFlow) { feed, control, nextInstr ->
+    private val legUiBundle = combine(
+        resolvedNextInstructionFlow,
+        legSnapshotFlow,
+        leg1PolylineFlow
+    ) { nextInstr, legSnap, leg1Poly ->
+        Triple(nextInstr, legSnap, leg1Poly)
+    }
+
+    init {
+        viewModelScope.launch {
+            offlineEngineActive.collect { offline ->
+                legSnapshotFlow.value = legStateMachine.updateOfflineMode(offline)
+            }
+        }
+        viewModelScope.launch {
+            locationService.currentLocation.collect { loc ->
+                if (loc != null) {
+                    val prev = legStateMachine.snapshot.state
+                    val updated = legStateMachine.onLocationUpdate(
+                        lat = loc.latitude,
+                        lng = loc.longitude,
+                        accuracyMeters = loc.accuracy,
+                        nowMs = nowMsProvider()
+                    )
+                    legSnapshotFlow.value = updated
+                    if (updated.state != prev) {
+                        _legTransitionEvents.tryEmit(updated.state)
+                    }
+                    if (updated.shouldReroute) {
+                        triggerOffRouteReroute(loc)
+                    }
+                }
+            }
+        }
+    }
+
+    val uiState: StateFlow<ConvoyMapUiState> = combine(liveFeed, controls, legUiBundle) { feed, control, (nextInstr, legSnap, leg1Poly) ->
         val mergedRoute = listOfNotNull(
             feed.ride?.route,
             feed.liveKitRoute,
@@ -384,13 +439,70 @@ class ConvoyMapViewModel private constructor(
             focusDestinationSignal = control.focusDestinationSignal,
             focusMeetupSignal = control.focusMeetupSignal,
             route = mergedRoute,
-            nextInstruction = nextInstr
+            nextInstruction = legSnap.currentInstruction ?: nextInstr,
+            leg1PolylinePoints = leg1Poly,
+            legSnapshot = legSnap
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = ConvoyMapUiState(hasLocationPermission = safeHasLocationPermission())
     )
+
+    private fun triggerOffRouteReroute(selfLoc: Location) {
+        val places = routePlacesService ?: return
+        if (offlineEngineActive.value || rerouteInFlight) return
+        val currentRoute = listOfNotNull(
+            activeRideRepository.state.value?.route,
+            liveKitManager.convoyRoute.value,
+            resolvedRouteFlow.value
+        ).reduceOrNull { acc, next -> acc.mergeWith(next) } ?: return
+
+        val snap = legStateMachine.snapshot
+        val targetLeg = if (snap.state == RouteLegState.OFF_ROUTE) snap.preOffRouteState else snap.state
+        val targetLat: Double?
+        val targetLng: Double?
+        if (targetLeg == RouteLegState.TO_START) {
+            targetLat = currentRoute.originLat ?: currentRoute.meetupLat
+            targetLng = currentRoute.originLng ?: currentRoute.meetupLng
+        } else {
+            targetLat = currentRoute.destinationLat ?: currentRoute.meetupLat
+            targetLng = currentRoute.destinationLng ?: currentRoute.meetupLng
+        }
+        if (targetLat == null || targetLng == null) return
+
+        rerouteInFlight = true
+        viewModelScope.launch {
+            try {
+                val dirs = places.fetchRoute(
+                    originLat = selfLoc.latitude,
+                    originLng = selfLoc.longitude,
+                    destLat = targetLat,
+                    destLng = targetLng
+                )
+                if (dirs != null) {
+                    val decoded = GooglePlacesRouteService.decodePolyline(dirs.encodedPolyline)
+                    val geoPoints = decoded.map { GeoPoint(it.latitude, it.longitude) }
+                    if (targetLeg == RouteLegState.TO_START) {
+                        leg1PolylineFlow.value = decoded
+                        legSnapshotFlow.value = legStateMachine.updateLeg1Directions(geoPoints, dirs.steps)
+                    } else {
+                        resolvedNextInstructionFlow.value = dirs.nextInstruction
+                        resolvedRouteFlow.value = currentRoute.mergeWith(
+                            ConvoyRoute(
+                                distanceMeters = dirs.distanceMeters,
+                                estimatedDurationMin = dirs.durationMinutes,
+                                encodedPolyline = dirs.encodedPolyline
+                            )
+                        )
+                        legSnapshotFlow.value = legStateMachine.updateLeg2Directions(geoPoints, dirs.steps)
+                    }
+                }
+            } finally {
+                rerouteInFlight = false
+            }
+        }
+    }
 
     fun refreshRoute(roomNameFallback: String) {
         val ride = activeRideRepository.state.value
@@ -482,6 +594,12 @@ class ConvoyMapViewModel private constructor(
                 val legStartLng = workingRoute.originLng ?: workingRoute.meetupLng ?: selfLoc?.longitude
                 val legEndLat = workingRoute.destinationLat ?: workingRoute.meetupLat
                 val legEndLng = workingRoute.destinationLng ?: workingRoute.meetupLng
+                val startTargetLat = workingRoute.originLat ?: workingRoute.meetupLat
+                val startTargetLng = workingRoute.originLng ?: workingRoute.meetupLng
+
+                var leg2Steps: List<com.ridervoice.navigation.RouteStep> = emptyList()
+                var leg1Steps: List<com.ridervoice.navigation.RouteStep> = emptyList()
+                var leg1Decoded: List<LatLng> = leg1PolylineFlow.value
 
                 if (legStartLat != null && legStartLng != null && legEndLat != null && legEndLng != null &&
                     (workingRoute.encodedPolyline.isNullOrBlank() || resolvedNextInstructionFlow.value == null)
@@ -496,6 +614,7 @@ class ConvoyMapViewModel private constructor(
                     )
                     if (directions != null) {
                         resolvedNextInstructionFlow.value = directions.nextInstruction
+                        leg2Steps = directions.steps
                         workingRoute = workingRoute.mergeWith(
                             ConvoyRoute(
                                 estimatedDurationMin = workingRoute.estimatedDurationMin ?: directions.durationMinutes,
@@ -505,6 +624,64 @@ class ConvoyMapViewModel private constructor(
                         )
                     }
                 }
+
+                // Fetch Leg 1 (rider current location -> convoy start/meetup) when online and not already at start
+                if (selfLoc != null && startTargetLat != null && startTargetLng != null && !offlineEngineActive.value) {
+                    val distToStart = haversineMeters(selfLoc.latitude, selfLoc.longitude, startTargetLat, startTargetLng)
+                    if (distToStart > RouteLegStateMachine.DEFAULT_ARRIVAL_RADIUS_M && leg1Decoded.size < 2) {
+                        val leg1Dirs = places.fetchRoute(
+                            originLat = selfLoc.latitude,
+                            originLng = selfLoc.longitude,
+                            destLat = startTargetLat,
+                            destLng = startTargetLng
+                        )
+                        if (leg1Dirs != null) {
+                            leg1Decoded = GooglePlacesRouteService.decodePolyline(leg1Dirs.encodedPolyline)
+                            leg1PolylineFlow.value = leg1Decoded
+                            leg1Steps = leg1Dirs.steps
+                        }
+                    }
+                }
+
+                val leg2Decoded = workingRoute.encodedPolyline?.takeIf { it.isNotBlank() }?.let {
+                    GooglePlacesRouteService.decodePolyline(it)
+                }.orEmpty()
+                val startGeo = if (startTargetLat != null && startTargetLng != null) GeoPoint(startTargetLat, startTargetLng) else null
+                val destGeo = if (legEndLat != null && legEndLng != null) GeoPoint(legEndLat, legEndLng) else null
+                legSnapshotFlow.value = legStateMachine.setRoute(
+                    start = startGeo,
+                    destination = destGeo,
+                    leg1Poly = leg1Decoded.map { GeoPoint(it.latitude, it.longitude) },
+                    leg1Steps = leg1Steps,
+                    leg2Poly = leg2Decoded.map { GeoPoint(it.latitude, it.longitude) },
+                    leg2Steps = leg2Steps,
+                    offline = offlineEngineActive.value,
+                    preserveProgressIfSameEndpoints = true
+                )
+                if (selfLoc != null) {
+                    legSnapshotFlow.value = legStateMachine.onLocationUpdate(
+                        lat = selfLoc.latitude,
+                        lng = selfLoc.longitude,
+                        accuracyMeters = selfLoc.accuracy,
+                        nowMs = nowMsProvider()
+                    )
+                }
+            } else {
+                // Even without a places service (tests or offline), seed the leg state machine from cached coords/polyline
+                val startLat = workingRoute.originLat ?: workingRoute.meetupLat
+                val startLng = workingRoute.originLng ?: workingRoute.meetupLng
+                val destLat = workingRoute.destinationLat ?: workingRoute.meetupLat
+                val destLng = workingRoute.destinationLng ?: workingRoute.meetupLng
+                val leg2Decoded = workingRoute.encodedPolyline?.takeIf { it.isNotBlank() }?.let {
+                    GooglePlacesRouteService.decodePolyline(it)
+                }.orEmpty()
+                legSnapshotFlow.value = legStateMachine.setRoute(
+                    start = if (startLat != null && startLng != null) GeoPoint(startLat, startLng) else null,
+                    destination = if (destLat != null && destLng != null) GeoPoint(destLat, destLng) else null,
+                    leg2Poly = leg2Decoded.map { GeoPoint(it.latitude, it.longitude) },
+                    offline = offlineEngineActive.value,
+                    preserveProgressIfSameEndpoints = true
+                )
             }
 
             resolvedRouteFlow.value = workingRoute
@@ -628,7 +805,9 @@ class ConvoyMapViewModel private constructor(
             focusDestinationSignal: Int = 0,
             focusMeetupSignal: Int = 0,
             route: ConvoyRoute? = ride?.route,
-            nextInstruction: String? = null
+            nextInstruction: String? = null,
+            leg1PolylinePoints: List<LatLng> = emptyList(),
+            legSnapshot: RouteLegSnapshot = RouteLegSnapshot()
         ): ConvoyMapUiState {
             val resolvedSelfId = selfId?.takeIf { it.isNotBlank() } ?: LOCAL_SELF_FALLBACK_ID
             val rideId = ride?.roomId
@@ -762,11 +941,17 @@ class ConvoyMapViewModel private constructor(
                     meetupPoint = r.meetupPoint,
                     meetupLatLng = meetupLatLng,
                     polylinePoints = poly,
+                    leg1PolylinePoints = leg1PolylinePoints,
                     distanceMeters = r.distanceMeters,
                     distanceToDestinationMeters = liveDestMeters,
                     distanceToMeetupMeters = liveMeetupMeters,
                     estimatedDurationMin = r.estimatedDurationMin,
-                    nextInstruction = nextInstruction
+                    nextInstruction = nextInstruction,
+                    legState = legSnapshot.state,
+                    isApproximateLeg1 = legSnapshot.isApproximateLeg1,
+                    gpsLost = legSnapshot.gpsLost,
+                    activeLegTargetMeters = legSnapshot.distanceToActiveTargetMeters,
+                    activeLegBearingDeg = legSnapshot.bearingToActiveTargetDeg
                 )
             }
 

@@ -1069,5 +1069,12 @@
     <string name="mesh_diag_p2p_status">Chain Link Status</string>
     <string name="mesh_diag_p2p_go_ip">P2P GO IP</string>
     <string name="mesh_diag_selected_go">Selected P2P Hub</string>
+    <string name="map_leg_to_start">Leg 1 · To Start</string>
+    <string name="map_leg_to_start_approx">Leg 1 · To Start (Approx)</string>
+    <string name="map_leg_at_start">At Start · Ready for Leg 2</string>
+    <string name="map_leg_to_dest">Leg 2 · To Destination</string>
+    <string name="map_leg_off_route">Off Route</string>
+    <string name="map_leg_arrived">Arrived</string>
+    <string name="map_leg_gps_lost">· GPS Lost</string>
 </resources>
 

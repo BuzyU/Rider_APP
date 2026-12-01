@@ -1069,4 +1069,11 @@
     <string name="mesh_diag_p2p_status">साखळी लिंक स्थिती</string>
     <string name="mesh_diag_p2p_go_ip">P2P GO IP</string>
     <string name="mesh_diag_selected_go">निवडलेला P2P हब</string>
+    <string name="map_leg_to_start">टप्पा 1 · प्रारंभ बिंदूकडे</string>
+    <string name="map_leg_to_start_approx">टप्पा 1 · प्रारंभ बिंदूकडे (अंदाजे)</string>
+    <string name="map_leg_at_start">प्रारंभ बिंदूवर · टप्पा 2 तयार</string>
+    <string name="map_leg_to_dest">टप्पा 2 · गंतव्याकडे</string>
+    <string name="map_leg_off_route">मार्गाबाहेर</string>
+    <string name="map_leg_arrived">पोहोचले</string>
+    <string name="map_leg_gps_lost">· GPS सिग्नल गेला</string>
 </resources>

@@ -8,7 +8,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * WP-U3 Copy Cleanup Guard:
- * Enforces plain, rider-first terminology aligned with docs/UX_COPY.md and prevents
+ * Enforces plain, rider-first terminology aligned with docs/archive/UX_COPY.md and prevents
  * marketing taglines, tactical/military/radio roleplay jargon, and tactical symbol names
  * from remaining or being reintroduced in non-frozen UI code and string resources.
  */

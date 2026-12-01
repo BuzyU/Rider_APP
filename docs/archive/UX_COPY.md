@@ -1,3 +1,5 @@
+> **ARCHIVED — Historical copywriting specification.** Superseded by live localized string resources (`mobile-app/app/src/main/res/values*/strings.xml`) and automated copy enforcement in `CopySlopGuardTest.kt`.
+
 # RiderVoice UX Copy & Terminology Dictionary
 
 This document serves as the single source of truth for all user-facing copy, terminology, strings, notifications, emails, and dialogs across RiderVoice (`mobile-app/` and `backend/`).

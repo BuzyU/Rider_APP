@@ -1,6 +1,6 @@
 # Deviations from CI-Locked `docs/plan/OFFLINE_MESH_PLAN.md`
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 > `docs/plan/OFFLINE_MESH_PLAN.md` is CI-locked bit-identical to commit `4c6aa85` by `.github/scripts/mesh-commit-guard.sh`. This table records every verified difference between that original plan and shipped code on `main`.
 
 | Plan Section | What `OFFLINE_MESH_PLAN.md` Said | What Shipped on `main` | Why | Authoritative Source Now |

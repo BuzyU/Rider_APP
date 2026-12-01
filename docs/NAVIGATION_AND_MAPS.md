@@ -1,6 +1,6 @@
 # RiderVoice Navigation & Maps Reference
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 
 RiderVoice uses **Google Maps Compose + Google Places and Directions REST** exclusively (`maps-compose:2.15.0`, `play-services-maps:18.2.0`, `play-services-location:21.1.0`). Legacy Mapbox and `RoutePlannerScreen` have been completely removed (`ce2c18a`, `2a13e75`).
 

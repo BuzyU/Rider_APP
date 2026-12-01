@@ -1,6 +1,6 @@
 # RiderVoice Operations, Build, Release & Security Runbook
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 
 This guide explains how RiderVoice is built, signed, verified in CI, released to phones, and kept alive on aggressive Android battery-killing phones.
 

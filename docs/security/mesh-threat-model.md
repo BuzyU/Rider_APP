@@ -1,6 +1,6 @@
 # RiderVoice Offline Mesh Security Architecture & Threat Model
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 > **Version:** 4.0.0
 > **Pinned:** `ProtocolConstantsDocSyncTest.kt` reads this file to verify PBKDF2 `120,000` iterations and `**Version:** 4.0.0`.
 > **Target:** RiderVoice Offline Mesh Intercom (`com.ridervoice.mesh`)

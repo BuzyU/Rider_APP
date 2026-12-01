@@ -1,6 +1,6 @@
 # RiderVoice Backend API & Operations Reference
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 > **Stack:** Node.js `>=20.0.0`, Express `^4.18.2`, Prisma `^5.14.0`, PostgreSQL (Supabase), `firebase-admin ^13.10.0`, `livekit-server-sdk ^2.8.0` (`backend/package.json`).
 > *Note: `backend/README.md` sits inside a CI-frozen path (`mesh-commit-guard.sh`); this document is the authoritative, up-to-date backend specification.*
 

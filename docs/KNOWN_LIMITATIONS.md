@@ -1,6 +1,6 @@
 # RiderVoice Known Limitations, Off-by-Default Flags & Parked Items
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 
 This document is an honest ledger of everything that ships disabled, requires real hardware verification, is intentionally parked, or is bounded by Android/cloud platform constraints.
 

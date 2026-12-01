@@ -1,6 +1,6 @@
 # RiderVoice Voice, Audio, VOX & Announcements Reference
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 
 ## End-to-End Voice & Announcement Flow (Plain-English Overview)
 

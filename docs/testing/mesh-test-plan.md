@@ -1,6 +1,6 @@
 # RiderVoice Offline Mesh Test Plan (Pinned)
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 > **Version:** 4.0.0
 > **Pinned:** `ProtocolConstantsDocSyncTest.kt` reads this file to verify `**Version:** 4.0.0`.
 > **Authoritative Testing Reference:** For full test counts, simulation metrics, consolidated real-device checklists, and helmet/wind recording guides, see [`docs/TESTING.md`](../TESTING.md).

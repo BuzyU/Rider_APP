@@ -1,6 +1,6 @@
 # RiderVoice
 
-> Verified against commit `9da1094` (2026-12-01).
+> Verified against commit `81d4bf0` (2026-12-02).
 
 **RiderVoice** is a motorcycle convoy voice, navigation, and safety application built for real riding conditions: wind, engine noise, helmet intercoms, vibration, moving vehicles, and intermittent cellular coverage.
 
@@ -112,11 +112,11 @@ Rider_APP/
 ## Running Tests & Verification
 
 ```bash
-# Android unit tests (must stay >= .github/test-census-floor, currently 1144)
+# Android unit tests (must stay >= .github/test-census-floor, currently 1150)
 cd mobile-app
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:verifyReleaseOfflineMeshFlags
 
-# Backend lint and test suite (186 tests)
+# Backend lint and test suite (187 tests)
 cd backend
 npm run lint
 npm test
@@ -133,7 +133,7 @@ The Android unit test suite covers protocol codecs, cryptography, multi-hop mesh
 
 ## Current Status & Documentation Index
 
-- **App Version Name (default):** `0.0.3.34` (`mobile-app/app/build.gradle`)
-- **Automated Verification:** `1144` Android unit tests passing, `186` backend tests passing, `lintDebug` green, release APK `31.89 MB`.
+- **App Version Name (default):** `0.0.3.35` (`versionCode 3035`, `mobile-app/app/build.gradle`)
+- **Automated Verification:** `1150` Android unit tests passing, `187` backend tests passing, `lintDebug` / `lintVitalRelease` green, release APK `31.91 MB`.
 - **Known Limits & Pending Device Tests:** See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md).
 - **Full Documentation Index:** Start at [`docs/README.md`](docs/README.md).

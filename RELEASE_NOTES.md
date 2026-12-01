@@ -1,3 +1,37 @@
+## RiderVoice v0.0.3.35 Release Notes
+
+RiderVoice **v0.0.3.35** upgrades offline Opus voice resilience and dedicated audio threading (100% wire-compatible with `v0.0.3.34` Protocol v4), hardens VOX echo gating and ADM watchdog fallback, introduces multi-leg convoy navigation (`TO_START` → `TO_DEST`) while removing the legacy Mapbox SDK (`-41%` release APK size), adds unified on-device multi-language (`en`/`hi`/`mr`) voice announcements with P0 SOS preemption, and adds real-time SSE + data-only FCM live ride invites with backend cache and security fixes.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.35` |
+| **Version Code** | `3035` |
+| **Release Tag** | `v0.0.3.35` |
+| **Download APK** | `Rider_APP-v0.0.3.35.apk` |
+
+### What's new
+- **Offline Voice Quality & Dedicated Audio Threads (Wire-Compatible with `v0.0.3.34`)**: Configured Concentus Opus to `20 ms / 20 kbps` VBR with in-band FEC ON, DTX OFF, and complexity `4` (`MeshConfig.OPUS_COMPLEXITY = 4`); added dedicated `URGENT_AUDIO` capture/playout executors with generation-guarded lifecycle and AEC/NS teardown, 24-bit circular sequence wrap, pre-roll burst resilience, and per-source format-switch isolation without changing Protocol v4 on the wire.
+- **VOX, Echo Guard & Hardware PTT / Hybrid VOX Hardening**: Separated remote-playback vs local-announcement echo guards (`VoxDetector` / `VoxEngine` / `MicController`), added a `3 s` zero-fps ADM watchdog grace period with synchronized `AudioRecord` lifecycle, restored VOX cleanly after non-hybrid PTT release, enforced `settings_hardware_ptt` across both online (`RoomViewModel`) and standalone offline (`MeshVoxBridge`) rides with ownership-guarded `MediaSessionCompat` cleanup.
+- **Multi-Leg Convoy Navigation & Mapbox Removal**: Added `RouteLegStateMachine` (`TO_START` → `AT_START` → `TO_DEST` → `ARRIVED` / `OFF_ROUTE`) with a monotonic `3 s` GPS-loss watchdog, `NaN` GPS accuracy guard, one-shot Leg 1 Directions fetch on first GPS fix, offline approximate Leg 1 + cached Leg 2 fallback, and localized `en`/`hi`/`mr` route banners; removed the legacy Mapbox SDK and `RoutePlannerScreen` in favor of Google Maps Compose + Places/Directions REST (reducing release APK size from `54.29 MB` to `31.91 MB`) and wired `MAPS_API_KEY` into `.github/workflows/release.yml`.
+- **On-Device Voice Announcements (No Cloud APIs)**: Unified local-only chime + Android `TextToSpeech` announcements (`VoiceAnnouncementManager` over `AndroidMeshAudioCuePlayer`) in English, Hindi, and Marathi driven by `SecurePreferences.getAppLanguage()`, with `CuePriorityQueue` P0 SOS head preemption (never evicted by lower-priority cues), process-scoped own-battery monitoring for screen-locked and standalone offline rides, active-audio-only offline peer presence alerts, and consistent deafen suppression.
+- **Live Ride Invites & Backend Stabilization**: Added authenticated per-user SSE invite streaming (`GET /api/invites/stream`, `InviteEventHub` with `5`-connection cap, `50`-event / `10 min` `Last-Event-ID` replay, and periodic history sweep) paired with data-only high-priority FCM pushes; stripped `HttpLoggingInterceptor` from the SSE OkHttp client, added generation-guarded auth/account-switch teardown, UID-bound `AuthTokenCache` with 401 refresh, strict `NAV_ROUTE` allowlist validation, `cacheService` millisecond TTL fixes, and `lobby_status` `allowSolo` cache key / `invalidateRoom` fixes.
+
+### Shipped Behind Feature Flags (Default `false` in `FeatureFlags.kt`)
+The following hardware-dependent features are shipped **OFF by default** pending physical multi-device / helmet-wind validation (see `docs/TESTING.md` and `docs/KNOWN_LIMITATIONS.md`):
+- `OFFLINE_BLOCKING_AUDIOTRACK_PACING_ENABLED`
+- `OFFLINE_VOICE_ENDPOINT_FAILOVER_ENABLED`
+- `OFFLINE_BLE_PRIORITY_QUEUE_ENABLED`
+- `OFFLINE_FGS_CONNECTED_DEVICE_TYPE_ENABLED`
+- `VOX_SPECTRAL_VAD_ENABLED`
+- `VOX_HOWLING_AUTO_MUTE_ENABLED`
+- `OFFLINE_PTT_HANGOVER_ENABLED`
+
+### Verification & Pending Physical Device Testing
+- **Automated Verification**: `1,150 / 1,150` Android JVM/Robolectric unit tests passing (`.github/test-census-floor = 1150`), `187 / 187` backend tests passing (`eslint` 0 errors), `lintDebug` / `lintVitalRelease` clean, debug (`53.48 MB`) and release (`31.91 MB`) builds passing with `verifyReleaseOfflineMeshFlags` green, and all CI contract guard scripts passing.
+- **Not Yet Verified on Physical Hardware**: Real-device multi-phone Wi-Fi Aware / BLE L2CAP RF testing, Bluetooth helmet / wind-noise calibration, loudspeaker feedback validation, 10-minute screen-locked Doze soak, offline TTS voice-pack verification, and live 2-phone foreground/background/killed SSE + FCM invite delivery still require physical Android hardware testing before flipping the off-by-default flags or rolling out broadly to riders.
+
+---
+
 ## RiderVoice v0.0.3.34 Release Notes
 
 RiderVoice **v0.0.3.34** fixes zero-connection failures caused by KeyStore MasterKey alias collisions, un-scoped backup code caching, supervisor `collectLatest` self-cancellation, and BLE `ADV_IND` payload overflow; converges Aware and BLE links to a true linear daisy chain; ensures switch voice announcements play reliably across every Android phone/locale; eliminates codec negotiation nulls and PCM16 bandwidth collapse; prevents single-probe false offline switches; and holds a low-latency Wi-Fi + wake lock throughout live convoys.

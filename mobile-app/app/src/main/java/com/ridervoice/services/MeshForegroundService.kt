@@ -121,11 +121,53 @@ class MeshForegroundService : Service() {
             }
         }
 
+        /**
+         * Computes the Android foreground service type mask strictly from granted permissions
+         * so API 34+ never throws a SecurityException for an ungranted FGS type.
+         * Returns -1 when no valid FGS type can be started under the current permissions.
+         */
+        fun computeForegroundServiceType(
+            sdkInt: Int,
+            hasMicPerm: Boolean,
+            hasBtConnectPerm: Boolean,
+            enableConnectedDevice: Boolean = com.ridervoice.mesh.FeatureFlags.OFFLINE_FGS_CONNECTED_DEVICE_TYPE_ENABLED
+        ): Int {
+            if (!enableConnectedDevice) {
+                if (!hasMicPerm) return -1
+                return if (sdkInt >= Build.VERSION_CODES.Q) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    0
+                }
+            }
+            if (sdkInt < Build.VERSION_CODES.Q) {
+                return if (hasMicPerm || hasBtConnectPerm) 0 else -1
+            }
+            var mask = 0
+            if (hasMicPerm) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (hasBtConnectPerm) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
+            return if (mask != 0) mask else -1
+        }
+
+        private fun hasBtConnectPermission(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            } else {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+
         fun start(context: Context) {
             if (!OfflineMeshGate.isOfflineAllowed()) return
             val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (!hasMic) {
-                MeshLog.w(TAG, "start refused: RECORD_AUDIO missing")
+            val hasBt = hasBtConnectPermission(context)
+            val fgsType = computeForegroundServiceType(Build.VERSION.SDK_INT, hasMic, hasBt)
+            if (fgsType < 0) {
+                MeshLog.w(TAG, "start refused: required FGS permissions missing (mic=$hasMic, bt=$hasBt)")
                 return
             }
             val intent = Intent(context, MeshForegroundService::class.java).apply {
@@ -183,8 +225,10 @@ class MeshForegroundService : Service() {
         }
 
         val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!hasMic) {
-            MeshLog.w(TAG, "RECORD_AUDIO missing; refusing startForeground")
+        val hasBt = hasBtConnectPermission(this)
+        val fgsType = computeForegroundServiceType(Build.VERSION.SDK_INT, hasMic, hasBt)
+        if (fgsType < 0) {
+            MeshLog.w(TAG, "Required FGS permissions missing (mic=$hasMic, bt=$hasBt); refusing startForeground")
             releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
@@ -193,12 +237,6 @@ class MeshForegroundService : Service() {
         val session = sessionHolder.get()
         val sessionDisplay = session?.let { "ID: ${it.sessionId.take(8)}" } ?: "Active"
         val notification = buildNotification(sessionDisplay, currentPeerCount)
-
-        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            0
-        }
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

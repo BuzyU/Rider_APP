@@ -200,4 +200,6 @@ class CompositeMeshLink(
         val (bTx, bRx) = bleController.byteRates()
         return Pair(pTx + aTx + bTx, pRx + aRx + bRx)
     }
+
+    fun droppedBleOutgoingFrames(): Long = bleController.droppedOutgoingFrames()
 }

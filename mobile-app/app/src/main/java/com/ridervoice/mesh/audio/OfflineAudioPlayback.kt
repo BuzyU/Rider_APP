@@ -9,10 +9,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,6 +74,7 @@ class OfflineAudioPlayback(
     @Volatile
     private var deafened: Boolean = false
     private var playbackScope: CoroutineScope? = null
+    private var dedicatedDispatcher: ExecutorCoroutineDispatcher? = null
     private var playJob: Job? = null
     private var audioTrackSink: AudioTrackSink? = null
     var concealedMidTalkspurt: Long = 0L
@@ -138,12 +142,26 @@ class OfflineAudioPlayback(
 
         audioTrackSink = sink
         _isPlaying.value = true
-        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val activeDispatcher: CoroutineDispatcher = if (
+            com.ridervoice.mesh.FeatureFlags.OFFLINE_DEDICATED_AUDIO_THREADS_ENABLED &&
+            dispatcher === Dispatchers.IO
+        ) {
+            dedicatedDispatcher?.close()
+            Executors.newSingleThreadExecutor { r ->
+                Thread(r, "rv-mesh-playback").apply { isDaemon = true }
+            }.asCoroutineDispatcher().also { dedicatedDispatcher = it }
+        } else {
+            dispatcher
+        }
+        val scope = CoroutineScope(SupervisorJob() + activeDispatcher)
         playbackScope = scope
         val frameNs = MeshConfig.FRAME_MS.toLong() * 1_000_000L
         val maxDriftNs = frameNs * 4L
+        val useHardwareBlockingClock = audioTrackFactory == null &&
+            com.ridervoice.mesh.FeatureFlags.OFFLINE_BLOCKING_AUDIOTRACK_PACING_ENABLED
 
         playJob = scope.launch {
+            val previousPriority = runCatching { android.os.Process.getThreadPriority(0) }.getOrNull()
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             } catch (_: Exception) {}
@@ -157,6 +175,7 @@ class OfflineAudioPlayback(
             )
             var nextTickNs = nanoClock()
             var lastTrackUnderrunCheckNs = 0L
+            var consecutiveSilentTicks = 0
             try {
                 sink.write(silenceBuf, 0, silenceBuf.size)
                 sink.play()
@@ -172,11 +191,17 @@ class OfflineAudioPlayback(
 
                     val hadMidTalkspurt = jitterManager.hadMidTalkspurtConcealment()
                     val toWrite = if (mixed != null && !isDeaf) {
+                        consecutiveSilentTicks = 0
                         rxProcessor.processFrame(mixed, inPlace = false)
                     } else {
-                        rxProcessor.onSilence()
+                        consecutiveSilentTicks++
+                        // 2-frame grace before resetting RX fade-in so a single 20 ms buffering gap doesn't chop speech
+                        if (consecutiveSilentTicks >= 2) {
+                            rxProcessor.onSilence()
+                        }
                         silenceBuf
                     }
+                    val writeStartNs = nanoClock()
                     val written = sink.write(toWrite, 0, toWrite.size)
                     if (written < 0) {
                         concealedMidTalkspurt++
@@ -189,7 +214,6 @@ class OfflineAudioPlayback(
                         onUnderrun(concealedMidTalkspurt)
                     }
 
-                    nextTickNs += frameNs
                     val nowNs = nanoClock()
                     if (nowNs - lastTrackUnderrunCheckNs >= 1_000_000_000L) {
                         lastTrackUnderrunCheckNs = nowNs
@@ -200,16 +224,22 @@ class OfflineAudioPlayback(
                             com.ridervoice.utils.RvLog.recordPlayoutCounters(0L, 0L, delta)
                         }
                     }
-                    val remainingNs = nextTickNs - nowNs
-                    if (remainingNs >= 1_000_000L) {
-                        val delayMs = remainingNs / 1_000_000L
-                        delay(delayMs)
+                    if (useHardwareBlockingClock && (nowNs - writeStartNs) >= 2_000_000L) {
+                        // Hardware AudioTrack.write() blocked on DAC clock; resync tick baseline without double-sleeping
+                        nextTickNs = nowNs
                     } else {
-                        if (nowNs - nextTickNs > maxDriftNs) {
-                            // Resync monotonic clock after OS thread scheduling hiccup or blocking write
-                            nextTickNs = nowNs
+                        nextTickNs += frameNs
+                        val remainingNs = nextTickNs - nowNs
+                        if (remainingNs >= 1_000_000L) {
+                            val delayMs = remainingNs / 1_000_000L
+                            delay(delayMs)
+                        } else {
+                            if (nowNs - nextTickNs > maxDriftNs) {
+                                // Resync monotonic clock after OS thread scheduling hiccup or blocking write
+                                nextTickNs = nowNs
+                            }
+                            yield()
                         }
-                        yield()
                     }
                 }
             } catch (ce: CancellationException) {
@@ -219,6 +249,7 @@ class OfflineAudioPlayback(
             } catch (e: IllegalStateException) {
                 com.ridervoice.mesh.MeshLog.w("OfflineAudioPlayback", "AudioTrack released or stopped: ${e.javaClass.simpleName}")
             } finally {
+                previousPriority?.let { p -> runCatching { android.os.Process.setThreadPriority(p) } }
                 releaseInternal(sink)
             }
         }
@@ -236,6 +267,10 @@ class OfflineAudioPlayback(
         audioTrackSink?.let { releaseInternal(it) }
         audioTrackSink = null
         jitterManager.clear()
+        dedicatedDispatcher?.let { exec ->
+            runCatching { exec.close() }
+        }
+        dedicatedDispatcher = null
     }
 
     private fun releaseInternal(sink: AudioTrackSink) {

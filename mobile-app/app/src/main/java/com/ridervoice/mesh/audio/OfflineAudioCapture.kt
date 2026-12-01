@@ -13,10 +13,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +81,7 @@ class OfflineAudioCapture(
     @Volatile
     private var micEnabled: Boolean = false
     private var captureScope: CoroutineScope? = null
+    private var dedicatedDispatcher: ExecutorCoroutineDispatcher? = null
     private var recordJob: Job? = null
     private companion object {
         const val MAX_EMPTY_READS = 50
@@ -124,7 +128,7 @@ class OfflineAudioCapture(
             )
             if (minBuf <= 0) return CaptureStart.HardwareFailed
 
-            val bufSize = calculateAudioRecordBufferSize(minBuf)
+            val bufSize = maxOf(calculateAudioRecordBufferSize(minBuf), minBuf * 2)
             val rec = createAudioRecordWithFallback(bufSize)
                 ?: return CaptureStart.HardwareFailed
 
@@ -151,7 +155,18 @@ class OfflineAudioCapture(
 
         audioRecordSource = recSource
         _isCapturing.value = true
-        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val activeDispatcher: CoroutineDispatcher = if (
+            com.ridervoice.mesh.FeatureFlags.OFFLINE_DEDICATED_AUDIO_THREADS_ENABLED &&
+            dispatcher === Dispatchers.IO
+        ) {
+            dedicatedDispatcher?.close()
+            Executors.newSingleThreadExecutor { r ->
+                Thread(r, "rv-mesh-capture").apply { isDaemon = true }
+            }.asCoroutineDispatcher().also { dedicatedDispatcher = it }
+        } else {
+            dispatcher
+        }
+        val scope = CoroutineScope(SupervisorJob() + activeDispatcher)
         captureScope = scope
         recordJob = scope.launch {
             val previousPriority = runCatching { android.os.Process.getThreadPriority(0) }.getOrNull()
@@ -237,6 +252,10 @@ class OfflineAudioCapture(
         audioRecordSource?.let { releaseInternal(it) }
         audioRecordSource = null
         releaseEffects()
+        dedicatedDispatcher?.let { exec ->
+            runCatching { exec.close() }
+        }
+        dedicatedDispatcher = null
     }
 
     private fun releaseEffects() {

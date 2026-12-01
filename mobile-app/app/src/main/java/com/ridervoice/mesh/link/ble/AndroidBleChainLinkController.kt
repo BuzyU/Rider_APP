@@ -107,10 +107,7 @@ class AndroidBleChainLinkController(
         val endpoint: MeshEndpoint,
         val isOutgoing: Boolean,
         val admittedAtMs: Long,
-        val outgoing: Channel<ByteArray> = Channel(
-            capacity = 64,
-            onBufferOverflow = BufferOverflow.DROP_OLDEST
-        ),
+        val outbound: BlePriorityOutboundQueue = BlePriorityOutboundQueue(),
         val closed: AtomicBoolean = AtomicBoolean(false),
         var readerJob: Job? = null,
         var writerJob: Job? = null
@@ -176,6 +173,7 @@ class AndroidBleChainLinkController(
     private val rxCount = AtomicLong(0L)
     private val txBytes = AtomicLong(0L)
     private val rxBytes = AtomicLong(0L)
+    private val closedChannelsDropped = AtomicLong(0L)
     @Volatile private var lastRateCalcMs = 0L
     @Volatile private var lastTxSnapshot = 0L
     @Volatile private var lastRxSnapshot = 0L
@@ -324,7 +322,17 @@ class AndroidBleChainLinkController(
             }
         } ?: return false
         if (ch.closed.get()) return false
-        return ch.outgoing.trySend(payload).isSuccess
+        return ch.outbound.offer(payload)
+    }
+
+    override fun droppedOutgoingFrames(): Long {
+        var total = closedChannelsDropped.get()
+        synchronized(channelLock) {
+            for (ch in channelsByTagHex.values) {
+                total += ch.outbound.droppedVoiceCount.get() + ch.outbound.droppedControlCount.get()
+            }
+        }
+        return total
     }
 
     override fun datagramRates(): Pair<Int, Int> = calculateRates(clock())
@@ -874,7 +882,8 @@ class AndroidBleChainLinkController(
         ch.writerJob = scope.launch {
             val out = socket.outputStream
             try {
-                for (frame in ch.outgoing) {
+                while (isActive && !ch.closed.get()) {
+                    val frame = ch.outbound.take() ?: break
                     if (!isActive || ch.closed.get()) break
                     BleChainProtocol.writeFrame(out, frame)
                     txCount.incrementAndGet()
@@ -933,7 +942,8 @@ class AndroidBleChainLinkController(
 
     private fun closeChannelInstance(ch: BleChannel) {
         if (!ch.closed.compareAndSet(false, true)) return
-        ch.outgoing.close()
+        closedChannelsDropped.addAndGet(ch.outbound.droppedVoiceCount.get() + ch.outbound.droppedControlCount.get())
+        ch.outbound.close()
         ch.readerJob?.cancel()
         ch.writerJob?.cancel()
         runCatching { ch.socket.close() }

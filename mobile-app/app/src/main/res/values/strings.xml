@@ -1076,5 +1076,16 @@
     <string name="map_leg_off_route">Off Route</string>
     <string name="map_leg_arrived">Arrived</string>
     <string name="map_leg_gps_lost">· GPS Lost</string>
+    <string name="settings_section_announcements">VOICE ANNOUNCEMENTS</string>
+    <string name="settings_announcements_master">Voice Announcements</string>
+    <string name="settings_announcements_master_desc">Speak convoy, SOS, and route updates on-device</string>
+    <string name="settings_announcements_volume">Announcement Volume</string>
+    <string name="settings_ann_vol_low">Low (50%)</string>
+    <string name="settings_ann_vol_normal">Normal (85%)</string>
+    <string name="settings_ann_vol_loud">Loud (100%)</string>
+    <string name="settings_ann_cat_connection">Connection &amp; GPS</string>
+    <string name="settings_ann_cat_riders">Convoy Riders</string>
+    <string name="settings_ann_cat_navigation">Route &amp; Legs</string>
+    <string name="settings_ann_cat_system">System, Bluetooth &amp; Battery</string>
 </resources>
 

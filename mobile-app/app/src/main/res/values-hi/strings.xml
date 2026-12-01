@@ -1076,4 +1076,15 @@
     <string name="map_leg_off_route">मार्ग से भटके</string>
     <string name="map_leg_arrived">पहुंच गए</string>
     <string name="map_leg_gps_lost">· GPS सिग्नल खो गया</string>
+    <string name="settings_section_announcements">आवाज़ घोषणाएं</string>
+    <string name="settings_announcements_master">आवाज़ घोषणाएं</string>
+    <string name="settings_announcements_master_desc">काफिले, SOS और मार्ग के अपडेट डिवाइस पर बोलें</string>
+    <string name="settings_announcements_volume">घोषणा की आवाज़</string>
+    <string name="settings_ann_vol_low">धीमी (50%)</string>
+    <string name="settings_ann_vol_normal">सामान्य (85%)</string>
+    <string name="settings_ann_vol_loud">तेज़ (100%)</string>
+    <string name="settings_ann_cat_connection">कनेक्शन और GPS</string>
+    <string name="settings_ann_cat_riders">काफिले के राइडर्स</string>
+    <string name="settings_ann_cat_navigation">मार्ग और चरण</string>
+    <string name="settings_ann_cat_system">सिस्टम, ब्लूटूथ और बैटरी</string>
 </resources>

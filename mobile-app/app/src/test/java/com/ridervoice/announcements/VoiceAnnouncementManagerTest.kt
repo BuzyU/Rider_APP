@@ -1,0 +1,156 @@
+package com.ridervoice.announcements
+
+import com.ridervoice.mesh.notification.AndroidMeshAudioCuePlayer
+import com.ridervoice.security.SecurePreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Locale
+
+class VoiceAnnouncementManagerTest {
+
+    private data class PlayedCall(
+        val priority: Int,
+        val chime: AnnouncementChime,
+        val spokenText: String,
+        val fallbackEnglishText: String,
+        val isDeafened: Boolean
+    )
+
+    private class FakeCuePlayer : AnnouncementCueSink {
+        val played = mutableListOf<PlayedCall>()
+        val warmed = mutableListOf<String>()
+
+        override fun playAnnouncement(
+            priority: Int,
+            chime: AnnouncementChime,
+            spokenText: String,
+            fallbackEnglishText: String,
+            isDeafened: Boolean
+        ) {
+            played.add(PlayedCall(priority, chime, spokenText, fallbackEnglishText, isDeafened))
+        }
+
+        override fun warmUp(phrases: List<String>) {
+            warmed.addAll(phrases)
+        }
+    }
+
+    @Test
+    fun languageResolution_usesAppLanguagePreference_notSystemLocaleDefault() {
+        assertEquals("en", AndroidMeshAudioCuePlayer.resolvePreferredLocale("en").language)
+        assertEquals("hi", AndroidMeshAudioCuePlayer.resolvePreferredLocale("hi").language)
+        assertEquals("mr", AndroidMeshAudioCuePlayer.resolvePreferredLocale("mr").language)
+        assertEquals(Locale.getDefault().language, AndroidMeshAudioCuePlayer.resolvePreferredLocale("system").language)
+
+        val prefs = SecurePreferences(context = null)
+        val fake = FakeCuePlayer()
+        val mgr = VoiceAnnouncementManager(fake, prefs, clock = { 10_000L })
+
+        prefs.saveAppLanguage("hi")
+        assertTrue(mgr.announce(AnnouncementEvent.RiderJoined("Umer")))
+        assertEquals("Umer राइड में शामिल हुए", fake.played[0].spokenText)
+        assertEquals("Umer joined the ride", fake.played[0].fallbackEnglishText)
+
+        prefs.saveAppLanguage("mr")
+        assertTrue(mgr.announce(AnnouncementEvent.SwitchedToOffline))
+        assertEquals("ऑफलाइन इंटरकॉम सुरू झाले आहे", fake.played[1].spokenText)
+        assertEquals("Switched to offline intercom", fake.played[1].fallbackEnglishText)
+
+        prefs.saveAppLanguage("en")
+        assertTrue(mgr.announce(AnnouncementEvent.RouteLeg2Started))
+        assertEquals("Navigating to destination", fake.played[2].spokenText)
+    }
+
+    @Test
+    fun riderNamePronouncer_sanitizesHandlesEmojisCamelCaseAndFallbacks() {
+        assertEquals("Umer Khan", RiderNamePronouncer.sanitize("UmerKhan", "en"))
+        assertEquals("rahul sharma", RiderNamePronouncer.sanitize("@rahul_sharma#9921", "en"))
+        assertEquals("A rider", RiderNamePronouncer.sanitize("🏍️🔥!!!", "en"))
+        assertEquals("एक राइडर", RiderNamePronouncer.sanitize("   ", "hi"))
+        assertEquals("एक रायडर", RiderNamePronouncer.sanitize("1234", "mr"))
+        assertEquals("Rider", RiderNamePronouncer.sanitize("Rider https://example.com", "en"))
+    }
+
+    @Test
+    fun prioritiesAndDeduplicationCooldowns_enforcedCorrectly() {
+        val prefs = SecurePreferences(context = null)
+        prefs.saveAppLanguage("en")
+        val fake = FakeCuePlayer()
+        var now = 10_000L
+        val mgr = VoiceAnnouncementManager(fake, prefs, clock = { now })
+
+        // P0 SOS dispatches with priority 0
+        assertTrue(mgr.announce(AnnouncementEvent.SosReceived("Aarav")))
+        assertEquals(0, fake.played.last().priority)
+        assertEquals(AnnouncementChime.SOS_URGENT, fake.played.last().chime)
+
+        // Duplicate SOS for same rider within 3 s cooldown is deduped
+        now += 1_000L
+        assertFalse(mgr.announce(AnnouncementEvent.SosReceived("Aarav")))
+
+        // SOS from a DIFFERENT rider is NOT blocked by Aarav's cooldown
+        assertTrue(mgr.announce(AnnouncementEvent.SosReceived("Kabir")))
+        assertEquals(2, fake.played.size)
+
+        // After 3 s cooldown expires, same rider SOS plays again
+        now += 3_500L
+        assertTrue(mgr.announce(AnnouncementEvent.SosReceived("Aarav")))
+        assertEquals(3, fake.played.size)
+
+        // Rider join cooldown (8 s) per rider
+        assertTrue(mgr.announce(AnnouncementEvent.RiderJoined("Meera")))
+        now += 4_000L
+        assertFalse(mgr.announce(AnnouncementEvent.RiderJoined("Meera")))
+        now += 5_000L
+        assertTrue(mgr.announce(AnnouncementEvent.RiderJoined("Meera")))
+    }
+
+    @Test
+    fun settingsTogglesVolumeAndDeafen_controlDispatchAndSurviveLogout() {
+        val prefs = SecurePreferences(context = null)
+        prefs.saveAppLanguage("en")
+        val fake = FakeCuePlayer()
+        var now = 1_000L
+        val mgr = VoiceAnnouncementManager(fake, prefs, clock = { now })
+
+        // Deafened suppresses all announcements
+        assertFalse(mgr.announce(AnnouncementEvent.SosReceived("Aarav"), isDeafened = true))
+        assertEquals(0, fake.played.size)
+
+        // Disable RIDERS category -> blocks RiderJoined, still allows Navigation & SOS
+        prefs.setAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS, false)
+        assertFalse(mgr.announce(AnnouncementEvent.RiderJoined("Kabir")))
+        assertTrue(mgr.announce(AnnouncementEvent.RouteAtStart))
+        assertTrue(mgr.announce(AnnouncementEvent.SosSent))
+        assertEquals(2, fake.played.size)
+
+        // Disable master toggle -> suppresses everything
+        prefs.setAnnouncementsEnabled(false)
+        now += 10_000L
+        assertFalse(mgr.announce(AnnouncementEvent.ConnectionLost))
+        assertFalse(mgr.announce(AnnouncementEvent.SosSent))
+        assertEquals(2, fake.played.size)
+
+        // Volume clamps cleanly and preferences survive logout clear()
+        prefs.setAnnouncementsEnabled(true)
+        prefs.setAnnouncementVolume(0.50f)
+        prefs.clear()
+        assertTrue(prefs.isAnnouncementsEnabled())
+        assertEquals(0.50f, prefs.getAnnouncementVolume(), 0.001f)
+        assertFalse(prefs.isAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS))
+    }
+
+    @Test
+    fun warmUpCommonPhrases_populatesCacheInConfiguredLanguage() {
+        val prefs = SecurePreferences(context = null)
+        prefs.saveAppLanguage("hi")
+        val fake = FakeCuePlayer()
+        val mgr = VoiceAnnouncementManager(fake, prefs)
+
+        mgr.warmUpCommonPhrases()
+        assertTrue("Expected >= 8 common phrases pre-warmed", fake.warmed.size >= 8)
+        assertTrue(fake.warmed.any { it.contains("ऑफ़लाइन") })
+    }
+}

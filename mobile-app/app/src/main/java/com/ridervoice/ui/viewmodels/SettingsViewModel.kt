@@ -24,7 +24,14 @@ data class AppSettingsState(
     val networkDiagnostics: Boolean = false,
     val shareDiagnosticsWhenHostEnabled: Boolean = true,
     val appLanguage: String = "system",
-    val emergencyCountry: String? = null
+    val emergencyCountry: String? = null,
+    // Iteration 3: On-device voice announcements
+    val announcementsEnabled: Boolean = true,
+    val announcementVolume: Float = 0.85f,
+    val announceConnection: Boolean = true,
+    val announceRiders: Boolean = true,
+    val announceNavigation: Boolean = true,
+    val announceSystem: Boolean = true
 )
 
 @HiltViewModel
@@ -60,7 +67,13 @@ class SettingsViewModel @Inject constructor(
             networkDiagnostics = securePrefs.isNetworkDiagnosticsEnabled(),
             shareDiagnosticsWhenHostEnabled = securePrefs.isShareDiagnosticsWhenHostEnabled(),
             appLanguage = securePrefs.getAppLanguage(),
-            emergencyCountry = securePrefs.getEmergencyCountry()
+            emergencyCountry = securePrefs.getEmergencyCountry(),
+            announcementsEnabled = securePrefs.isAnnouncementsEnabled(),
+            announcementVolume = securePrefs.getAnnouncementVolume(),
+            announceConnection = securePrefs.isAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_CONNECTION),
+            announceRiders = securePrefs.isAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS),
+            announceNavigation = securePrefs.isAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_NAVIGATION),
+            announceSystem = securePrefs.isAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_SYSTEM)
         )
     }
 
@@ -178,12 +191,52 @@ class SettingsViewModel @Inject constructor(
         _settingsState.value = _settingsState.value.copy(emergencyCountry = sanitized)
     }
 
+    fun toggleAnnouncementsEnabled() {
+        val next = !_settingsState.value.announcementsEnabled
+        securePrefs.setAnnouncementsEnabled(next)
+        _settingsState.value = _settingsState.value.copy(announcementsEnabled = next)
+    }
+
+    fun setAnnouncementVolume(volume: Float) {
+        val clamped = volume.coerceIn(0.2f, 1.0f)
+        securePrefs.setAnnouncementVolume(clamped)
+        _settingsState.value = _settingsState.value.copy(announcementVolume = clamped)
+    }
+
+    fun toggleAnnouncementCategory(categoryKey: String) {
+        val cur = _settingsState.value
+        val next = when (categoryKey) {
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_CONNECTION -> !cur.announceConnection
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS -> !cur.announceRiders
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_NAVIGATION -> !cur.announceNavigation
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_SYSTEM -> !cur.announceSystem
+            else -> return
+        }
+        securePrefs.setAnnouncementCategoryEnabled(categoryKey, next)
+        _settingsState.value = when (categoryKey) {
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_CONNECTION -> cur.copy(announceConnection = next)
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS -> cur.copy(announceRiders = next)
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_NAVIGATION -> cur.copy(announceNavigation = next)
+            SecurePreferences.KEY_ANNOUNCEMENTS_CAT_SYSTEM -> cur.copy(announceSystem = next)
+            else -> cur
+        }
+    }
+
     fun updateSettingValue(key: String, value: String) {
         val current = _settingsState.value
         _settingsState.value = when (key) {
             "voxSensitivity" -> {
                 securePrefs.saveString("settings_vox_sensitivity", value)
                 current.copy(voxSensitivity = value)
+            }
+            "announcementVolume" -> {
+                val vol = when (value) {
+                    "Low" -> 0.50f
+                    "Loud" -> 1.00f
+                    else -> 0.85f
+                }
+                securePrefs.setAnnouncementVolume(vol)
+                current.copy(announcementVolume = vol)
             }
             "emergencyCountry" -> {
                 val iso = when (value) {

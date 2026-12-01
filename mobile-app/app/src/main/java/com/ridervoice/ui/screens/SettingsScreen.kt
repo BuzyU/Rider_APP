@@ -195,6 +195,76 @@ fun SettingsScreen(
                 }
 
                 item {
+                    val volDisplay = when {
+                        settingsState.announcementVolume <= 0.60f -> stringResource(R.string.settings_ann_vol_low)
+                        settingsState.announcementVolume >= 0.95f -> stringResource(R.string.settings_ann_vol_loud)
+                        else -> stringResource(R.string.settings_ann_vol_normal)
+                    }
+                    SettingsGroupCard(title = stringResource(R.string.settings_section_announcements)) {
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_announcements_master),
+                            subtitle = stringResource(R.string.settings_announcements_master_desc),
+                            icon = RvIcons.RecordVoiceOver,
+                            checked = settingsState.announcementsEnabled,
+                            onCheckedChange = { settingsViewModel.toggleAnnouncementsEnabled() }
+                        )
+                        if (settingsState.announcementsEnabled) {
+                            SettingsRowDivider()
+                            SettingsRowValue(
+                                label = stringResource(R.string.settings_announcements_volume),
+                                value = volDisplay,
+                                icon = RvIcons.Hearing,
+                                onClick = { showOptionsDialog = "announcementVolume" to listOf("Low", "Normal", "Loud") }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_connection),
+                                icon = RvIcons.WifiTethering,
+                                checked = settingsState.announceConnection,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_CONNECTION
+                                    )
+                                }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_riders),
+                                icon = RvIcons.Group,
+                                checked = settingsState.announceRiders,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS
+                                    )
+                                }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_navigation),
+                                icon = RvIcons.Map,
+                                checked = settingsState.announceNavigation,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_NAVIGATION
+                                    )
+                                }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_system),
+                                icon = RvIcons.Headset,
+                                checked = settingsState.announceSystem,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_SYSTEM
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                item {
                     SettingsGroupCard(title = stringResource(R.string.mesh_settings_section_header).uppercase()) {
                         SettingsRowInfo(
                             label = stringResource(R.string.mesh_settings_title),
@@ -330,6 +400,11 @@ fun SettingsScreen(
         showOptionsDialog?.let { (key, options) ->
             val currentValue = when (key) {
                 "voxSensitivity" -> settingsState.voxSensitivity
+                "announcementVolume" -> when {
+                    settingsState.announcementVolume <= 0.60f -> "Low"
+                    settingsState.announcementVolume >= 0.95f -> "Loud"
+                    else -> "Normal"
+                }
                 "appLanguage" -> settingsState.appLanguage
                 "emergencyCountry" -> when (settingsState.emergencyCountry) {
                     "IN" -> "India (112)"
@@ -353,6 +428,7 @@ fun SettingsScreen(
                         text = when (key) {
                             "appLanguage" -> stringResource(R.string.settings_select_language)
                             "emergencyCountry" -> stringResource(R.string.settings_emergency_country)
+                            "announcementVolume" -> stringResource(R.string.settings_announcements_volume)
                             else -> stringResource(R.string.settings_vox_title)
                         },
                         style = MaterialTheme.typography.titleMedium,
@@ -375,6 +451,11 @@ fun SettingsScreen(
                                     "Low" -> stringResource(R.string.settings_vox_low)
                                     "High" -> stringResource(R.string.settings_vox_high)
                                     else -> stringResource(R.string.settings_vox_medium)
+                                }
+                                "announcementVolume" -> when (option) {
+                                    "Low" -> stringResource(R.string.settings_ann_vol_low)
+                                    "Loud" -> stringResource(R.string.settings_ann_vol_loud)
+                                    else -> stringResource(R.string.settings_ann_vol_normal)
                                 }
                                 "emergencyCountry" -> when (option) {
                                     "India (112)" -> stringResource(R.string.settings_country_in)

@@ -182,6 +182,7 @@ class ConvoyMapViewModel private constructor(
     private val apiService: ApiService?,
     private val routePlacesService: GooglePlacesRouteService?,
     private val lazyOfflineEnginePort: dagger.Lazy<OfflineRoomEnginePort>? = null,
+    private val voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager? = null,
     @Suppress("UNUSED_PARAMETER") privateCtorMarker: Boolean
 ) : ViewModel() {
 
@@ -193,7 +194,8 @@ class ConvoyMapViewModel private constructor(
         activeRideRepository: ActiveRideRepository,
         apiService: ApiService,
         routePlacesService: GooglePlacesRouteService,
-        offlineEnginePort: dagger.Lazy<OfflineRoomEnginePort>
+        offlineEnginePort: dagger.Lazy<OfflineRoomEnginePort>,
+        voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager
     ) : this(
         appContext = appContext,
         liveKitManager = liveKitManager,
@@ -202,6 +204,7 @@ class ConvoyMapViewModel private constructor(
         apiService = apiService,
         routePlacesService = routePlacesService,
         lazyOfflineEnginePort = offlineEnginePort,
+        voiceAnnouncementManager = voiceAnnouncementManager,
         privateCtorMarker = false
     )
 
@@ -404,6 +407,18 @@ class ConvoyMapViewModel private constructor(
                     legSnapshotFlow.value = updated
                     if (updated.state != prev) {
                         _legTransitionEvents.tryEmit(updated.state)
+                        val annEvent = when (updated.state) {
+                            RouteLegState.AT_START -> com.ridervoice.announcements.AnnouncementEvent.RouteAtStart
+                            RouteLegState.TO_DEST -> if (prev == RouteLegState.AT_START || prev == RouteLegState.TO_START) {
+                                com.ridervoice.announcements.AnnouncementEvent.RouteLeg2Started
+                            } else null
+                            RouteLegState.OFF_ROUTE -> com.ridervoice.announcements.AnnouncementEvent.RouteOffRoute
+                            RouteLegState.ARRIVED -> com.ridervoice.announcements.AnnouncementEvent.RouteArrived
+                            else -> null
+                        }
+                        if (annEvent != null) {
+                            voiceAnnouncementManager?.announce(annEvent)
+                        }
                     }
                     if (updated.shouldReroute) {
                         triggerOffRouteReroute(loc)

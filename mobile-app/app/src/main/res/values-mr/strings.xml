@@ -1076,4 +1076,15 @@
     <string name="map_leg_off_route">मार्गाबाहेर</string>
     <string name="map_leg_arrived">पोहोचले</string>
     <string name="map_leg_gps_lost">· GPS सिग्नल गेला</string>
+    <string name="settings_section_announcements">आवाज सूचना</string>
+    <string name="settings_announcements_master">आवाज सूचना</string>
+    <string name="settings_announcements_master_desc">ताफा, SOS आणि मार्गाचे अपडेट्स डिव्हाइसवर बोला</string>
+    <string name="settings_announcements_volume">सूचनेचा आवाज</string>
+    <string name="settings_ann_vol_low">कमी (50%)</string>
+    <string name="settings_ann_vol_normal">सामान्य (85%)</string>
+    <string name="settings_ann_vol_loud">मोठा (100%)</string>
+    <string name="settings_ann_cat_connection">कनेक्शन आणि GPS</string>
+    <string name="settings_ann_cat_riders">ताफ्यातील रायडर्स</string>
+    <string name="settings_ann_cat_navigation">मार्ग आणि टप्पे</string>
+    <string name="settings_ann_cat_system">सिस्टम, ब्लूटूथ आणि बॅटरी</string>
 </resources>

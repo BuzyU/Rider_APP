@@ -294,8 +294,30 @@ object MeshModule {
     @Provides
     @Singleton
     fun provideMeshAudioCuePlayer(
-        @ApplicationContext context: Context
-    ): MeshAudioCuePlayer = AndroidMeshAudioCuePlayer(context)
+        @ApplicationContext context: Context,
+        securePreferences: SecurePreferences,
+        voxEngine: dagger.Lazy<com.ridervoice.audio.VoxEngine>,
+        meshTransport: dagger.Lazy<OfflineMeshVoiceTransport>
+    ): MeshAudioCuePlayer = AndroidMeshAudioCuePlayer(
+        context = context,
+        preferredLanguageProvider = { securePreferences.getAppLanguage() },
+        volumeProvider = { securePreferences.getAnnouncementVolume() },
+        onPlaybackActiveChanged = { playing ->
+            runCatching { voxEngine.get().setRemotePlaybackActive(playing) }
+            runCatching { meshTransport.get().micController.setRemotePlaybackActive(playing) }
+        }
+    )
+
+    @Provides
+    @Singleton
+    fun provideVoiceAnnouncementManager(
+        audioCuePlayer: MeshAudioCuePlayer,
+        securePreferences: SecurePreferences
+    ): com.ridervoice.announcements.VoiceAnnouncementManager =
+        com.ridervoice.announcements.VoiceAnnouncementManager(
+            cuePlayer = audioCuePlayer,
+            securePrefs = securePreferences
+        )
 
     @Provides
     @Singleton

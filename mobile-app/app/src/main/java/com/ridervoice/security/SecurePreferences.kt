@@ -27,6 +27,12 @@ open class SecurePreferences(private val context: Context? = null) {
         const val KEY_EMERGENCY_COUNTRY = "emergency_country"
         const val KEY_HAPTIC_FEEDBACK_ENABLED = "haptic_feedback_enabled"
         const val KEY_KEEP_SCREEN_ON_DURING_RIDE = "keep_screen_on_during_ride"
+        const val KEY_ANNOUNCEMENTS_ENABLED = "announcements_enabled"
+        const val KEY_ANNOUNCEMENTS_VOLUME = "announcements_volume"
+        const val KEY_ANNOUNCEMENTS_CAT_CONNECTION = "announcements_cat_connection"
+        const val KEY_ANNOUNCEMENTS_CAT_RIDERS = "announcements_cat_riders"
+        const val KEY_ANNOUNCEMENTS_CAT_NAVIGATION = "announcements_cat_navigation"
+        const val KEY_ANNOUNCEMENTS_CAT_SYSTEM = "announcements_cat_system"
 
         private fun createSafePreferences(context: Context): SharedPreferences {
             return try {
@@ -97,11 +103,23 @@ open class SecurePreferences(private val context: Context? = null) {
         val emergencyCountry = getEmergencyCountry()
         val hapticEnabled = isHapticFeedbackEnabled()
         val keepScreenOn = isKeepScreenOnDuringRide()
+        val annEnabled = isAnnouncementsEnabled()
+        val annVolume = getAnnouncementVolume()
+        val annCatConn = isAnnouncementCategoryEnabled(KEY_ANNOUNCEMENTS_CAT_CONNECTION)
+        val annCatRiders = isAnnouncementCategoryEnabled(KEY_ANNOUNCEMENTS_CAT_RIDERS)
+        val annCatNav = isAnnouncementCategoryEnabled(KEY_ANNOUNCEMENTS_CAT_NAVIGATION)
+        val annCatSys = isAnnouncementCategoryEnabled(KEY_ANNOUNCEMENTS_CAT_SYSTEM)
         val p = prefs ?: run {
             memoryStore.clear()
             memoryStore[KEY_APP_LANGUAGE] = lang
             memoryStore[KEY_HAPTIC_FEEDBACK_ENABLED] = hapticEnabled
             memoryStore[KEY_KEEP_SCREEN_ON_DURING_RIDE] = keepScreenOn
+            memoryStore[KEY_ANNOUNCEMENTS_ENABLED] = annEnabled
+            memoryStore[KEY_ANNOUNCEMENTS_VOLUME] = annVolume
+            memoryStore[KEY_ANNOUNCEMENTS_CAT_CONNECTION] = annCatConn
+            memoryStore[KEY_ANNOUNCEMENTS_CAT_RIDERS] = annCatRiders
+            memoryStore[KEY_ANNOUNCEMENTS_CAT_NAVIGATION] = annCatNav
+            memoryStore[KEY_ANNOUNCEMENTS_CAT_SYSTEM] = annCatSys
             if (emergencyCountry != null) memoryStore[KEY_EMERGENCY_COUNTRY] = emergencyCountry
             _networkDiagnosticsEnabled.value = isNetworkDiagnosticsEnabled()
             _shareDiagnosticsWhenHostEnabled.value = isShareDiagnosticsWhenHostEnabled()
@@ -113,6 +131,12 @@ open class SecurePreferences(private val context: Context? = null) {
                 .putString(KEY_APP_LANGUAGE, lang)
                 .putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, hapticEnabled)
                 .putBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, keepScreenOn)
+                .putBoolean(KEY_ANNOUNCEMENTS_ENABLED, annEnabled)
+                .putFloat(KEY_ANNOUNCEMENTS_VOLUME, annVolume)
+                .putBoolean(KEY_ANNOUNCEMENTS_CAT_CONNECTION, annCatConn)
+                .putBoolean(KEY_ANNOUNCEMENTS_CAT_RIDERS, annCatRiders)
+                .putBoolean(KEY_ANNOUNCEMENTS_CAT_NAVIGATION, annCatNav)
+                .putBoolean(KEY_ANNOUNCEMENTS_CAT_SYSTEM, annCatSys)
             if (emergencyCountry != null) editor.putString(KEY_EMERGENCY_COUNTRY, emergencyCountry)
             editor.apply()
         }
@@ -190,6 +214,16 @@ open class SecurePreferences(private val context: Context? = null) {
     open fun getBoolean(key: String, defaultValue: Boolean): Boolean {
         val p = prefs ?: return (memoryStore[key] as? Boolean) ?: defaultValue
         return runCatching { p.getBoolean(key, defaultValue) }.getOrDefault(defaultValue)
+    }
+
+    open fun saveFloat(key: String, value: Float) {
+        val p = prefs ?: run { memoryStore[key] = value; return }
+        runCatching { p.edit().putFloat(key, value).apply() }
+    }
+
+    open fun getFloat(key: String, defaultValue: Float): Float {
+        val p = prefs ?: return (memoryStore[key] as? Float) ?: defaultValue
+        return runCatching { p.getFloat(key, defaultValue) }.getOrDefault(defaultValue)
     }
 
     open fun saveActiveRide(roomName: String, isHost: Boolean, lkRoomName: String? = null) {
@@ -316,6 +350,27 @@ open class SecurePreferences(private val context: Context? = null) {
 
     fun setKeepScreenOnDuringRide(enabled: Boolean) {
         saveBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, enabled)
+    }
+
+    open fun isAnnouncementsEnabled(): Boolean =
+        getBoolean(KEY_ANNOUNCEMENTS_ENABLED, true)
+
+    open fun setAnnouncementsEnabled(enabled: Boolean) {
+        saveBoolean(KEY_ANNOUNCEMENTS_ENABLED, enabled)
+    }
+
+    open fun getAnnouncementVolume(): Float =
+        getFloat(KEY_ANNOUNCEMENTS_VOLUME, 0.85f).coerceIn(0.2f, 1.0f)
+
+    open fun setAnnouncementVolume(volume: Float) {
+        saveFloat(KEY_ANNOUNCEMENTS_VOLUME, volume.coerceIn(0.2f, 1.0f))
+    }
+
+    open fun isAnnouncementCategoryEnabled(categoryKey: String): Boolean =
+        getBoolean(categoryKey, true)
+
+    open fun setAnnouncementCategoryEnabled(categoryKey: String, enabled: Boolean) {
+        saveBoolean(categoryKey, enabled)
     }
 
     open fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {

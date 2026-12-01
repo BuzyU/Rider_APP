@@ -25,6 +25,12 @@ This document provides the authoritative contract for all persistent settings in
 | **Warm Standby Discovery** | `warm_standby_enabled` | `false` | `true`, `false` | `MeshRuntimeSettings`, `OfflineMeshGate`, `VoiceSessionCoordinator`, `MeshAutoSwitchManager` | **Live** | `offline_mesh_enabled == true` | **No** (Preserved across logout) | `MeshSettingsViewModelTest` |
 | **Haptic Feedback** | `haptic_feedback_enabled` | `true` | `true`, `false` | `RideErgonomicsSettings`, `TalkControls`, `MeshControls` | **Live** | None | **No** (Preserved across logout) | `RideErgonomicsTest` |
 | **Keep Screen On During Ride** | `keep_screen_on_during_ride` | `true` | `true`, `false` | `RideErgonomicsSettings`, `KeepRideScreenOnEffect`, `TalkControls`, `OfflineRoomScreen` | **Live** | Active ride composable | **No** (Preserved across logout) | `RideErgonomicsTest` |
+| **Voice Announcements (Master)** | `announcements_enabled` | `true` | `true`, `false` | `VoiceAnnouncementManager`, `SettingsViewModel`, `SettingsScreen` | **Live** | On-device Android TTS / AudioTrack | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
+| **Announcement Volume** | `announcements_volume` | `0.85f` | `0.2f..1.0f` (`0.50f` Low, `0.85f` Normal, `1.0f` Loud) | `AndroidMeshAudioCuePlayer`, `SettingsViewModel`, `SettingsScreen` | **Live** | None (P0 SOS always plays at 1.0f) | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
+| **Announce Connection & GPS** | `announcements_cat_connection` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
+| **Announce Convoy Riders** | `announcements_cat_riders` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
+| **Announce Route & Legs** | `announcements_cat_navigation` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
+| **Announce System & Battery** | `announcements_cat_system` | `true` | `true`, `false` | `VoiceAnnouncementManager` | **Live** | `announcements_enabled == true` | **No** (Preserved across logout) | `VoiceAnnouncementManagerTest` |
 
 ## Removed Decorative Controls
 

@@ -82,6 +82,14 @@ class LiveKitManager @Inject constructor(
 ) {
     private val TAG = "LiveKitManager"
 
+    @Volatile
+    private var voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager? = null
+
+    @Inject
+    internal fun attachAnnouncementManager(mgr: com.ridervoice.announcements.VoiceAnnouncementManager) {
+        voiceAnnouncementManager = mgr
+    }
+
     private var room: Room? = null
     private var localAudioTrack: LocalAudioTrack? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -758,10 +766,22 @@ class LiveKitManager @Inject constructor(
             is RoomEvent.ParticipantConnected -> {
                 updateParticipantList()
                 ensureRemoteAudioTracksEnabled()
+                voiceAnnouncementManager?.announce(
+                    com.ridervoice.announcements.AnnouncementEvent.RiderJoined(
+                        event.participant.name ?: event.participant.identity?.value
+                    ),
+                    isDeafened = _deafened.value
+                )
             }
             is RoomEvent.ParticipantDisconnected -> {
                 updateParticipantList()
                 _remoteLocations.update { it - (event.participant.identity?.value ?: return) }
+                voiceAnnouncementManager?.announce(
+                    com.ridervoice.announcements.AnnouncementEvent.RiderDisconnected(
+                        event.participant.name ?: event.participant.identity?.value
+                    ),
+                    isDeafened = _deafened.value
+                )
             }
             is RoomEvent.TrackSubscribed -> {
                 (event.track as? RemoteAudioTrack)?.let { remoteTrack ->
@@ -911,6 +931,10 @@ class LiveKitManager @Inject constructor(
                                 val lat = if (obj.has("lat") && !obj.isNull("lat")) obj.optDouble("lat") else null
                                 val lng = if (obj.has("lng") && !obj.isNull("lng")) obj.optDouble("lng") else null
                                 _inRideSosAlert.value = InRideSosAlert(alertId, callsign, lat, lng, System.currentTimeMillis())
+                                voiceAnnouncementManager?.announce(
+                                    com.ridervoice.announcements.AnnouncementEvent.SosReceived(callsign),
+                                    isDeafened = _deafened.value
+                                )
                             }
                         }
                         "SOS_CANCELLED" -> {

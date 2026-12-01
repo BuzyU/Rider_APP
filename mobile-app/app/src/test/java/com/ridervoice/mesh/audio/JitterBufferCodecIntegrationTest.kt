@@ -44,7 +44,8 @@ class JitterBufferCodecIntegrationTest {
 
     @Test
     fun dtxKeepAliveTest_twoSecondsSilenceEmitsAtMostSixKeepAlivesAndReceiverStaysPrimed() {
-        val encoder = OpusVoiceEncoder()
+        // Explicit opt-in DTX test: default OpusVoiceEncoder disables codec DTX so VOX owns silence gating.
+        val encoder = OpusVoiceEncoder(useDtx = true)
         val silencePcm = ByteArray(MeshConfig.BYTES_PER_FRAME)
         val voicePcm = ByteArray(MeshConfig.BYTES_PER_FRAME) { 0x55 }
 

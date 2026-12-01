@@ -19,7 +19,7 @@
    - **Zero-AES Forwarding:** Mutable hop fields (`ttlHop` and `prevShort`) are outside AAD, permitting intermediate relays to decrement TTL, increment hop count, and rewrite previous hop in-place without re-encrypting or running AES.
 4. **Airtime Hygiene & Relay Suppression:**
    - Redundant relay suppression is implemented in `ForwardingEngine` (`MeshConfig.SUPPRESS_REDUNDANT_RELAYS`) to eliminate duplicate multi-path transmissions.
-   - Voice datagram target size is ≤ 100 bytes (Opus 16 kbit/s = 69 bytes total).
+   - Voice datagram cap is ≤ 150 bytes (`MeshConfig.MAX_VOICE_DATAGRAM_BYTES = 150`; Opus 20 ms VBR at 20 kbit/s default, complexity 4, `useDTX = false`, in-band FEC enabled averages ~79 bytes total / max ~97 bytes; 16 kbit/s fallback averages ~70 bytes, and 40-byte payload vector = 69 bytes).
 5. **Replay Protection without Wall Clocks:**
    - Wall clocks are eliminated from wire packets, preventing desync drops due to clock drift.
    - Replay is defeated by a 128-bit bitmap replay window (`ReplayWindow`) per `(srcShort, epoch, type)` stream, tracking sequence numbers modulo 2^24.
@@ -71,7 +71,7 @@ Every datagram transmitted on the network adheres to the binary big-endian layou
 | N..N+12 | `GCM Tag` | 12 bytes | 96-bit AES-GCM authentication tag. |
 
 **Total Datagram Sizes:**  
-- **Opus 16k Voice:** `17 (Header) + 40 (Opus) + 12 (GCM Tag) = 69 bytes`.
+- **Opus 20 ms Voice (20 kbit/s default, VBR, FEC on, DTX off, c=4):** `17 (Header) + ~50 avg (<=120 max) (Opus) + 12 (GCM Tag) = ~79 bytes avg (cap 150 bytes; 40-byte 16 kbit/s vector = 69 bytes)`.
 - **PCM Voice (fallback):** `17 (Header) + 640 (PCM) + 12 (GCM Tag) = 669 bytes`.
 - **BYE:** `17 (Header) + 0 + 12 (GCM Tag) = 29 bytes`.
 
@@ -84,7 +84,7 @@ Upon receiving a UDP packet on port 45454, every node executes the following det
 1. **Datagram Sizing:** Verify `datagram.length >= 17 + 12 = 29 bytes` (header + tag). If smaller, reject (`TOO_SHORT`).
 2. **Version Validation:** Extract `version` from high 3 bits of byte 0 (`vtf ushr 5`). Must equal `0x04`. If mismatch, reject (`BAD_VERSION`).
 3. **Packet Type Validation:** Extract `type` from middle 2 bits of byte 0. Must be 0 (VOICE), 1 (HELLO), or 2 (BYE).
-4. **Length & Budget Bounds:** For voice packets with Opus format, verify size <= 100 bytes (`MeshConfig.MAX_VOICE_DATAGRAM_BYTES`). Oversized packets are dropped.
+4. **Length & Budget Bounds:** For voice packets with Opus format, verify size <= 150 bytes (`MeshConfig.MAX_VOICE_DATAGRAM_BYTES`). Oversized packets are dropped.
 5. **Self-Origin Suppression:** Verify `srcShort != localShortId`. Packets originated locally are dropped.
 6. **Short ID & Epoch Pinning:**
    - If packet is not `HELLO`, verify `srcShort` is known in `ShortIdDirectory`. Unknown sources are dropped.

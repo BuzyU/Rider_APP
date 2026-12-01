@@ -155,6 +155,11 @@ class ForwardingEngine(
     val droppedOversize = AtomicLong(0L)
     val droppedStaleEpoch = AtomicLong(0L)
     val idCollision = AtomicLong(0L)
+    val nullFormatBlackoutMs = AtomicLong(0L)
+    val txSequenceGaps = AtomicLong(0L)
+    @Volatile private var nullFormatStartMs: Long = 0L
+    @Volatile private var lastCpuLogMs: Long = 0L
+    @Volatile private var lastTransmittedVoiceSeq: Int = -1
     @Volatile var onIncomingFrameUsEma: Double = 0.0
     @Volatile var originateVoiceUsEma: Double = 0.0
     @Volatile var captureToSendMs: Double = 0.0
@@ -226,7 +231,25 @@ class ForwardingEngine(
             }
         }
 
-        if (candidateFormat == null) return null
+        if (candidateFormat == null) {
+            if (nullFormatStartMs == 0L) {
+                nullFormatStartMs = now
+            } else {
+                val delta = (now - nullFormatStartMs).coerceAtLeast(0L)
+                if (delta > 0L) {
+                    nullFormatBlackoutMs.addAndGet(delta)
+                    nullFormatStartMs = now
+                }
+            }
+            return null
+        }
+        if (nullFormatStartMs != 0L) {
+            val delta = (now - nullFormatStartMs).coerceAtLeast(0L)
+            if (delta > 0L) {
+                nullFormatBlackoutMs.addAndGet(delta)
+            }
+            nullFormatStartMs = 0L
+        }
 
         val effectiveFormat = if (candidateFormat == AudioFormatId.OPUS_16K_MONO_20MS) {
             if (lastNegotiatedFormat == AudioFormatId.PCM16_16K_MONO && (now - lastMembershipChangeTimeMs) < 2000L) {
@@ -267,7 +290,9 @@ class ForwardingEngine(
         val idCollision: Long = 0L,
         val captureToSendMs: Double = 0.0,
         val onIncomingFrameUsEma: Double = 0.0,
-        val originateVoiceUsEma: Double = 0.0
+        val originateVoiceUsEma: Double = 0.0,
+        val nullFormatBlackoutMs: Long = 0L,
+        val txSequenceGaps: Long = 0L
     )
 
     fun counters() = Counters(
@@ -285,7 +310,9 @@ class ForwardingEngine(
         idCollision = idCollision.get(),
         captureToSendMs = captureToSendMs,
         onIncomingFrameUsEma = onIncomingFrameUsEma,
-        originateVoiceUsEma = originateVoiceUsEma
+        originateVoiceUsEma = originateVoiceUsEma,
+        nullFormatBlackoutMs = nullFormatBlackoutMs.get(),
+        txSequenceGaps = txSequenceGaps.get()
     )
 
     /**
@@ -356,12 +383,30 @@ class ForwardingEngine(
         val curAvg = avgVoiceDatagramBytes.get()
         avgVoiceDatagramBytes.set(if (curAvg == 0L) wireLen else (0.9 * curAvg + 0.1 * wireLen).toLong())
 
+        if (lastTransmittedVoiceSeq >= 0) {
+            val expectedNext = (lastTransmittedVoiceSeq + 1) and 0xFFFFFF
+            if (seq != expectedNext && payload.size > 2) {
+                txSequenceGaps.incrementAndGet()
+            }
+        }
+        lastTransmittedVoiceSeq = seq
+
         val monoNow = monotonicClock()
         val timeoutMs = neighborTimeoutMsProvider()
         val targets = graphRepository.forwardingView().neighbors.filter { (monoNow - it.lastSeen) <= timeoutMs }
+        val allowFailover = com.ridervoice.mesh.FeatureFlags.OFFLINE_VOICE_ENDPOINT_FAILOVER_ENABLED
         var sentFirst = false
         for (neighbor in targets) {
-            val sent = link.send(neighbor.endpoint, wire)
+            var sent = link.send(neighbor.endpoint, wire)
+            if (!sent && allowFailover && neighbor.endpoints.size > 1) {
+                for (fallbackEp in neighbor.endpoints) {
+                    if (fallbackEp == neighbor.endpoint) continue
+                    if (link.send(fallbackEp, wire)) {
+                        sent = true
+                        break
+                    }
+                }
+            }
             if (sent && !sentFirst) {
                 sentFirst = true
                 if (captureElapsedRealtimeNanos > 0L) {
@@ -375,6 +420,13 @@ class ForwardingEngine(
         }
         val elapsedUs = (System.nanoTime() - t0) / 1000.0
         originateVoiceUsEma = if (originateVoiceUsEma == 0.0) elapsedUs else (0.9 * originateVoiceUsEma + 0.1 * elapsedUs)
+        if (com.ridervoice.mesh.FeatureFlags.OFFLINE_DIAGNOSTICS_COUNTERS_ENABLED && (monoNow - lastCpuLogMs) >= 10_000L) {
+            lastCpuLogMs = monoNow
+            com.ridervoice.mesh.MeshLog.d(
+                "MeshCpu",
+                "originateVoiceUsEma=${originateVoiceUsEma.toLong()} onIncomingFrameUsEma=${onIncomingFrameUsEma.toLong()} avgWireB=${avgVoiceDatagramBytes.get()}"
+            )
+        }
         return packet
     }
 

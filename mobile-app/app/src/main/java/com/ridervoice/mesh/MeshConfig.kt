@@ -89,7 +89,7 @@ object MeshConfig {
     const val MAX_VOICE_DATAGRAM_BYTES = 150
 
     const val OPUS_BITRATE_BPS = 20_000
-    const val OPUS_COMPLEXITY = 6
+    const val OPUS_COMPLEXITY = 4
     const val MAX_OPUS_PAYLOAD_BYTES = 120
 
     /**

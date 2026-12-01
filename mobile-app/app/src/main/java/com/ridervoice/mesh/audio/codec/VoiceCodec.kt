@@ -80,21 +80,22 @@ class PcmVoiceDecoder : VoiceDecoder {
 }
 
 class OpusVoiceEncoder(
-    bitrateBps: Int = MeshConfig.OPUS_BITRATE_BPS,
-    complexity: Int = MeshConfig.OPUS_COMPLEXITY
+    bitrateBps: Int = com.ridervoice.mesh.FeatureFlags.OFFLINE_OPUS_BITRATE_BPS,
+    complexity: Int = com.ridervoice.mesh.FeatureFlags.OFFLINE_OPUS_COMPLEXITY,
+    useDtx: Boolean = com.ridervoice.mesh.FeatureFlags.OFFLINE_OPUS_DTX_ENABLED
 ) : VoiceEncoder {
     override val formatId: Int = AudioFormatId.OPUS_16K_MONO_20MS
 
-    private var encoder = createEncoder(bitrateBps, complexity)
+    private var encoder = createEncoder(bitrateBps, complexity, useDtx)
     private val shortBuf = ShortArray(MeshConfig.SAMPLES_PER_FRAME)
     private val outBuf = ByteArray(MeshConfig.MAX_OPUS_PAYLOAD_BYTES)
 
-    private fun createEncoder(bitrate: Int, comp: Int): OpusEncoder {
+    private fun createEncoder(bitrate: Int, comp: Int, dtx: Boolean): OpusEncoder {
         val enc = OpusEncoder(MeshConfig.SAMPLE_RATE, 1, OpusApplication.OPUS_APPLICATION_VOIP)
         enc.signalType = OpusSignal.OPUS_SIGNAL_VOICE
         enc.bitrate = bitrate
         enc.complexity = comp
-        enc.useDTX = true
+        enc.useDTX = dtx
         enc.useInbandFEC = true
         enc.packetLossPercent = 15
         enc.useVBR = true
@@ -141,12 +142,13 @@ class OpusVoiceDecoder : VoiceDecoder {
     fun decodeFec(nextPayload: ByteArray): ByteArray {
         return try {
             if (nextPayload.size <= 2) return decode(null)
-            consecutiveConcealed++
-            if (consecutiveConcealed > 3) {
-                return ByteArray(MeshConfig.BYTES_PER_FRAME)
-            }
             val decodedSamples = decoder.decode(nextPayload, 0, nextPayload.size, outShorts, 0, MeshConfig.SAMPLES_PER_FRAME, true)
-            shortsToBytes(outShorts, decodedSamples)
+            if (decodedSamples > 0) {
+                consecutiveConcealed = 0
+                shortsToBytes(outShorts, decodedSamples)
+            } else {
+                decode(null)
+            }
         } catch (_: Exception) {
             decode(null)
         } catch (_: AssertionError) {

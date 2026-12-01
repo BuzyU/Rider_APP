@@ -42,6 +42,12 @@ class SourceJitterBuffer(
             val d = (a - b) and mask
             return if (d >= half) d - (1 shl bits) else d
         }
+
+        fun nextSeq(seq: Int, bits: Int = 32): Int =
+            if (bits == 32) seq + 1 else (seq + 1) and ((1 shl bits) - 1)
+
+        fun prevSeq(seq: Int, bits: Int = 32): Int =
+            if (bits == 32) seq - 1 else (seq - 1) and ((1 shl bits) - 1)
     }
 
     // Circular sequence comparison for wrap-around handling
@@ -66,6 +72,10 @@ class SourceJitterBuffer(
     private var prevEnqueueTimeMs: Long = 0L
     private var stableArrivalsStartMs: Long = 0L
     private var lastTargetAdjustmentTimeMs: Long = 0L
+    private var framesEnqueuedSincePrime: Int = 0
+    private var preRollBurstProtected: Boolean = false
+    private var hasHighestEnqueuedSeq: Boolean = false
+    private var highestEnqueuedSeq: Int = 0
 
     private var lastWasSilence: Boolean = false
     private var shortenedPrimeTarget: Int = 0
@@ -79,6 +89,12 @@ class SourceJitterBuffer(
     val targetFrames: Int
         @Synchronized get() = currentTargetFrames
 
+    var receivedCount = 0L
+        private set
+    var reorderedCount = 0L
+        private set
+    var unprimeCount = 0L
+        private set
     var lateDroppedCount = 0L
         private set
     var overflowDroppedCount = 0L
@@ -98,7 +114,16 @@ class SourceJitterBuffer(
     fun enqueue(sequence: Int, pcmBytes: ByteArray) {
         val nowMs = clock()
         lastEnqueueTimeMs = nowMs
-        if (primed && !lastWasSilence && prevEnqueueTimeMs > 0L) {
+        receivedCount++
+
+        val preRollResilience = com.ridervoice.mesh.FeatureFlags.OFFLINE_JITTER_PREROLL_RESILIENCE_ENABLED
+        val isPreRollTailArrival = preRollResilience && primed && framesEnqueuedSincePrime < 2 &&
+            prevEnqueueTimeMs > 0L && (nowMs - prevEnqueueTimeMs) in 0L..4L
+        if (isPreRollTailArrival) {
+            preRollBurstProtected = true
+        }
+
+        if (primed && !lastWasSilence && prevEnqueueTimeMs > 0L && !isPreRollTailArrival) {
             val interArrival = nowMs - prevEnqueueTimeMs
             if (interArrival >= 0L) {
                 val deviation = Math.abs(interArrival.toDouble() - 20.0)
@@ -108,12 +133,20 @@ class SourceJitterBuffer(
                     if (stableArrivalsStartMs == 0L) {
                         stableArrivalsStartMs = nowMs
                     } else if (nowMs - stableArrivalsStartMs >= 2000L) {
-                        currentTargetFrames--
-                        stableArrivalsStartMs = nowMs
+                        // Only protect a fresh pre-roll talkspurt from shrinking below targetDelayFrames
+                        // (which would make maybeCatchUp drop a speech frame mid-word); real jitter expansion always shrinks back.
+                        val holdForPreRoll = preRollBurstProtected &&
+                            currentTargetFrames <= targetDelayFrames &&
+                            queue.size > calculated + 1
+                        if (!holdForPreRoll) {
+                            currentTargetFrames--
+                            stableArrivalsStartMs = nowMs
+                        }
                     }
                 } else if (calculated > currentTargetFrames) {
                     currentTargetFrames = calculated
                     stableArrivalsStartMs = nowMs
+                    preRollBurstProtected = false
                 } else {
                     if (stableArrivalsStartMs == 0L) {
                         stableArrivalsStartMs = nowMs
@@ -127,6 +160,7 @@ class SourceJitterBuffer(
         if (!isSilenceMarker && lastWasSilence) {
             lastWasSilence = false
             if (queue.isEmpty()) {
+                if (primed) unprimeCount++
                 primed = false
                 shortenedPrimeTarget = 2
             }
@@ -143,8 +177,22 @@ class SourceJitterBuffer(
         if (queue.containsKey(sequence)) {
             return
         }
+        if (hasHighestEnqueuedSeq) {
+            val highDiff = seqDiff(sequence, highestEnqueuedSeq, seqBits)
+            if (highDiff < 0) {
+                reorderedCount++
+            } else {
+                highestEnqueuedSeq = sequence
+            }
+        } else {
+            hasHighestEnqueuedSeq = true
+            highestEnqueuedSeq = sequence
+        }
         enqueueTimes[sequence] = lastEnqueueTimeMs
         queue[sequence] = normalizeFrameSize(pcmBytes)
+        if (primed) {
+            framesEnqueuedSincePrime++
+        }
 
         // Enforce bounded queue size: drop oldest frames if queue overflows
         while (queue.size > maxQueueFrames) {
@@ -156,7 +204,7 @@ class SourceJitterBuffer(
                 if (queue.isNotEmpty()) {
                     nextExpectedSeq = queue.firstKey()
                 } else {
-                    nextExpectedSeq = droppedKey + 1
+                    nextExpectedSeq = nextSeq(droppedKey, seqBits)
                 }
             }
         }
@@ -166,6 +214,8 @@ class SourceJitterBuffer(
             primed = true
             nextExpectedSeq = queue.firstKey()
             shortenedPrimeTarget = 0
+            framesEnqueuedSincePrime = 0
+            preRollBurstProtected = false
         }
     }
 
@@ -175,11 +225,16 @@ class SourceJitterBuffer(
             return PlayoutFrame.Buffering
         }
 
+        val preRollResilience = com.ridervoice.mesh.FeatureFlags.OFFLINE_JITTER_PREROLL_RESILIENCE_ENABLED
         val head = if (queue.isEmpty()) null else queue.firstKey()
         if (head != null && head != nextExpectedSeq) {
             val gap = seqDiff(head, nextExpectedSeq, seqBits)
             if (gap >= maxOf(3, currentTargetFrames)) {
-                trimToTarget()
+                if (preRollResilience) {
+                    trimToLimit(currentTargetFrames + 1)
+                } else {
+                    trimToTarget()
+                }
                 val newHead = if (queue.isEmpty()) head else queue.firstKey()
                 nextExpectedSeq = newHead
                 consecutiveMissing++
@@ -188,7 +243,7 @@ class SourceJitterBuffer(
                 currentTargetFrames = maxOf(currentTargetFrames + 1, calculated).coerceIn(2, 6)
                 stableArrivalsStartMs = clock()
                 val concealed = synthesizePlcFrame(consecutiveMissing)
-                return PlayoutFrame.Concealed(newHead - 1, concealed, isMidTalkspurt = true)
+                return PlayoutFrame.Concealed(prevSeq(newHead, seqBits), concealed, isMidTalkspurt = true)
             }
         }
 
@@ -200,7 +255,7 @@ class SourceJitterBuffer(
                 val d = (clock() - enq).coerceAtLeast(0L)
                 lastPlayoutDelayMs = if (lastPlayoutDelayMs == 0L) d else (0.9 * lastPlayoutDelayMs + 0.1 * d).toLong()
             }
-            nextExpectedSeq = seq + 1
+            nextExpectedSeq = nextSeq(seq, seqBits)
             consecutiveMissing = 0
             deliveredCount++
             if (exact.size <= 2) {
@@ -217,9 +272,10 @@ class SourceJitterBuffer(
         }
 
         if (lastWasSilence) {
-            nextExpectedSeq = seq + 1
+            nextExpectedSeq = nextSeq(seq, seqBits)
             consecutiveMissing++
             if (queue.isEmpty() && consecutiveMissing >= currentTargetFrames) {
+                if (primed) unprimeCount++
                 primed = false
                 consecutiveMissing = 0
                 prevEnqueueTimeMs = 0L
@@ -229,6 +285,7 @@ class SourceJitterBuffer(
 
         if (queue.isEmpty() && consecutiveMissing >= currentTargetFrames) {
             // Stream went idle; re-prime on next burst
+            if (primed) unprimeCount++
             primed = false
             consecutiveMissing = 0
             overTicks = 0
@@ -238,7 +295,7 @@ class SourceJitterBuffer(
 
         // Missing packet inside active talkspurt:
         val isMidTalkspurt = queue.isNotEmpty()
-        nextExpectedSeq = seq + 1
+        nextExpectedSeq = nextSeq(seq, seqBits)
         consecutiveMissing++
         concealedCount++
         if (isMidTalkspurt) {
@@ -262,7 +319,7 @@ class SourceJitterBuffer(
                     enqueueTimes.remove(oldest)
                     overflowDroppedCount++
                     if (primed && seqDiff(nextExpectedSeq, oldest, seqBits) <= 0) {
-                        nextExpectedSeq = if (queue.isNotEmpty()) queue.firstKey() else oldest + 1
+                        nextExpectedSeq = if (queue.isNotEmpty()) queue.firstKey() else nextSeq(oldest, seqBits)
                     }
                 }
                 lastTrimMs = nowMs
@@ -273,14 +330,16 @@ class SourceJitterBuffer(
         }
     }
 
-    private fun trimToTarget() {
-        while (queue.size > currentTargetFrames) {
+    private fun trimToTarget() = trimToLimit(currentTargetFrames)
+
+    private fun trimToLimit(limit: Int) {
+        while (queue.size > limit) {
             val oldest = queue.firstKey()
             queue.remove(oldest)
             enqueueTimes.remove(oldest)
             overflowDroppedCount++
             if (primed && seqDiff(nextExpectedSeq, oldest, seqBits) <= 0) {
-                nextExpectedSeq = if (queue.isNotEmpty()) queue.firstKey() else oldest + 1
+                nextExpectedSeq = if (queue.isNotEmpty()) queue.firstKey() else nextSeq(oldest, seqBits)
             }
         }
     }
@@ -322,7 +381,12 @@ data class JitterBufferStats(
     val concealedFrames: Long,
     val activeSources: Int,
     val maxDepthFrames: Int = 0,
-    val targetFrames: Int = 3
+    val targetFrames: Int = 3,
+    val receivedFrames: Long = 0L,
+    val reorderedFrames: Long = 0L,
+    val fecRecoveredFrames: Long = 0L,
+    val plcConcealedFrames: Long = 0L,
+    val unprimeEvents: Long = 0L
 )
 
 /**
@@ -331,16 +395,21 @@ data class JitterBufferStats(
 class MultiSourceJitterBufferManager(
     private val targetDelayFrames: Int = 3,
     private val maxQueueFrames: Int = 8,
-    private val sourceTimeoutMs: Long = MeshConfig.NEIGHBOR_TIMEOUT_MS,
+    private val sourceTimeoutMs: Long = MeshConfig.ACTIVE_NEIGHBOR_TIMEOUT_MS,
     private val clock: () -> Long
 ) {
     private val buffers = LinkedHashMap<String, SourceJitterBuffer>()
     private val decoders = HashMap<String, VoiceDecoder>()
     private val sourceFormats = HashMap<String, Int>()
 
+    private var cumulativeReceived = 0L
+    private var cumulativeReordered = 0L
+    private var cumulativeUnprimes = 0L
     private var cumulativeLateDropped = 0L
     private var cumulativeOverflowDropped = 0L
     private var cumulativeConcealed = 0L
+    private var cumulativeFecRecovered = 0L
+    private var cumulativePlcConcealed = 0L
     @Volatile private var lastHadMidTalkspurtConcealment = false
 
     fun hadMidTalkspurtConcealment(): Boolean = lastHadMidTalkspurtConcealment
@@ -354,12 +423,18 @@ class MultiSourceJitterBufferManager(
 
     @Synchronized
     fun stats(): JitterBufferStats {
+        var received = cumulativeReceived
+        var reordered = cumulativeReordered
+        var unprimes = cumulativeUnprimes
         var late = cumulativeLateDropped
         var overflow = cumulativeOverflowDropped
         var concealed = cumulativeConcealed
         var maxDepth = 0
         var targetF = targetDelayFrames
         for (buf in buffers.values) {
+            received += buf.receivedCount
+            reordered += buf.reorderedCount
+            unprimes += buf.unprimeCount
             late += buf.lateDroppedCount
             overflow += buf.overflowDroppedCount
             concealed += buf.concealedCount
@@ -374,7 +449,12 @@ class MultiSourceJitterBufferManager(
             concealedFrames = concealed,
             activeSources = buffers.size,
             maxDepthFrames = maxDepth,
-            targetFrames = targetF
+            targetFrames = targetF,
+            receivedFrames = received,
+            reorderedFrames = reordered,
+            fecRecoveredFrames = cumulativeFecRecovered,
+            plcConcealedFrames = cumulativePlcConcealed,
+            unprimeEvents = unprimes
         )
     }
 
@@ -389,6 +469,14 @@ class MultiSourceJitterBufferManager(
         val existing = buffers[sourceId]
         val currentFormat = sourceFormats[sourceId]
         val buf = if (existing == null || existing.epoch != epoch || currentFormat != audioFormat) {
+            if (existing != null) {
+                cumulativeReceived += existing.receivedCount
+                cumulativeReordered += existing.reorderedCount
+                cumulativeUnprimes += existing.unprimeCount
+                cumulativeLateDropped += existing.lateDroppedCount
+                cumulativeOverflowDropped += existing.overflowDroppedCount
+                cumulativeConcealed += existing.concealedCount
+            }
             decoders.remove(sourceId)?.release()
             val newDecoder = if (audioFormat == AudioFormatId.OPUS_16K_MONO_20MS) {
                 OpusVoiceDecoder()
@@ -398,11 +486,13 @@ class MultiSourceJitterBufferManager(
             decoders[sourceId] = newDecoder
             sourceFormats[sourceId] = audioFormat
 
+            val seqBits = if (com.ridervoice.mesh.FeatureFlags.OFFLINE_JITTER_24BIT_WRAP_ENABLED) 24 else 32
             val fresh = SourceJitterBuffer(
                 sourceId = sourceId,
                 targetDelayFrames = targetDelayFrames,
                 maxQueueFrames = maxQueueFrames,
                 epoch = epoch,
+                seqBits = seqBits,
                 clock = clock
             )
             buffers[sourceId] = fresh
@@ -417,6 +507,9 @@ class MultiSourceJitterBufferManager(
     fun resetSource(sourceId: String) {
         val buf = buffers.remove(sourceId)
         if (buf != null) {
+            cumulativeReceived += buf.receivedCount
+            cumulativeReordered += buf.reorderedCount
+            cumulativeUnprimes += buf.unprimeCount
             cumulativeLateDropped += buf.lateDroppedCount
             cumulativeOverflowDropped += buf.overflowDroppedCount
             cumulativeConcealed += buf.concealedCount
@@ -431,6 +524,9 @@ class MultiSourceJitterBufferManager(
     @Synchronized
     fun clear() {
         for (buf in buffers.values) {
+            cumulativeReceived += buf.receivedCount
+            cumulativeReordered += buf.reorderedCount
+            cumulativeUnprimes += buf.unprimeCount
             cumulativeLateDropped += buf.lateDroppedCount
             cumulativeOverflowDropped += buf.overflowDroppedCount
             cumulativeConcealed += buf.concealedCount
@@ -483,10 +579,13 @@ class MultiSourceJitterBufferManager(
                     val decoder = decoders.getOrPut(sourceId) {
                         if (sourceFormats[sourceId] == AudioFormatId.OPUS_16K_MONO_20MS) OpusVoiceDecoder() else PcmVoiceDecoder()
                     }
-                    val nextPayload = buffer.peekPayload(frame.missingSequence + 1)
+                    val nextSeq = SourceJitterBuffer.nextSeq(frame.missingSequence, buffer.seqBits)
+                    val nextPayload = buffer.peekPayload(nextSeq)
                     val decoded = if (nextPayload != null && nextPayload.size > 2 && decoder is OpusVoiceDecoder) {
+                        cumulativeFecRecovered++
                         decoder.decodeFec(nextPayload)
                     } else {
+                        cumulativePlcConcealed++
                         decoder.decode(null)
                     }
                     val weight = if (hasRealAudio) 0.25f else 1.0f
@@ -521,6 +620,9 @@ class MultiSourceJitterBufferManager(
         while (it.hasNext()) {
             val entry = it.next()
             if (now - entry.value.lastEnqueueTimeMs > sourceTimeoutMs) {
+                cumulativeReceived += entry.value.receivedCount
+                cumulativeReordered += entry.value.reorderedCount
+                cumulativeUnprimes += entry.value.unprimeCount
                 cumulativeLateDropped += entry.value.lateDroppedCount
                 cumulativeOverflowDropped += entry.value.overflowDroppedCount
                 cumulativeConcealed += entry.value.concealedCount

@@ -56,7 +56,19 @@ data class MeshDiagnosticsSnapshot(
     val awareCapability: String = "",
     val awareStatus: String = "",
     val activeTransportMode: String = "",
-    val topologySummary: String = ""
+    val topologySummary: String = "",
+    val jitterReceivedFrames: Long = 0L,
+    val jitterReorderedFrames: Long = 0L,
+    val jitterFecRecoveredFrames: Long = 0L,
+    val jitterPlcConcealedFrames: Long = 0L,
+    val jitterUnprimeEvents: Long = 0L,
+    val voiceTxChannelDrops: Long = 0L,
+    val bleOutgoingDrops: Long = 0L,
+    val txSequenceGaps: Long = 0L,
+    val nullFormatBlackoutMs: Long = 0L,
+    val captureOverruns: Long = 0L,
+    val originateVoiceUsEma: Double = 0.0,
+    val onIncomingFrameUsEma: Double = 0.0
 )
 
 class MeshDiagnosticsRepository {
@@ -146,7 +158,19 @@ class MeshDiagnosticsRepository {
         trackUnderrunCount: Long = 0L,
         concealedMidTalkspurt: Long = 0L,
         captureToSendMs: Double = 0.0,
-        rxToPlayoutMs: Double = 0.0
+        rxToPlayoutMs: Double = 0.0,
+        jitterReceivedFrames: Long = 0L,
+        jitterReorderedFrames: Long = 0L,
+        jitterFecRecoveredFrames: Long = 0L,
+        jitterPlcConcealedFrames: Long = 0L,
+        jitterUnprimeEvents: Long = 0L,
+        voiceTxChannelDrops: Long = 0L,
+        bleOutgoingDrops: Long = 0L,
+        txSequenceGaps: Long = 0L,
+        nullFormatBlackoutMs: Long = 0L,
+        captureOverruns: Long = 0L,
+        originateVoiceUsEma: Double = 0.0,
+        onIncomingFrameUsEma: Double = 0.0
     ) {
         val neighborsCount = if (authenticatedNeighborsLast10s > 0) authenticatedNeighborsLast10s
         else graph.edges.count { (it.from == selfDeviceId || it.to == selfDeviceId) && it.endpoint != null }
@@ -200,7 +224,19 @@ class MeshDiagnosticsRepository {
             awareCapability = metaAwareCapability,
             awareStatus = metaAwareStatus,
             activeTransportMode = metaActiveTransportMode,
-            topologySummary = metaTopologySummary
+            topologySummary = metaTopologySummary,
+            jitterReceivedFrames = jitterReceivedFrames,
+            jitterReorderedFrames = jitterReorderedFrames,
+            jitterFecRecoveredFrames = jitterFecRecoveredFrames,
+            jitterPlcConcealedFrames = jitterPlcConcealedFrames,
+            jitterUnprimeEvents = jitterUnprimeEvents,
+            voiceTxChannelDrops = voiceTxChannelDrops,
+            bleOutgoingDrops = bleOutgoingDrops,
+            txSequenceGaps = txSequenceGaps,
+            nullFormatBlackoutMs = nullFormatBlackoutMs,
+            captureOverruns = captureOverruns,
+            originateVoiceUsEma = originateVoiceUsEma,
+            onIncomingFrameUsEma = onIncomingFrameUsEma
         )
     }
 

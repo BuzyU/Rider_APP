@@ -44,7 +44,10 @@ class MeshPeerProjector(
         playoutUnderruns: Long = 0L,
         trackUnderrunCount: Long = 0L,
         concealedMidTalkspurt: Long = 0L,
-        rxToPlayoutMs: Double = 0.0
+        rxToPlayoutMs: Double = 0.0,
+        voiceTxChannelDrops: Long = 0L,
+        bleOutgoingDrops: Long = 0L,
+        captureOverruns: Long = 0L
     ): ProjectionResult? {
         val sManager = sessionManager ?: return null
         val rTable = routingTable ?: return null
@@ -113,7 +116,19 @@ class MeshPeerProjector(
             trackUnderrunCount = trackUnderrunCount,
             concealedMidTalkspurt = concealedMidTalkspurt,
             captureToSendMs = cnt.captureToSendMs,
-            rxToPlayoutMs = rxToPlayoutMs
+            rxToPlayoutMs = rxToPlayoutMs,
+            jitterReceivedFrames = jitterStats?.receivedFrames ?: 0L,
+            jitterReorderedFrames = jitterStats?.reorderedFrames ?: 0L,
+            jitterFecRecoveredFrames = jitterStats?.fecRecoveredFrames ?: 0L,
+            jitterPlcConcealedFrames = jitterStats?.plcConcealedFrames ?: 0L,
+            jitterUnprimeEvents = jitterStats?.unprimeEvents ?: 0L,
+            voiceTxChannelDrops = voiceTxChannelDrops,
+            bleOutgoingDrops = bleOutgoingDrops,
+            txSequenceGaps = cnt.txSequenceGaps,
+            nullFormatBlackoutMs = cnt.nullFormatBlackoutMs,
+            captureOverruns = captureOverruns,
+            originateVoiceUsEma = cnt.originateVoiceUsEma,
+            onIncomingFrameUsEma = cnt.onIncomingFrameUsEma
         )
 
         return ProjectionResult(

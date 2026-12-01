@@ -277,6 +277,7 @@ class OfflineMeshVoiceTransport(
     private var voiceTxJob: Job? = null
     internal data class CapturedAudioFrame(val pcm: ByteArray, val captureNanos: Long = 0L, val isGated: Boolean = false)
     private var voiceTxChannel: Channel<CapturedAudioFrame>? = null
+    val voiceTxChannelDrops = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile private var cachedLocalIp: String = ""
     @Volatile private var cachedBroadcastAddr: String = "255.255.255.255"
@@ -392,7 +393,9 @@ class OfflineMeshVoiceTransport(
                 neighborTimeoutMsProvider = { policy.directTimeoutMs() }
             )
             fEngine.onFormatChangedListener = {
-                jManager.resetAll()
+                if (!com.ridervoice.mesh.FeatureFlags.OFFLINE_FORMAT_SWITCH_PRESERVE_OTHER_SOURCES) {
+                    jManager.resetAll()
+                }
             }
             forwardingEngine = fEngine
             lastForwardingEngineForTest = fEngine
@@ -588,6 +591,8 @@ class OfflineMeshVoiceTransport(
         val trackUnderruns = audioPlayback?.trackUnderrunCount ?: 0L
         val concealedMid = audioPlayback?.concealedMidTalkspurt ?: 0L
         val rxToPlayout = jitterManager?.averagePlayoutDelayMs() ?: 0.0
+        val bleDrops = (link as? com.ridervoice.mesh.link.CompositeMeshLink)?.droppedBleOutgoingFrames() ?: 0L
+        val capOverruns = audioCapture?.overrunCount?.get() ?: 0L
 
         val result = currentProjector().project(
             snapshot = snapshot,
@@ -609,7 +614,10 @@ class OfflineMeshVoiceTransport(
             playoutUnderruns = underruns,
             trackUnderrunCount = trackUnderruns,
             concealedMidTalkspurt = concealedMid,
-            rxToPlayoutMs = rxToPlayout
+            rxToPlayoutMs = rxToPlayout,
+            voiceTxChannelDrops = voiceTxChannelDrops.get(),
+            bleOutgoingDrops = bleDrops,
+            captureOverruns = capOverruns
         ) ?: return
 
         _hasValidRoute.value = result.hasValidRoute
@@ -714,7 +722,11 @@ class OfflineMeshVoiceTransport(
             minGain = 1.0,
             maxGain = 3.2
         )
-        val txChannel = Channel<CapturedAudioFrame>(capacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val txChannel = Channel<CapturedAudioFrame>(
+            capacity = 16,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            onUndeliveredElement = { voiceTxChannelDrops.incrementAndGet() }
+        )
         voiceTxChannel = txChannel
         voiceTxJob?.cancel()
         voiceTxJob = transportScope?.launch {
@@ -766,7 +778,7 @@ class OfflineMeshVoiceTransport(
             if (transmit) {
                 txProcessor.processFrame(pcm, inPlace = true)
             } else {
-                txProcessor.reset()
+                txProcessor.onSilence()
             }
             transmit
         }

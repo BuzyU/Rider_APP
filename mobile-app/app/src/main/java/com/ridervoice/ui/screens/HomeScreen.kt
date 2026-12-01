@@ -337,12 +337,36 @@ fun HomeScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Icon(
-                                imageVector = RvIcons.ChevronRight,
-                                contentDescription = null,
-                                tint = InkSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (uiState.pendingInviteCount > 0) {
+                                    Surface(
+                                        color = Pop,
+                                        shape = RoundedCornerShape(RvRadius.pill),
+                                        modifier = Modifier.testTag("home_inbox_badge")
+                                    ) {
+                                        Text(
+                                            text = if (uiState.pendingInviteCount > 99) {
+                                                stringResource(R.string.badge_count_overflow)
+                                            } else {
+                                                uiState.pendingInviteCount.toString()
+                                            },
+                                            color = PaperOnPop,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = RvIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = InkSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(26.dp))
                         Column {

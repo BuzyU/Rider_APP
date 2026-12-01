@@ -9,6 +9,9 @@ object DeepLinkHolder {
     private val _pendingToken = MutableStateFlow<String?>(null)
     val pendingToken: StateFlow<String?> = _pendingToken.asStateFlow()
 
+    private val _pendingNavRoute = MutableStateFlow<String?>(null)
+    val pendingNavRoute: StateFlow<String?> = _pendingNavRoute.asStateFlow()
+
     fun set(token: String?) {
         _pendingToken.value = token
     }
@@ -17,6 +20,17 @@ object DeepLinkHolder {
         val t = _pendingToken.value
         _pendingToken.value = null
         return t
+    }
+
+    fun setNavRoute(route: String?) {
+        val clean = route?.trim()?.takeIf { it.isNotBlank() } ?: return
+        _pendingNavRoute.value = clean
+    }
+
+    fun consumeNavRoute(): String? {
+        val r = _pendingNavRoute.value
+        _pendingNavRoute.value = null
+        return r
     }
 
     fun parseDeepLinkToken(uri: Uri?): String? {

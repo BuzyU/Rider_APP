@@ -69,6 +69,20 @@ fun NavGraph(
         }
     }
 
+    val pendingNavRoute by DeepLinkHolder.pendingNavRoute.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingNavRoute) {
+        val targetRoute = pendingNavRoute
+        if (!targetRoute.isNullOrBlank()) {
+            val hasUser = try {
+                FirebaseAuth.getInstance().currentUser != null
+            } catch (_: Exception) { false }
+            if (hasUser) {
+                DeepLinkHolder.consumeNavRoute()
+                runCatching { navController.navigate(targetRoute) { launchSingleTop = true } }
+            }
+        }
+    }
+
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -310,7 +324,8 @@ fun NavGraph(
                 onInviteAccepted = { convoyName ->
                     navController.navigate(Routes.lobbyPath(convoyName))
                 },
-                onBackClick = { navController.popBackStack() }
+                onBackClick = { navController.popBackStack() },
+                onHostRideClick = { navController.navigate(Routes.HOST_SETUP) }
             )
         }
 

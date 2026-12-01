@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var securePreferences: com.ridervoice.security.SecurePreferences
     @Inject lateinit var appEvents: com.ridervoice.state.AppEvents
     @Inject lateinit var apiService: com.ridervoice.network.ApiService
+    @Inject lateinit var inviteStreamClient: com.ridervoice.invites.InviteStreamClient
 
     private val showPermissionRationale = mutableStateOf(false)
 
@@ -52,6 +53,20 @@ class MainActivity : ComponentActivity() {
         val lang = prefs.getAppLanguage()
         val localized = com.ridervoice.utils.LocaleHelper.getLocalizedContext(newBase, lang)
         super.attachBaseContext(localized)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::inviteStreamClient.isInitialized) {
+            inviteStreamClient.startForeground()
+        }
+    }
+
+    override fun onStop() {
+        if (::inviteStreamClient.isInitialized) {
+            inviteStreamClient.stopForeground()
+        }
+        super.onStop()
     }
 
     override fun onResume() {
@@ -337,6 +352,11 @@ class MainActivity : ComponentActivity() {
         val token = com.ridervoice.navigation.DeepLinkHolder.parseDeepLinkToken(intent.data)
         if (!token.isNullOrBlank()) {
             com.ridervoice.navigation.DeepLinkHolder.set(token)
+        } else {
+            val navRoute = intent.getStringExtra("NAV_ROUTE")
+            if (!navRoute.isNullOrBlank()) {
+                com.ridervoice.navigation.DeepLinkHolder.setNavRoute(navRoute)
+            }
         }
     }
 

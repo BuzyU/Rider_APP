@@ -27,6 +27,8 @@ class FcmService : FirebaseMessagingService() {
     @Inject lateinit var apiService: ApiService
     @Inject lateinit var activeRideRepository: com.ridervoice.state.ActiveRideRepository
     @Inject lateinit var squadSyncBus: com.ridervoice.data.repository.SquadSyncBus
+    @Inject lateinit var inviteEventBus: com.ridervoice.invites.InviteEventBus
+    @Inject lateinit var voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -96,6 +98,14 @@ class FcmService : FirebaseMessagingService() {
     private fun handleConvoyEnded(data: Map<String, String>) {
         val endedRoomId = data["roomId"]
         val endedRoomName = data["convoyName"] ?: data["roomName"] ?: "Ride"
+        if (::inviteEventBus.isInitialized) {
+            inviteEventBus.emit(
+                com.ridervoice.invites.InviteLiveEvent.RoomEnded(
+                    roomId = endedRoomId.orEmpty(),
+                    roomName = endedRoomName
+                )
+            )
+        }
         if (::activeRideRepository.isInitialized) {
             val current = activeRideRepository.state.value
             if (current != null && (endedRoomId.isNullOrBlank() || current.roomId == endedRoomId || current.displayName == endedRoomName)) {
@@ -117,6 +127,23 @@ class FcmService : FirebaseMessagingService() {
         val inviter = data["senderCallsign"] ?: data["inviterHandle"] ?: "A rider"
         val rideName = data["convoyName"] ?: data["roomName"] ?: "Ride"
         val inviteId = data["inviteId"] ?: ""
+        val roomId = data["roomId"] ?: ""
+
+        if (::inviteEventBus.isInitialized) {
+            inviteEventBus.emit(
+                com.ridervoice.invites.InviteLiveEvent.InviteCreated(
+                    inviteId = inviteId,
+                    roomId = roomId,
+                    roomName = rideName,
+                    inviterHandle = inviter
+                )
+            )
+        }
+        if (::voiceAnnouncementManager.isInitialized) {
+            voiceAnnouncementManager.announce(
+                com.ridervoice.announcements.AnnouncementEvent.InviteReceived(inviter)
+            )
+        }
 
         val intent = Intent(this, RideInviteActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -147,6 +174,14 @@ class FcmService : FirebaseMessagingService() {
     private fun handleInviteAccepted(data: Map<String, String>) {
         val riderName = data["senderCallsign"] ?: data["riderName"] ?: "A rider"
         val rideName = data["convoyName"] ?: data["roomName"] ?: "Ride"
+        if (::inviteEventBus.isInitialized) {
+            inviteEventBus.emit(
+                com.ridervoice.invites.InviteLiveEvent.InviteAccepted(
+                    inviteId = data["inviteId"].orEmpty(),
+                    roomId = data["roomId"].orEmpty()
+                )
+            )
+        }
 
         val notification = NotificationCompat.Builder(this, "CHANNEL_CONVOY")
             .setSmallIcon(android.R.drawable.ic_dialog_info)

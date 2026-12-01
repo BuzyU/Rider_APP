@@ -494,8 +494,8 @@ describe('WP-142: Schema Drift, Re-validation, Sticky Flag & Authoritative SQL',
                 invitee: { id: 'rider_unavail_dev', displayName: 'NonGMS Device' }
             }
         ]
-        cacheService.set(`lobby_presence:${mockRoom.id}:rider_unavail_1`, now, 60)
-        cacheService.set(`lobby_presence:${mockRoom.id}:rider_unavail_dev`, now, 60)
+        cacheService.set(`lobby_presence:${mockRoom.id}:rider_unavail_1`, now, 60_000)
+        cacheService.set(`lobby_presence:${mockRoom.id}:rider_unavail_dev`, now, 60_000)
 
         prisma.room.findFirst = async () => ({ ...mockRoom, invites: mockInvites })
         prisma.room.findUnique = async () => ({ ...mockRoom, invites: mockInvites })
@@ -569,8 +569,8 @@ describe('WP-142: Schema Drift, Re-validation, Sticky Flag & Authoritative SQL',
         const mockInvites = Array.from({ length: 30 }, (_, idx) => {
             const uid = `rider_${idx + 1}`
             const st = idx === 29 ? 'UNAVAILABLE_DEVICE' : 'READY'
-            cacheService.set(`lobby_presence:${mockRoom.id}:${uid}`, now, 60)
-            cacheService.set(`offline_config:${mockRoom.id}:${uid}`, { status: st, updatedAtMs: now }, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:${uid}`, now, 60_000)
+            cacheService.set(`offline_config:${mockRoom.id}:${uid}`, { status: st, updatedAtMs: now }, 60_000)
             return {
                 id: `inv_${idx + 1}`,
                 roomId: mockRoom.id,
@@ -716,7 +716,7 @@ describe('WP-142: Schema Drift, Re-validation, Sticky Flag & Authoritative SQL',
         const origUserUpsert = prisma.user.upsert
         process.env.NODE_ENV = 'production'
         cacheService.clear()
-        cacheService.set('auth_token:prod_sos_token', { uid: 'sos_u1', email: 'sos@test.com', name: 'SOS Rider' }, 60)
+        cacheService.set('auth_token:prod_sos_token', { uid: 'sos_u1', email: 'sos@test.com', name: 'SOS Rider' }, 60_000)
         prisma.user.upsert = async () => ({ id: 'sos_u1', email: 'sos@test.com', displayName: 'SOS Rider' })
         healthRoute.setSchemaHealth(false, { structuralOk: false, missing: ['Room.offlineBackupCode'] })
 

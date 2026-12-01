@@ -32,6 +32,9 @@ import com.ridervoice.ui.components.UiLoadState
 import com.ridervoice.ui.components.rememberMandatoryLocationStatus
 import com.ridervoice.ui.theme.*
 import com.ridervoice.ui.viewmodels.InvitesInboxViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
@@ -44,19 +47,28 @@ fun InvitesInboxScreen(
     val invites by viewModel.invites.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val processingInviteId by viewModel.processingInviteId.collectAsStateWithLifecycle()
 
     var inviteToDecline by remember { mutableStateOf<RideInvite?>(null) }
-    var processingInviteId by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val (locationStatus, refreshLocationStatus) = rememberMandatoryLocationStatus()
     var pendingInviteAccept by remember { mutableStateOf<RideInvite?>(null) }
 
     val dispatchAcceptInvite: (RideInvite) -> Unit = { invite ->
-        processingInviteId = invite.id
         viewModel.respondToInvite(invite, true) { roomName ->
-            processingInviteId = null
             onInviteAccepted(roomName)
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.loadInvites(silent = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(locationStatus) {
@@ -94,10 +106,7 @@ fun InvitesInboxScreen(
             onConfirm = {
                 val target = invite
                 inviteToDecline = null
-                processingInviteId = target.id
-                viewModel.respondToInvite(target, false) {
-                    processingInviteId = null
-                }
+                viewModel.respondToInvite(target, false) {}
             },
             onDismiss = { inviteToDecline = null }
         )

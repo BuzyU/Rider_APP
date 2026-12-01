@@ -64,21 +64,23 @@ class NotificationService {
         }
     }
 
-    async sendRideInvite(inviterHandle, inviteeId, roomName, senderCallsign = null, inviteId = null) {
+    async sendRideInvite(inviterHandle, inviteeId, roomName, senderCallsign = null, inviteId = null, roomId = null) {
         const displayName = senderCallsign || inviterHandle
+        // Data-only high-priority FCM message so Android FcmService.onMessageReceived()
+        // ALWAYS runs in foreground, background, and killed states to update the live inbox
+        // and display a localized local notification with deep-link PendingIntent.
         await this.sendToUser(inviteeId, {
-            notification: {
-                title: 'Ride invite',
-                body: `${displayName} invited you to join ${roomName}`
-            },
             data: {
                 type: 'RIDE_INVITE',
+                title: 'Ride invite',
+                body: `${displayName} invited you to join ${roomName}`,
                 inviterHandle: String(inviterHandle),
                 senderCallsign: String(displayName),
                 senderName: String(displayName),
                 callsign: String(displayName),
                 roomName: String(roomName),
                 convoyName: String(roomName),
+                ...(roomId ? { roomId: String(roomId) } : {}),
                 ...(inviteId ? { inviteId: String(inviteId) } : {}),
                 channelId: 'CHANNEL_CONVOY'
             },

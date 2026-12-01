@@ -599,7 +599,8 @@ class LobbyViewModel @Inject constructor(
                 val res = apiService.generateShareLink(safeRoom)
                 val body = res.body()
                 if (res.isSuccessful && body != null) {
-                    _shareLink.value = body.shareUrl
+                    _shareLink.value = body.shareUrl?.takeIf { it.isNotBlank() }
+                        ?: body.deepLink?.takeIf { it.isNotBlank() }
                 } else {
                     _linkError.value = "Failed to generate link (${res.code()})"
                 }

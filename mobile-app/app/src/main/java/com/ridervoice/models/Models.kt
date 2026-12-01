@@ -243,7 +243,8 @@ object RideSession {
 @Immutable
 data class ShareLinkResponse(
     val token: String,
-    val shareUrl: String,
+    val shareUrl: String? = null,
+    val deepLink: String? = null,
     val expiresAt: String,
     val roomId: String? = null,
     val roomName: String? = null

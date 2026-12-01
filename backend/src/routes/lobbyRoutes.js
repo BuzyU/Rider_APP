@@ -36,6 +36,7 @@ const diagnosticService = require('../services/diagnosticService')
 const emailService = require('../services/emailService')
 const notificationService = require('../services/notificationService')
 const cacheService = require('../services/cacheService')
+const inviteEventHub = require('../services/inviteEventHub')
 const { resolveRoom, markRoomEnded, generateUniqueJoinCode, isReservedName, ResolverError, invalidateRoom, lkRoomName: _lkRoomName } = require('../services/roomResolver')
 const { issueRoomToken, lkRoomName } = require('../services/tokenService')
 const { selfJoin, removeRider, leaveRoom, notifyJoined } = require('../services/membershipService')
@@ -462,8 +463,8 @@ router.get('/:roomRef/status', async (req, res, next) => {
         const serverNow = new Date()
         const serverNowMs = serverNow.getTime()
 
-        // A2: Record lobby presence for requester (heartbeat via poll)
-        cacheService.set(`lobby_presence:${room.id}:${requesterId}`, serverNowMs, 60)
+        // A2: Record lobby presence for requester (heartbeat via poll, 60s TTL in ms)
+        cacheService.set(`lobby_presence:${room.id}:${requesterId}`, serverNowMs, 60_000)
         if (typeof prisma.rideInvite?.updateMany === 'function') {
             prisma.rideInvite.updateMany({
                 where: { roomId: room.id, inviteeId: requesterId },
@@ -628,7 +629,7 @@ router.get('/:roomRef/status', async (req, res, next) => {
             joinCode: isOwner ? room.joinCode : undefined
         }
 
-        cacheService.set(cacheKey, payload, 1.5)
+        cacheService.set(cacheKey, payload, 1500)
         res.json(payload)
     } catch (error) {
         if (error instanceof ResolverError) {
@@ -1050,12 +1051,24 @@ router.post('/:roomRef/end', async (req, res, next) => {
 
         if (typeof prisma.rideInvite?.findMany === 'function') {
             const members = await prisma.rideInvite.findMany({
-                where: { roomId: room.id, status: 'ACCEPTED' },
-                select: { inviteeId: true }
+                where: { roomId: room.id, status: { in: ['ACCEPTED', 'PENDING'] } },
+                select: { inviteeId: true, status: true }
             }).catch(() => [])
-            const recipientIds = (members || []).map(m => m.inviteeId).filter(uid => uid && uid !== hostId)
-            if (recipientIds.length > 0 && typeof notificationService.sendConvoyEnded === 'function') {
-                notificationService.sendConvoyEnded(recipientIds, room.name, room.id).catch(() => {})
+            const acceptedRecipientIds = (members || [])
+                .filter(m => m.status === 'ACCEPTED' || !m.status)
+                .map(m => m.inviteeId)
+                .filter(uid => uid && uid !== hostId)
+            const allInvitees = (members || [])
+                .map(m => m.inviteeId)
+                .filter(uid => uid && uid !== hostId)
+            if (acceptedRecipientIds.length > 0 && typeof notificationService.sendConvoyEnded === 'function') {
+                notificationService.sendConvoyEnded(acceptedRecipientIds, room.name, room.id).catch(() => {})
+            }
+            for (const uid of allInvitees) {
+                inviteEventHub.publish(uid, 'ROOM_ENDED', {
+                    roomId: room.id,
+                    roomName: room.name
+                })
             }
         }
 
@@ -1256,16 +1269,16 @@ router.post('/:roomRef/offline-config', async (req, res, next) => {
         const room = await resolveRoom(roomRef)
         const now = new Date()
 
-        // Refresh presence
-        cacheService.set(`lobby_presence:${room.id}:${user.uid}`, now.getTime(), 60)
+        // Refresh presence (60s TTL in ms)
+        cacheService.set(`lobby_presence:${room.id}:${user.uid}`, now.getTime(), 60_000)
 
-        // Store config state
+        // Store config state (24h TTL in ms)
         const configData = {
             status,
             updatedAt: now.toISOString(),
             updatedAtMs: now.getTime()
         }
-        cacheService.set(`offline_config:${room.id}:${user.uid}`, configData, 24 * 3600)
+        cacheService.set(`offline_config:${room.id}:${user.uid}`, configData, 24 * 3600 * 1000)
 
         if (typeof prisma.rideInvite?.updateMany === 'function') {
             await prisma.rideInvite.updateMany({

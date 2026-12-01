@@ -1087,4 +1087,5 @@
     <string name="settings_ann_cat_riders">काफिले के राइडर्स</string>
     <string name="settings_ann_cat_navigation">मार्ग और चरण</string>
     <string name="settings_ann_cat_system">सिस्टम, ब्लूटूथ और बैटरी</string>
+    <string name="badge_count_overflow">99+</string>
 </resources>

@@ -1087,5 +1087,6 @@
     <string name="settings_ann_cat_riders">Convoy Riders</string>
     <string name="settings_ann_cat_navigation">Route &amp; Legs</string>
     <string name="settings_ann_cat_system">System, Bluetooth &amp; Battery</string>
+    <string name="badge_count_overflow">99+</string>
 </resources>
 

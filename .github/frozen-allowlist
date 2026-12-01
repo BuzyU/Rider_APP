@@ -27,3 +27,6 @@ backend/src/services/notificationService.js
 backend/test/cross_feature_e2e.test.js
 backend/test/wp173_flows.test.js
 mobile-app/app/src/main/java/com/ridervoice/ui/screens/room/RiderList.kt
+backend/src/services/inviteEventHub.js
+backend/test/offline_gate_addendum1.test.js
+backend/test/invite_stream.test.js

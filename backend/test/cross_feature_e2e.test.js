@@ -63,7 +63,7 @@ describe('WP-160..WP-166: Cross-Feature Backend E2E Flows & 30-Rider Polling Rat
 
         process.env.NODE_ENV = 'production'
         healthRoute.setSchemaHealth(false, { structuralOk: false, missing: ['Room.offlineBackupCode'] })
-        cacheService.set('auth_token:sos_idemp_tok', { uid: 'sos_member', email: 'm@test.com', name: 'Member' }, 60)
+        cacheService.set('auth_token:sos_idemp_tok', { uid: 'sos_member', email: 'm@test.com', name: 'Member' }, 60_000)
         prisma.user.upsert = async () => ({ id: 'sos_member', email: 'm@test.com' })
         prisma.room.findFirst = async () => ({
             id: 'room-sos-1',

@@ -1087,4 +1087,5 @@
     <string name="settings_ann_cat_riders">ताफ्यातील रायडर्स</string>
     <string name="settings_ann_cat_navigation">मार्ग आणि टप्पे</string>
     <string name="settings_ann_cat_system">सिस्टम, ब्लूटूथ आणि बॅटरी</string>
+    <string name="badge_count_overflow">99+</string>
 </resources>

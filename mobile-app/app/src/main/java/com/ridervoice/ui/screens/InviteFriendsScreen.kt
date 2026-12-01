@@ -120,14 +120,10 @@ fun InviteFriendsContent(
     val friends by viewModel.friends.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val invitedIds by viewModel.invitedIds.collectAsStateWithLifecycle()
+    val sendingIds by viewModel.sendingIds.collectAsStateWithLifecycle()
 
     val focusManager = LocalFocusManager.current
-    val invitedIds = rememberSaveable(
-        saver = listSaver(
-            save = { it.toList() },
-            restore = { mutableStateListOf<String>().apply { addAll(it) } }
-        )
-    ) { mutableStateListOf<String>() }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showAddFriendDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -179,9 +175,8 @@ fun InviteFriendsContent(
                 OutlinedButton(
                     onClick = {
                         friends.forEach { friend ->
-                            if (!invitedIds.contains(friend.id)) {
+                            if (!invitedIds.contains(friend.id) && !sendingIds.contains(friend.id)) {
                                 viewModel.sendInvite(convoyName, friend.id)
-                                invitedIds.add(friend.id)
                             }
                         }
                     },
@@ -329,9 +324,8 @@ fun InviteFriendsContent(
                         friend = friend,
                         isInvited = invitedIds.contains(friend.id),
                         onInviteClick = {
-                            if (!invitedIds.contains(friend.id)) {
+                            if (!invitedIds.contains(friend.id) && !sendingIds.contains(friend.id)) {
                                 viewModel.sendInvite(convoyName, friend.id)
-                                invitedIds.add(friend.id)
                             }
                         }
                     )

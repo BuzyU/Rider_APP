@@ -215,12 +215,12 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
                 invitee: { id: 'rider_active', displayName: 'Active Rider' }
             }]
             // Set rider presence active (last seen 5s ago)
-            cacheService.set(`lobby_presence:${mockRoom.id}:rider_active`, now - 5000, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:rider_active`, now - 5000, 60_000)
             cacheService.set(`offline_config:${mockRoom.id}:rider_active`, {
                 status: 'CONFIGURING',
                 updatedAt: new Date(now).toISOString(),
                 updatedAtMs: now
-            }, 60)
+            }, 60_000)
 
             const statusRes = await fetch(`${baseUrl}/api/lobby/Convoy-Alpha/status`)
             const statusJson = await statusRes.json()
@@ -250,7 +250,7 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
                 invitee: { id: 'rider_stale', displayName: 'Stale Rider' }
             }]
             // Even if presence heartbeat was sent, >90s config activity triggers server TIMED_OUT
-            cacheService.set(`lobby_presence:${mockRoom.id}:rider_stale`, now - 10000, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:rider_stale`, now - 10000, 60_000)
             cacheService.set(`offline_config:${mockRoom.id}:rider_stale`, {
                 status: 'CONFIGURING',
                 updatedAt: new Date(activityTime).toISOString(),
@@ -282,12 +282,12 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
                 invitee: { id: 'rider_ghost', displayName: 'Ghost Rider' }
             }]
             // No presence in cache or > 30s ago
-            cacheService.set(`lobby_presence:${mockRoom.id}:rider_ghost`, now - 45000, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:rider_ghost`, now - 45000, 60_000)
             cacheService.set(`offline_config:${mockRoom.id}:rider_ghost`, {
                 status: 'CONFIGURING',
                 updatedAt: new Date(now - 10000).toISOString(),
                 updatedAtMs: now - 10000
-            }, 60)
+            }, 60_000)
 
             const statusRes = await fetch(`${baseUrl}/api/lobby/Convoy-Alpha/status`)
             const statusJson = await statusRes.json()
@@ -312,12 +312,12 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
                 createdAt: new Date(now),
                 invitee: { id: 'rider_ready', displayName: 'Ready Rider' }
             }]
-            cacheService.set(`lobby_presence:${mockRoom.id}:rider_ready`, now, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:rider_ready`, now, 60_000)
             cacheService.set(`offline_config:${mockRoom.id}:rider_ready`, {
                 status: 'READY',
                 updatedAt: new Date(now).toISOString(),
                 updatedAtMs: now
-            }, 60)
+            }, 60_000)
 
             const statusRes = await fetch(`${baseUrl}/api/lobby/Convoy-Alpha/status`)
             const statusJson = await statusRes.json()
@@ -364,12 +364,12 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
                 createdAt: new Date(now),
                 invitee: { id: 'rider_cfg', displayName: 'Configuring Rider' }
             }]
-            cacheService.set(`lobby_presence:${mockRoom.id}:rider_cfg`, now, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:rider_cfg`, now, 60_000)
             cacheService.set(`offline_config:${mockRoom.id}:rider_cfg`, {
                 status: 'CONFIGURING',
                 updatedAt: new Date(now).toISOString(),
                 updatedAtMs: now
-            }, 60)
+            }, 60_000)
 
             // Initially blocked
             let statusRes = await fetch(`${baseUrl}/api/lobby/Convoy-Alpha/status`)
@@ -416,11 +416,11 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
                 createdAt: new Date(now),
                 invitee: { id: 'rider_cfg2', displayName: 'Configuring Rider 2' }
             }]
-            cacheService.set(`lobby_presence:${mockRoom.id}:rider_cfg2`, now, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:rider_cfg2`, now, 60_000)
             cacheService.set(`offline_config:${mockRoom.id}:rider_cfg2`, {
                 status: 'CONFIGURING',
                 updatedAtMs: now
-            }, 60)
+            }, 60_000)
 
             // Turn ON
             const patchRes = await fetch(`${baseUrl}/api/lobby/Convoy-Alpha/offline-mesh`, {
@@ -459,11 +459,11 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
                     invitee: { id: 'rider_3', displayName: 'Rider Three' }
                 }
             ]
-            cacheService.set(`lobby_presence:${mockRoom.id}:rider_3`, now, 60)
+            cacheService.set(`lobby_presence:${mockRoom.id}:rider_3`, now, 60_000)
             cacheService.set(`offline_config:${mockRoom.id}:rider_3`, {
                 status: 'READY',
                 updatedAtMs: now
-            }, 60)
+            }, 60_000)
 
             // Mock findUnique for newHostInvite check in transfer-host
             const origInviteFindUnique = prisma.rideInvite.findUnique
@@ -534,7 +534,7 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
             cacheService.set(`offline_config:${mockRoom.id}:rider_accepted`, {
                 status: 'READY',
                 updatedAtMs: Date.now()
-            }, 60)
+            }, 60_000)
 
             // Call POST with completely empty body (simulate legacy client)
             const res = await fetch(`${baseUrl}/api/lobby/Convoy-Alpha/start`, {
@@ -570,7 +570,7 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
             cacheService.set(`offline_config:${mockRoom.id}:rider_ready`, {
                 status: 'READY',
                 updatedAtMs: Date.now()
-            }, 60)
+            }, 60_000)
 
             // Simulate 2 parallel calls
             const [res1, res2] = await Promise.all([

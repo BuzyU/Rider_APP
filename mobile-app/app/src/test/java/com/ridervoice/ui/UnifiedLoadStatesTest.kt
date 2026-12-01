@@ -122,6 +122,7 @@ class UnifiedLoadStatesTest {
             every { invites } returns invitesFlow
             every { isLoading } returns isLoadingFlow
             every { error } returns errorFlow
+            every { processingInviteId } returns MutableStateFlow(null)
         }
 
         composeRule.setContent {
@@ -173,6 +174,8 @@ class UnifiedLoadStatesTest {
             every { friends } returns friendsFlow
             every { isLoading } returns isLoadingFlow
             every { error } returns errorFlow
+            every { invitedIds } returns MutableStateFlow(emptySet())
+            every { sendingIds } returns MutableStateFlow(emptySet())
         }
 
         composeRule.setContent {

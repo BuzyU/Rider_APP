@@ -26,15 +26,48 @@ data class HomeState(
     val isDeviceConnected: Boolean = false,
     val isDeviceConfigured: Boolean = false,
     val networkStatus: String = "Strong",
-    val isNetworkStrong: Boolean = true
+    val isNetworkStrong: Boolean = true,
+    val pendingInviteCount: Int = 0
 )
 
 @HiltViewModel
-class HomeViewModel @Inject constructor(
+class HomeViewModel private constructor(
     private val securePrefs: SecurePreferences,
     private val audioDeviceRouter: AudioDeviceRouter,
-    private val activeRideRepository: com.ridervoice.state.ActiveRideRepository
+    private val activeRideRepository: com.ridervoice.state.ActiveRideRepository,
+    private val apiService: com.ridervoice.network.ApiService?,
+    private val inviteEventBus: com.ridervoice.invites.InviteEventBus?,
+    @Suppress("UNUSED_PARAMETER") privateCtorMarker: Boolean
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        securePrefs: SecurePreferences,
+        audioDeviceRouter: AudioDeviceRouter,
+        activeRideRepository: com.ridervoice.state.ActiveRideRepository,
+        apiService: com.ridervoice.network.ApiService,
+        inviteEventBus: com.ridervoice.invites.InviteEventBus
+    ) : this(
+        securePrefs = securePrefs,
+        audioDeviceRouter = audioDeviceRouter,
+        activeRideRepository = activeRideRepository,
+        apiService = apiService,
+        inviteEventBus = inviteEventBus,
+        privateCtorMarker = false
+    )
+
+    constructor(
+        securePrefs: SecurePreferences,
+        audioDeviceRouter: AudioDeviceRouter,
+        activeRideRepository: com.ridervoice.state.ActiveRideRepository
+    ) : this(
+        securePrefs = securePrefs,
+        audioDeviceRouter = audioDeviceRouter,
+        activeRideRepository = activeRideRepository,
+        apiService = null,
+        inviteEventBus = null,
+        privateCtorMarker = false
+    )
 
     private val isConfigured = securePrefs.isDeviceConfigured()
     private val devName = securePrefs.getDeviceName() ?: "No Device"
@@ -73,6 +106,35 @@ class HomeViewModel @Inject constructor(
                 .collectLatest { (ride, recent) ->
                     applyRideSnapshot(ride, recent)
                 }
+        }
+
+        inviteEventBus?.let { bus ->
+            viewModelScope.launch {
+                bus.pendingInviteCount.collectLatest { count ->
+                    _uiState.value = _uiState.value.copy(pendingInviteCount = count)
+                }
+            }
+            viewModelScope.launch {
+                bus.events.collect {
+                    refreshPendingInviteCount()
+                }
+            }
+            refreshPendingInviteCount()
+        }
+    }
+
+    fun refreshPendingInviteCount() {
+        val api = apiService ?: return
+        val uid = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }.getOrNull() ?: return
+        viewModelScope.launch {
+            try {
+                val res = api.getPendingInvites(uid)
+                if (res.isSuccessful) {
+                    val count = (res.body() ?: emptyList()).distinctBy { it.id }.size
+                    inviteEventBus?.updatePendingCount(count)
+                    _uiState.value = _uiState.value.copy(pendingInviteCount = count)
+                }
+            } catch (_: Exception) {}
         }
     }
 

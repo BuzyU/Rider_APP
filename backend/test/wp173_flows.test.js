@@ -53,8 +53,8 @@ describe('WP-173 Flows (h) and (j)', () => {
             user: { delete: async (a) => { deletedCalls.push(['user', a.where]); return { id: 'u_del_1' } } }
         }
         prisma.$transaction = async (fn) => fn(txMock)
-        cacheService.set('user_me:u_del_1', { id: 'u_del_1' }, 60)
-        cacheService.set('user_name:u_del_1', 'DelRider', 60)
+        cacheService.set('user_me:u_del_1', { id: 'u_del_1' }, 60_000)
+        cacheService.set('user_name:u_del_1', 'DelRider', 60_000)
 
         const app = express()
         app.use(express.json())

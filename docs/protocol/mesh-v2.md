@@ -83,7 +83,7 @@ Upon receiving a UDP packet on port 45454, every node executes the following det
 
 1. **Datagram Sizing:** Verify `datagram.length >= 17 + 12 = 29 bytes` (header + tag). If smaller, reject (`TOO_SHORT`).
 2. **Version Validation:** Extract `version` from high 3 bits of byte 0 (`vtf ushr 5`). Must equal `0x04`. If mismatch, reject (`BAD_VERSION`).
-3. **Packet Type Validation:** Extract `type` from middle 2 bits of byte 0. Must be 0 (VOICE), 1 (HELLO), or 2 (BYE).
+3. **Packet Type Validation:** Extract `type` from middle 2 bits of byte 0. Must be 0 (`VOICE`), 1 (`HELLO`), 2 (`BYE`), or 3 (`CONTROL`).
 4. **Length & Budget Bounds:** For voice packets with Opus format, verify size <= 150 bytes (`MeshConfig.MAX_VOICE_DATAGRAM_BYTES`). Oversized packets are dropped.
 5. **Self-Origin Suppression:** Verify `srcShort != localShortId`. Packets originated locally are dropped.
 6. **Short ID & Epoch Pinning:**
@@ -92,8 +92,8 @@ Upon receiving a UDP packet on port 45454, every node executes the following det
 7. **Replay Window Check:** Query bitmap replay window (`ReplayWindow`) for `(srcShort, epoch, type)`. If duplicate or out of window, reject (`DUPLICATE`).
 8. **AEAD Decryption & Verification:**
    - Derive source subkey `K_src = HKDF-SHA256(payloadKey, salt="rvmesh/v4/src", info=srcShort||epoch)`.
-   - Reconstruct 12-byte Nonce: `epoch(4) || srcShort(4) || seq(3) || typeCode(1)`.
-   - Reconstruct 12-byte AAD: `vtf(1) || srcShort(4) || epoch(4) || seq(3)`.
+   - Reconstruct 12-byte Nonce (`PayloadCrypto.nonceV4`): `typeCode(1) || seq(3) || 0x00000000(4) || epoch(4)` (big-endian).
+   - Reconstruct 12-byte AAD (`PayloadCrypto.aadV4`): `vtf(1) || srcShort(4) || epoch(4) || seq(3)` (big-endian).
    - Decrypt and verify 96-bit AES-GCM tag. If tag verification fails, reject (`BAD_TAG`).
 9. **Commit Replay Sequence:** On successful AEAD verification, commit sequence into `ReplayWindow`.
 10. **Dispatch by Packet Type:**
@@ -161,13 +161,13 @@ Inputs:
 
 ---
 
-## 6. Automatic Link Discovery, Dynamic GO Address & Cadence Timeouts
+## 6. Hybrid Transport Discovery (Wi-Fi Aware + BLE L2CAP + UDP) & Cadence Timeouts
 
-- **Wi-Fi Direct Star Link (API 29+):** Eligible devices automatically derive deterministic `DIRECT-RV-...` WPA2 credentials via `WifiDirectCredentialsFactory.derive(session)`. `StarGroupOwnerSelector` selects one eligible Group Owner (`RiderLinkLevel.AUTO_P2P`), freezing selection during live offline voice unless GO absence reaches `GO_LOSS_DETECTION_MS` (`10_000 ms`, `60_000 ms` exclusion TTL). API 26–28 or missing-hardware phones classify as `MANUAL_HOTSPOT` / `NON_MESH_PARTICIPANT` consistently across host and peers (`host.offlineConfigStatus`).
-- **Dynamic GO Unicast Target:** `AndroidWifiDirectGroupController` exposes `p2pOwnerAddress` from `WifiP2pInfo.groupOwnerAddress` and `UdpMeshLink.discoverBroadcastEndpoints()` appends it dynamically rather than assuming `192.168.49.1` (retaining `192.168.49.1` only when `p2pGoAddress == null`).
+- **Hybrid Chain Transport (`CompositeMeshLink`):** Automatic peer discovery and multi-hop forwarding operate over a unified hybrid stack combining **Wi-Fi Aware (`AndroidWifiAwareLinkController`)**, **BLE L2CAP CoC (`AndroidBleChainLinkController`)**, and **UDP (`UdpMeshLink` on port `45454`)** without Wi-Fi Direct. Devices lacking Wi-Fi Aware hardware automatically bridge through BLE L2CAP or shared Wi-Fi/hotspot UDP.
+- **BLE Outbound Priority Separation (Flag-Gated):** `BlePriorityOutboundQueue` (controlled by `FeatureFlags.OFFLINE_BLE_PRIORITY_QUEUE_ENABLED`) isolates control/HELLO/BYE traffic from bounded voice frames (max 16 queued voice frames) so discovery and membership heartbeats never starve under BLE congestion.
 - **Cadence-Aware Neighbor & Report Timeouts (`CadenceTimeoutPolicy`):**
   - `BOOST` (`750 ms` HELLO): `2_500 ms` direct neighbor / `4_000 ms` remote report timeout.
   - `ACTIVE` (`1_500 ms` HELLO): `5_000 ms` direct neighbor / `8_000 ms` remote report timeout.
   - `STANDBY` (`5_000 ms` HELLO): `15_000 ms` direct neighbor / `18_000 ms` remote report timeout.
   - Tightening (`STANDBY` -> `BOOST`/`ACTIVE`) holds the previous timeout for `CADENCE_TIGHTEN_GRACE_MS` (`6_000 ms`) while sending an immediate HELLO wakeup via `cadenceWakeSignal`.
-- **Reserved Group B Control Discriminators:** Future chain-topology packets will use high-bit byte-0 discriminators (`0x81` POSITION, `0x82` GO_ANNOUNCE), keeping `ConvoyProtocolConfig.EXT_VERSION = 1` (`0x01`) untouched.
+- **Reserved Group B Control Discriminators:** Control packets (`type=3`) carry convoy-switching extensions (`ConvoyProtocolConfig.EXT_VERSION = 1`) and position/chain telemetry without altering the 17-byte v4 wire header.

@@ -74,23 +74,25 @@ graph TB
         MeshSvc["MeshForegroundService\n(offline mesh mic FGS)"]
         LocSvc["LocationService\n(GPS + stationary sleep)"]
         RideRec["RideRecorder\n(session + batched events)"]
-        MsgSvc["TacticalMessagingService\n(FCM handler)"]
+        MsgSvc["FcmService\n(data-only FCM + InviteEventBus)"]
+        SseClient["InviteStreamClient\n(foreground SSE + backoff)"]
         Watchdog["ServiceWatchdog\n(crash recovery)"]
     end
 
     subgraph Audio["Audio Engine"]
         AudioRouter["AudioDeviceRouter\n(BT / wired / speaker)"]
-        VoxEngine["VoxEngine\n(VAD + 300Hz HPF + PTT logic)"]
+        VoxEngine["VoxEngine\n(130Hz HPF + spectral VAD + howling guard + ADM watchdog)"]
         PTT["HardwarePTTManager\n(headset button)"]
         AudioFocus["AudioFocusManager"]
+        Announce["VoiceAnnouncementManager\n(offline TTS/chimes over MeshAudioCuePlayer)"]
         Coord["VoiceSessionCoordinator &\nAudioOwnershipArbiter"]
-        Mesh["OfflineMeshVoiceTransport\n(Shared Wi-Fi/Hotspot UDP mesh)"]
+        Mesh["OfflineMeshVoiceTransport\n(Wi-Fi Aware + BLE L2CAP + UDP hybrid mesh)"]
         Handoff["AutomaticSwitchStateMachine\n(8-state cellular ↔ offline fallback)"]
     end
 
-    subgraph NavHUD["Tactical Navigation"]
-        RadarHUD["TacticalRadarCanvas\n(offline 360° radar sweep)"]
-        MapboxHUD["Mapbox Compose View\n(satellite / vector)"]
+    subgraph NavHUD["Convoy Navigation"]
+        GoogleMapHUD["ConvoyLiveMapOverlay\n(Google Maps Compose + RouteLegStateMachine)"]
+        PlacesSvc["GooglePlacesRouteService\n(Places/Directions + Nominatim/OSRM fallback)"]
     end
 
     Screens -- "observe state" --> VMs
@@ -109,9 +111,10 @@ graph TB
     AudioRouter --> Mesh
     AudioRouter --> Handoff
     LocSvc -- "coordinates" --> RideRec
-    LocSvc -- "radar blips" --> RadarHUD
-    RideRec -- "persist" --> RoomDB
+    LocSvc -- "live GPS" --> GoogleMapHUD
+    PlacesSvc -- "multi-leg polylines & steps" --> GoogleMapHUD
     MsgSvc -- "invite push" --> Screens
+    SseClient -- "live SSE events" --> Screens
     Watchdog -- "monitors" --> VoiceSvc
     Watchdog -- "monitors" --> LocSvc
 ```

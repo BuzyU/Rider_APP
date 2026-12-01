@@ -1,3 +1,5 @@
+> **ARCHIVED — Superseded by [docs/protocol/convoy-switching-v1.md](../protocol/convoy-switching-v1.md) and [docs/implementation/mesh/PLAN_DEVIATIONS.md](../implementation/mesh/PLAN_DEVIATIONS.md).** Retained for historical reference only.
+
 # RiderVoice — Convoy-Wide Online/Offline Voice Switching
 
 ## Engineering Specification v7 (FINAL, single consolidated body)

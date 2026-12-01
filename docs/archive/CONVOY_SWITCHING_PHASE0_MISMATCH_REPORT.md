@@ -1,3 +1,5 @@
+> **ARCHIVED — Superseded by [docs/implementation/mesh/PLAN_DEVIATIONS.md](../implementation/mesh/PLAN_DEVIATIONS.md) and [docs/protocol/mesh-v2.md](../protocol/mesh-v2.md).** Retained for historical reference only.
+
 # Convoy-Wide Voice Switching (v7) — Phase 0 Repository Verification & Mismatch Report
 
 **Target Spec:** `RiderVoice_Convoy_Wide_Voice_Switching_Engineering_Plan_v7_FINAL.md` (Section 22.2)  

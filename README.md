@@ -4,14 +4,18 @@
 
 RiderVoice is a Jetpack Compose Android application designed for motorcycle convoys. It enables hands-free push-to-talk (PTT) communication over WebRTC, squad coordination, active ride telemetry, and over-the-air (OTA) application updates. It is backed by a Node.js Express REST API, Prisma PostgreSQL (Supabase), and LiveKit for real-time audio.
 
-> **Latest Release:** [**v0.0.3.21 (APK)**](https://github.com/BuzyU/Rider_APP/releases/tag/v0.0.3.21)  
-> For system architecture and protocol details, see [ARCHITECTURE.md](./ARCHITECTURE.md). For file-level code navigation, see [CODE_DEPTH_STRUCTURE.md](./CODE_DEPTH_STRUCTURE.md). For the Offline Mesh Intercom architecture and protocol specs, see [docs/implementation/mesh/README.md](./docs/implementation/mesh/README.md).
+> **Current Codebase Version:** `v0.0.3.34` (`versionCode 3034`)  
+> For the full documentation index, see [docs/README.md](./docs/README.md). For system architecture, see [ARCHITECTURE.md](./ARCHITECTURE.md). For file-level code navigation, see [CODE_DEPTH_STRUCTURE.md](./CODE_DEPTH_STRUCTURE.md). For the Offline Mesh Intercom architecture and protocol specs, see [docs/implementation/mesh/README.md](./docs/implementation/mesh/README.md).
 
 ---
 
 ## 🚀 Key Features
 
-- **Offline Mesh Intercom Engine (v4 wire)** – Zero-infrastructure peer-to-peer ad-hoc Wi-Fi/UDP multi-hop voice mesh on port `45454` (`MeshConfig.MESH_PORT`) for motorcycle convoys outside cellular coverage. Standard release builds ship with offline mesh backup ON by default (with `FeatureFlags.localKillSwitch` retained as the runtime emergency off switch). Features a "Light Packet" wire v4 design with a compact 17-byte header, single 12-byte AEAD tag, zero wall clocks, and Opus 16 kbit/s speech compression with PCM fallback, reducing on-the-wire voice datagrams from 747 B to 69 B per 20 ms frame (≤ 100 B size budget). Automatic fallback during an online ride uses a 16-character Crockford Base32 pairing-code backup session pre-shared in the offline lobby (persisted encrypted via `EncryptedPrefsBackupSessionStore` with an 8h TTL across process death and wiped on sign-out and when offline mesh is turned off). Includes an 8-state deterministic `AutomaticSwitchStateMachine` with non-disruptive recovery, daisy-hop packet forwarding up to 6 devices / 5 hops (`DEFAULT_TTL = 5`) with redundant relay suppression (cutting 6-device clique traffic from 18–25 down to 5 datagrams per frame), sliding 64-frame bitmask replay window, monotonic 20ms `OfflineAudioPlayback` tick pacing, and Audio HAL mutual-exclusion via `AudioOwnershipArbiter`.
+- **Offline Mesh Intercom Engine (v4 wire)** – Zero-infrastructure peer-to-peer multi-hop voice mesh over a hybrid **Wi-Fi Aware + BLE L2CAP + UDP** transport on port `45454` (`MeshConfig.MESH_PORT`) for motorcycle convoys outside cellular coverage. Release builds ship with `OFFLINE_MESH_BUILD_ENABLED=true` and `PER_ROOM_OFFLINE_CONFIG_ENABLED=true` (with `FeatureFlags.localKillSwitch` retained as the runtime emergency off switch). Features a "Light Packet" wire v4 design with a compact 17-byte header, single 12-byte AES-256-GCM tag, zero wall clocks, and Concentus Opus 20 kbps VBR speech compression (in-band FEC ON, DTX OFF, complexity 4; configurable to 16 kbps via `FeatureFlags.OFFLINE_OPUS_BITRATE_BPS`) with PCM fallback (`≤ 150 B` Opus voice datagram budget). Automatic fallback during an online ride uses a 16-character Crockford Base32 pairing-code backup session pre-shared in the lobby (persisted encrypted via `EncryptedPrefsBackupSessionStore` with an 8h TTL across process death and wiped on sign-out and when offline mesh is turned off). Includes an 8-state deterministic `AutomaticSwitchStateMachine`, multi-hop packet forwarding up to 6 devices / 5 hops (`DEFAULT_TTL = 5`), 64-frame bitmask replay window, dedicated `URGENT_AUDIO` capture/playback threads, and Audio HAL mutual-exclusion via `AudioOwnershipArbiter`.
+- **Motorcycle VOX & Feedback Prevention** – Dual-path (WebRTC ADM + `AudioRecord` fallback with 1 s 0-fps watchdog) adaptive VOX detector with 130 Hz biquad high-pass filter, flag-gated pure-Kotlin spectral/pitch VAD (`VOX_SPECTRAL_VAD_ENABLED`), acoustic howling auto-mute guard with 2 s cooldown, and speaker/headset remote-playback echo guard.
+- **Multi-Leg Convoy Navigation (Google Maps)** – Live in-ride Google Maps Compose overlay (`ConvoyLiveMapOverlay` + `ConvoyMapViewModel`) backed by `GooglePlacesRouteService` (Google Places/Directions REST with Android Geocoder, Nominatim, and OSRM fallback) and a pure-Kotlin `RouteLegStateMachine` (`TO_START` → `AT_START` → `TO_DEST` → `ARRIVED` / `OFF_ROUTE`) supporting overshoot/skip detection, throttled off-route rerouting, multi-step progression, and offline cached Leg 2 + approximate straight-line Leg 1 bearing/distance.
+- **On-Device Voice Announcements (No Cloud APIs)** – Unified local-only `VoiceAnnouncementManager` extending `AndroidMeshAudioCuePlayer` (offline Android `TextToSpeech` + peak-normalized PCM chimes + transient audio ducking + VOX suppression), supporting English, Hindi, and Marathi (`SecurePreferences.getAppLanguage()`), P0 SOS preemption, rider name sanitization, per-category toggles, and volume control.
+- **Live Ride Invites (SSE + Data-Only High-Priority FCM)** – Authenticated foreground SSE stream (`GET /api/invites/stream` with 25 s heartbeats, `Last-Event-ID` ring-buffer replay, strict per-user isolation) paired with data-only high-priority FCM delivery for background/killed states, Home screen unread badge, `ON_RESUME` sync, and polling fallback while SSE is disconnected.
 - **Lobby Reliability, Missing Column Resilience & SOS Protection (v0.0.3.19)** – Resolved convoy creation lobby hang with bounded exponential backoff and immediate local shell rendering; fixed unhandled `ReferenceError: riderCallsign` 500 error; added dynamic probing and runtime Prisma `P2022` fallback resilience for `lastEmptyAt`; guaranteed write circuit-breaker exemptions for emergency SOS alerts and webhooks; hardened transaction-scoped advisory locks; and completely eliminated `TelephonyManager` to clear Google Play Protect flags.
 - **Staged Room Identity, Create Idempotency & Webhook Defense (v0.0.3.18)** – Per-ride persisted LiveKit room identity migration layer with legacy room fallback, database-backed atomic ride create idempotency (`clientRequestId`), race-condition-safe room termination, retryable sweeper cleanup queue, readiness health probe with webhook enforcement, and APK signing certificate validation on OTA updates.
 - **Google Play Protect Heuristic Clean-up & Production Keystore (v0.0.3.17)** – Replaced telephony carrier inspection with non-intrusive locale region detection in emergency SOS routing, eliminating false-positive toll-fraud heuristic flags from Google Play Protect on sideloaded updates. Added dedicated production release keystore infrastructure.
@@ -62,7 +66,7 @@ You can download the latest signed APK directly from GitHub Releases:
 | **Dependency Injection**  | Dagger Hilt 2.48, KSP                                                    |
 | **Networking & HTTP**     | Retrofit 2, OkHttp 4, Gson                                               |
 | **Voice & Signaling**     | LiveKit Android SDK 2.25, WebRTC                                         |
-| **Mapping & Geospatial**  | Mapbox Maps SDK 11.2 + Compose Extension                                 |
+| **Mapping & Geospatial**  | Google Maps Compose + Google Places/Directions REST (Geocoder / Nominatim / OSRM fallback); legacy Mapbox 11.2 retained pending removal decision |
 | **Authentication & Push** | Firebase Authentication (Google Sign-In), Firebase Cloud Messaging (FCM) |
 | **Local Persistence**     | Room Database 2.6, EncryptedSharedPreferences                            |
 | **Backend REST API**      | Node.js, Express 4, Prisma ORM 5                                         |
@@ -82,7 +86,7 @@ Rider_APP/
 ├── mobile-app/          # Android app (Kotlin + Jetpack Compose + Material 3)
 │   ├── app/
 │   │   ├── src/main/    # Android source code, manifests, and resources
-│   │   ├── src/test/    # 495 JVM unit, simulation, chaos, and architecture tests
+│   │   ├── src/test/    # 1,143+ JVM unit, simulation, chaos, and architecture tests
 │   │   └── signing/     # Fallback debug keystore for consistent release signatures
 │   └── gradle.properties
 ├── backend/             # REST API (Node.js, Express, Prisma ORM)
@@ -108,7 +112,7 @@ Rider_APP/
 | `LobbyScreen`         | `Routes.LOBBY`           | Real-time convoy staging lobby with Add Riders bottom sheet & ejection         |
 | `InviteFriendsScreen` | `Routes.INVITE_FRIENDS`  | Search and recruit riders by `@handle` from squad list                         |
 | `JoinRoomScreen`      | `Routes.JOIN_ROOM`       | Join convoy via 6-digit code or cryptographic deep link token                  |
-| `RoomScreen`          | `Routes.ACTIVE_RIDE_HUD` | Active ride telemetry, Mapbox HUD, LiveKit PTT voice, and SOS                  |
+| `RoomScreen`          | `Routes.ACTIVE_RIDE_HUD` | Active ride voice HUD, live Google Maps convoy overlay (`ConvoyRoomWithMapHost`), LiveKit PTT/VOX, and SOS |
 | `DeviceSetupScreen`   | `Routes.DEVICE_SETUP`    | Bluetooth headset and audio output routing setup                               |
 | `SettingsScreen`      | `Routes.SETTINGS`        | Audio thresholds, HUD night modes, and **Firmware OTA updates**                |
 | `SquadScreen`         | `Routes.SQUAD`           | Friends list, pending invitations, and call-sign search                        |

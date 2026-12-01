@@ -13,8 +13,6 @@ data class AppSettingsState(
     val darkTheme: Boolean = false,
     val noiseCancellation: Boolean = true,
     val openMic: Boolean = true,
-    val autoHudMode: Boolean = true,
-    val gloveMode: Boolean = true,
     val voxSensitivity: String = "Medium",
     // Headset / PTT settings (migrated from raw headset_prefs → SecurePreferences)
     val hardwarePtt: Boolean = true,
@@ -57,8 +55,6 @@ class SettingsViewModel @Inject constructor(
             darkTheme = securePrefs.getBoolean("dark_theme_enabled", false),
             noiseCancellation = securePrefs.getBoolean("settings_noise_cancellation", true),
             openMic = securePrefs.getBoolean("settings_open_mic", true),
-            autoHudMode = securePrefs.getBoolean("settings_auto_hud", true),
-            gloveMode = securePrefs.getBoolean("settings_glove_mode", true),
             voxSensitivity = securePrefs.getString("settings_vox_sensitivity", "Medium"),
             hardwarePtt = securePrefs.getBoolean("settings_hardware_ptt", true),
             hybridVox = securePrefs.getBoolean("settings_hybrid_vox", true),
@@ -103,18 +99,6 @@ class SettingsViewModel @Inject constructor(
         val current = _settingsState.value.openMic
         _settingsState.value = _settingsState.value.copy(openMic = !current)
         securePrefs.saveBoolean("settings_open_mic", !current)
-    }
-
-    fun toggleAutoHud() {
-        val current = _settingsState.value.autoHudMode
-        _settingsState.value = _settingsState.value.copy(autoHudMode = !current)
-        securePrefs.saveBoolean("settings_auto_hud", !current)
-    }
-
-    fun toggleGloveMode() {
-        val current = _settingsState.value.gloveMode
-        _settingsState.value = _settingsState.value.copy(gloveMode = !current)
-        securePrefs.saveBoolean("settings_glove_mode", !current)
     }
 
     fun toggleHardwarePtt() {

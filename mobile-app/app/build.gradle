@@ -63,8 +63,11 @@ def resolvedMapsApiKey = (
     project.findProperty('MAPS_API_KEY')?.toString()?.trim()
         ?: localProperties.getProperty('MAPS_API_KEY')?.trim()
         ?: System.getenv('MAPS_API_KEY')?.trim()
-        ?: 'AIzaSyB94PEf468ETQmAZh1oJzG0VKH5yw95s20'
+        ?: ''
 )
+if (resolvedMapsApiKey.isEmpty()) {
+    logger.warn("MAPS_API_KEY not set in local.properties or environment; Google Maps tiles/REST will be unconfigured until provided.")
+}
 def appVersionCode = calculateVersionCode(appVersionName)
 
 android {

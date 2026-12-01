@@ -201,7 +201,7 @@ fun NavGraph(
         composable(Routes.LOGIN) {
             LoginScreen(
                 onGoogleSignInClick = {},
-                onPhoneOtpClick = {},
+                onPhoneOtpClick = null,
                 onLoginSuccess = {
                     val pendingToken = DeepLinkHolder.consume()
                     val dest = if (!pendingToken.isNullOrBlank()) {

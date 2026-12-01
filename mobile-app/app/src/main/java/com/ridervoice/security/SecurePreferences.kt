@@ -100,6 +100,9 @@ open class SecurePreferences(private val context: Context? = null) {
 
     open fun clear() {
         val lang = getAppLanguage()
+        val darkTheme = getBoolean("dark_theme_enabled", false)
+        val deviceConfigured = isDeviceConfigured()
+        val deviceName = getDeviceName()
         val emergencyCountry = getEmergencyCountry()
         val hapticEnabled = isHapticFeedbackEnabled()
         val keepScreenOn = isKeepScreenOnDuringRide()
@@ -112,6 +115,9 @@ open class SecurePreferences(private val context: Context? = null) {
         val p = prefs ?: run {
             memoryStore.clear()
             memoryStore[KEY_APP_LANGUAGE] = lang
+            memoryStore["dark_theme_enabled"] = darkTheme
+            memoryStore["device_configured"] = deviceConfigured
+            if (deviceName != null) memoryStore["device_name"] = deviceName
             memoryStore[KEY_HAPTIC_FEEDBACK_ENABLED] = hapticEnabled
             memoryStore[KEY_KEEP_SCREEN_ON_DURING_RIDE] = keepScreenOn
             memoryStore[KEY_ANNOUNCEMENTS_ENABLED] = annEnabled
@@ -129,6 +135,8 @@ open class SecurePreferences(private val context: Context? = null) {
         runCatching {
             val editor = p.edit().clear()
                 .putString(KEY_APP_LANGUAGE, lang)
+                .putBoolean("dark_theme_enabled", darkTheme)
+                .putBoolean("device_configured", deviceConfigured)
                 .putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, hapticEnabled)
                 .putBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, keepScreenOn)
                 .putBoolean(KEY_ANNOUNCEMENTS_ENABLED, annEnabled)
@@ -137,6 +145,7 @@ open class SecurePreferences(private val context: Context? = null) {
                 .putBoolean(KEY_ANNOUNCEMENTS_CAT_RIDERS, annCatRiders)
                 .putBoolean(KEY_ANNOUNCEMENTS_CAT_NAVIGATION, annCatNav)
                 .putBoolean(KEY_ANNOUNCEMENTS_CAT_SYSTEM, annCatSys)
+            if (deviceName != null) editor.putString("device_name", deviceName)
             if (emergencyCountry != null) editor.putString(KEY_EMERGENCY_COUNTRY, emergencyCountry)
             editor.apply()
         }

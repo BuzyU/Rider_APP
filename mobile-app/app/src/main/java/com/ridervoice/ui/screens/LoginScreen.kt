@@ -54,7 +54,7 @@ import com.ridervoice.ui.components.RvTextField
 fun LoginScreen(
     viewModel: AuthViewModel = hiltViewModel(),
     onGoogleSignInClick: () -> Unit = {},
-    onPhoneOtpClick: () -> Unit = {},
+    onPhoneOtpClick: (() -> Unit)? = null,
     onLoginSuccess: () -> Unit,
     onRegisterClick: () -> Unit
 ) {
@@ -407,30 +407,32 @@ fun LoginScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = onPhoneOtpClick,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = PaperSunken.copy(alpha = 0.55f),
-                                    contentColor = Ink
-                                ),
-                                border = BorderStroke(1.dp, InkHairline)
-                            ) {
-                                Icon(
-                                    imageVector = RvIcons.Phone,
-                                    contentDescription = stringResource(R.string.cd_phone_otp),
-                                    tint = Ink,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.auth_phone_sms),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            if (onPhoneOtpClick != null) {
+                                OutlinedButton(
+                                    onClick = onPhoneOtpClick,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PaperSunken.copy(alpha = 0.55f),
+                                        contentColor = Ink
+                                    ),
+                                    border = BorderStroke(1.dp, InkHairline)
+                                ) {
+                                    Icon(
+                                        imageVector = RvIcons.Phone,
+                                        contentDescription = stringResource(R.string.cd_phone_otp),
+                                        tint = Ink,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.auth_phone_sms),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
 
                             OutlinedButton(

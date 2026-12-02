@@ -67,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,6 +77,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -152,6 +154,9 @@ class MeshAutoSwitchManager(
     private val inboundObservationQueue = ArrayDeque<MemberObservation>()
     private val inboundWakeSignal = Channel<Unit>(Channel.CONFLATED)
     @Volatile internal var pendingControlBurst: Boolean = false
+    @Volatile private var lastBgReconnectAttemptMs: Long = 0L
+    @Volatile private var bgSilentProbeJob: Job? = null
+    @Volatile private var burstRetryJob: Job? = null
     private var lastNotifiedTransportState: LocalTransportState? = null
     private var lastNotifiedAwareStatus: WifiAwareStatus? = null
     private var lastNotifiedBleStatus: BleChainStatus? = null
@@ -210,8 +215,21 @@ class MeshAutoSwitchManager(
         }
         if ((needsBurst || pendingControlBurst) && signals.isMeshTransportAlive) {
             val bytes = buildControlPayloadBytes(membership, out, signals, localId) ?: return false
+            val shouldRepeat = needsBurst || pendingControlBurst
             meshTransport.sendControlFrame(bytes)
             pendingControlBurst = false
+            if (shouldRepeat) {
+                (meshTransport as? MeshControl)?.setCadence(MeshCadence.BOOST)
+                burstRetryJob?.cancel()
+                burstRetryJob = scope.launch {
+                    for (delayMs in longArrayOf(150L, 250L)) {
+                        delay(delayMs)
+                        val linkAlive = runCatching { meshTransport.isLinkAlive.value }.getOrDefault(false)
+                        if (!isActive || !linkAlive) break
+                        meshTransport.sendControlFrame(bytes)
+                    }
+                }
+            }
             return true
         }
         return false
@@ -330,7 +348,6 @@ class MeshAutoSwitchManager(
                         r.phase,
                         r.meshConfig?.offlineMeshEnabled ?: true,
                         r.meshConfig?.optOut ?: false,
-                        r.meshConfig?.linkLevel,
                         r.meshConfig?.automaticFallbackEnabled ?: true,
                         r.meshConfig?.warmStandbyEnabled ?: true
                     )
@@ -511,9 +528,34 @@ class MeshAutoSwitchManager(
                     if (!isMeshCapExceeded &&
                         (stateMachine.state.value == AutoSwitchState.OFFLINE_ACTIVE ||
                             _localTransportState.value == LocalTransportState.OFFLINE_ACTIVE) &&
-                        signals.shouldTriggerBackgroundReconnect()
+                        signals.shouldTriggerBackgroundReconnect() &&
+                        (nowSample - lastBgReconnectAttemptMs) >= 4_000L
                     ) {
-                        (coordinator.liveKitTransport as? LiveKitVoiceTransport)?.triggerBackgroundReconnect()
+                        lastBgReconnectAttemptMs = nowSample
+                        val lkTransport = coordinator.liveKitTransport as? LiveKitVoiceTransport
+                        if (lkTransport != null) {
+                            if (liveKitManager.currentRoomId == null &&
+                                liveKitManager.connectionState.value in setOf(ConnectionState.DISCONNECTED, ConnectionState.FAILED)
+                            ) {
+                                if (bgSilentProbeJob?.isActive != true) {
+                                    val probeSession = VoiceSession.Online(
+                                        url = currentRide.livekitUrl?.takeIf { it.isNotBlank() } ?: Constants.LIVEKIT_URL,
+                                        roomId = currentRide.roomId,
+                                        tokenProvider = { activeRideRepository.ensureFreshToken().getOrThrow() },
+                                        expectedLkRoomName = currentRide.lkRoomName
+                                    )
+                                    bgSilentProbeJob = scope.launch {
+                                        if (coordinator.audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH) {
+                                            com.ridervoice.mesh.util.runCatchingCancellable {
+                                                lkTransport.connectSilentProbe(probeSession)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                lkTransport.triggerBackgroundReconnect()
+                            }
+                        }
                     }
 
                     val offlineAvailable = !isMeshCapExceeded &&
@@ -630,12 +672,18 @@ class MeshAutoSwitchManager(
                             offlineEnteredAtMs != null &&
                             (now - offlineEnteredAtMs) >= MeshConfig.SOLO_OFFLINE_RECOVERY_DWELL_MS
                         if (soloRecoveryReady && executor != null && !executor.isInFlight()) {
+                            bgSilentProbeJob?.cancelAndJoin()
+                            bgSilentProbeJob = null
                             _localTransportState.value = LocalTransportState.STARTING_ONLINE
                             emitEdgeStatusNotifications()
                             val ok = coordinator.recoverToLiveKit()
                             if (ok) {
                                 convoyCoord.resetToOnlineAfterSoloRecovery(now)
                                 executor.resetAfterSoloRecovery()
+                                burstRetryJob?.cancel()
+                                burstRetryJob = null
+                                lastConvoyOutput = null
+                                pendingControlBurst = false
                                 offlineEnteredAtMs = null
                                 _convoyModeState.value = ConvoyModeState.ONLINE
                                 _localTransportState.value = LocalTransportState.ONLINE_ACTIVE
@@ -645,12 +693,25 @@ class MeshAutoSwitchManager(
                                 _localTransportState.value = LocalTransportState.OFFLINE_ACTIVE
                             }
                         } else if (executor != null) {
+                            if (!executor.isInFlight()) {
+                                val actual = when (coordinator.audioOwnershipArbiter.owner.value) {
+                                    AudioOwner.OFFLINE_MESH -> SingleFlightHandoffExecutor.ActualTransport.OFFLINE
+                                    AudioOwner.LIVEKIT -> SingleFlightHandoffExecutor.ActualTransport.ONLINE
+                                    AudioOwner.NONE -> executor.currentActualTransport()
+                                }
+                                executor.setActualTransport(actual)
+                            }
                             out.acceptedDecision?.let { executor.onDesiredDecision(it) }
+                            val isOnlineCommitted = out.acceptedDecision?.mode == TransportMode.ONLINE &&
+                                out.acceptedDecision.phase == com.ridervoice.mesh.convoy.DecisionPhase.ONLINE_COMMITTED
                             val cmd = executor.pollNextCommand(
                                 nowMs = now,
                                 canFallbackToMesh = offlineAvailable,
-                                canRecoverToLiveKit = effectiveSignals.isValidatedInternet &&
-                                    (effectiveSignals.isLiveKitConnected || (probingUnavailable && _manualReadyAsserted.value))
+                                canRecoverToLiveKit = effectiveSignals.isValidatedInternet && (
+                                    effectiveSignals.isLiveKitConnected ||
+                                        _manualReadyAsserted.value ||
+                                        isOnlineCommitted
+                                    )
                             )
                             when (cmd) {
                                 is SingleFlightHandoffExecutor.Command.RunFallback -> {
@@ -674,8 +735,44 @@ class MeshAutoSwitchManager(
                                     }
                                 }
                                 is SingleFlightHandoffExecutor.Command.RunRecovery -> {
+                                    bgSilentProbeJob?.cancelAndJoin()
+                                    bgSilentProbeJob = null
                                     _localTransportState.value = LocalTransportState.STARTING_ONLINE
                                     emitEdgeStatusNotifications()
+                                    if (coordinator.liveKitTransport.state.value != VoiceTransportState.CONNECTED) {
+                                        if (liveKitManager.connectionState.value == ConnectionState.CONNECTING) {
+                                            withTimeoutOrNull(3_000L) {
+                                                coordinator.liveKitTransport.state.first {
+                                                    it == VoiceTransportState.CONNECTED ||
+                                                        it == VoiceTransportState.FAILED ||
+                                                        it == VoiceTransportState.STOPPED
+                                                }
+                                            }
+                                        }
+                                        if (coordinator.liveKitTransport.state.value != VoiceTransportState.CONNECTED) {
+                                            val lkTransport = coordinator.liveKitTransport as? LiveKitVoiceTransport
+                                            if (lkTransport != null) {
+                                                val probeSession = VoiceSession.Online(
+                                                    url = currentRide.livekitUrl?.takeIf { it.isNotBlank() } ?: Constants.LIVEKIT_URL,
+                                                    roomId = currentRide.roomId,
+                                                    tokenProvider = { activeRideRepository.ensureFreshToken().getOrThrow() },
+                                                    expectedLkRoomName = currentRide.lkRoomName
+                                                )
+                                                com.ridervoice.mesh.util.runCatchingCancellable {
+                                                    withTimeoutOrNull(3_000L) {
+                                                        lkTransport.connectSilentProbe(probeSession)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (liveKitManager.connectionState.value == ConnectionState.CONNECTED &&
+                                            coordinator.liveKitTransport.state.value != VoiceTransportState.CONNECTED
+                                        ) {
+                                            withTimeoutOrNull(500L) {
+                                                coordinator.liveKitTransport.state.first { it == VoiceTransportState.CONNECTED }
+                                            }
+                                        }
+                                    }
                                     val ok = coordinator.recoverToLiveKit()
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
                                     if (ok) {
@@ -711,7 +808,9 @@ class MeshAutoSwitchManager(
                             }
                         }
 
-                        flushControlBurstIfAlive(membership, out, effectiveSignals, localId, needsBurst)
+                        if (lastConvoyOutput != null) {
+                            flushControlBurstIfAlive(membership, out, effectiveSignals, localId, needsBurst)
+                        }
                     } else {
                         stateMachine.evaluate(effectiveSignals, offlineAvailable = offlineAvailable)
                         _localTransportState.value = mapLegacyStateToLocalTransport(stateMachine.state.value, isMeshCapExceeded)
@@ -723,20 +822,30 @@ class MeshAutoSwitchManager(
                     // nearby phones exchange HELLO routes before fallback confirmation expires.
                     val isOwnerOffline = coordinator.audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH
                     val isOwnerLiveKit = coordinator.audioOwnershipArbiter.owner.value == AudioOwner.LIVEKIT
-                    if (!isMeshCapExceeded && meshTransport.state.value == VoiceTransportState.CONNECTED && !isOwnerOffline) {
-                        val suspectOrUnavailable = probeAndLkDown ||
-                            (!effectiveSignals.isValidatedInternet && !effectiveSignals.isLiveKitConnected) ||
-                            stateMachine.state.value in setOf(AutoSwitchState.ONLINE_SUSPECT, AutoSwitchState.FALLBACK_UNAVAILABLE) ||
-                            _localTransportState.value in setOf(LocalTransportState.ONLINE_SUSPECT, LocalTransportState.FALLBACK_UNAVAILABLE)
-                        if (suspectOrUnavailable) {
-                            (meshTransport as? MeshControl)?.setCadence(MeshCadence.BOOST)
-                        } else if (isOwnerLiveKit &&
-                            effectiveSignals.isValidatedInternet &&
-                            effectiveSignals.isLiveKitConnected &&
-                            stateMachine.state.value == AutoSwitchState.ONLINE &&
-                            _localTransportState.value == LocalTransportState.ONLINE_ACTIVE
+                    val activeControlHelper = lastConvoyOutput?.ackFor != null || burstRetryJob?.isActive == true
+                    if (!isMeshCapExceeded && meshTransport.state.value == VoiceTransportState.CONNECTED) {
+                        if (!isOwnerOffline) {
+                            val suspectOrUnavailable = probeAndLkDown ||
+                                (!effectiveSignals.isValidatedInternet && !effectiveSignals.isLiveKitConnected) ||
+                                stateMachine.state.value in setOf(AutoSwitchState.ONLINE_SUSPECT, AutoSwitchState.FALLBACK_UNAVAILABLE) ||
+                                _localTransportState.value in setOf(LocalTransportState.ONLINE_SUSPECT, LocalTransportState.FALLBACK_UNAVAILABLE)
+                            if (suspectOrUnavailable || activeControlHelper) {
+                                (meshTransport as? MeshControl)?.setCadence(MeshCadence.BOOST)
+                            } else if (isOwnerLiveKit &&
+                                effectiveSignals.isValidatedInternet &&
+                                effectiveSignals.isLiveKitConnected &&
+                                stateMachine.state.value == AutoSwitchState.ONLINE &&
+                                _localTransportState.value == LocalTransportState.ONLINE_ACTIVE
+                            ) {
+                                (meshTransport as? MeshControl)?.setCadence(MeshCadence.STANDBY)
+                            }
+                        } else if (!activeControlHelper &&
+                            _convoyModeState.value != ConvoyModeState.ONLINE_PROPOSED &&
+                            offlineEnteredAtMs != null &&
+                            (nowSample - offlineEnteredAtMs) >= 5_000L &&
+                            meshTransport.cadence.value != MeshCadence.ACTIVE
                         ) {
-                            (meshTransport as? MeshControl)?.setCadence(MeshCadence.STANDBY)
+                            (meshTransport as? MeshControl)?.setCadence(MeshCadence.ACTIVE)
                         }
                     }
 
@@ -861,6 +970,11 @@ class MeshAutoSwitchManager(
             inboundObservationQueue.clear()
         }
         pendingControlBurst = false
+        lastBgReconnectAttemptMs = 0L
+        bgSilentProbeJob?.cancel()
+        bgSilentProbeJob = null
+        burstRetryJob?.cancel()
+        burstRetryJob = null
         lastNotifiedTransportState = null
         lastNotifiedAwareStatus = null
         lastNotifiedBleStatus = null
@@ -895,7 +1009,13 @@ class MeshAutoSwitchManager(
         coord.restoreFromPersistence(snap.sessionId)
         (convoyPersistence as? EncryptedConvoyStateStore)?.saveMembership(snap)
         convoyCoordinator = coord
-        convoyExecutor = SingleFlightHandoffExecutor()
+        convoyExecutor = SingleFlightHandoffExecutor().apply {
+            val initialActual = when (coordinator.audioOwnershipArbiter.owner.value) {
+                AudioOwner.OFFLINE_MESH -> SingleFlightHandoffExecutor.ActualTransport.OFFLINE
+                else -> SingleFlightHandoffExecutor.ActualTransport.ONLINE
+            }
+            setActualTransport(initialActual)
+        }
         localIncarnation = EncryptedConvoyStateStore.generateSenderIncarnation()
 
         meshTransport.onControlPacketReceived = { pkt ->
@@ -954,6 +1074,11 @@ class MeshAutoSwitchManager(
             inboundObservationQueue.clear()
         }
         pendingControlBurst = false
+        lastBgReconnectAttemptMs = 0L
+        bgSilentProbeJob?.cancel()
+        bgSilentProbeJob = null
+        burstRetryJob?.cancel()
+        burstRetryJob = null
         lastNotifiedTransportState = null
         lastNotifiedAwareStatus = null
         lastNotifiedBleStatus = null

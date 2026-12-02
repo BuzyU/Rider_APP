@@ -514,7 +514,11 @@ class GooglePlacesRouteService @Inject constructor(
                             append(roadName)
                         }
                     }.trim()
-                    val loc = maneuver.optJSONArray("location")
+                    // OSRM maneuver.location is the start of step i; the end of step i is step i+1's maneuver.location
+                    val nextStepLoc = if (i + 1 < steps.length()) {
+                        steps.optJSONObject(i + 1)?.optJSONObject("maneuver")?.optJSONArray("location")
+                    } else null
+                    val loc = nextStepLoc ?: maneuver.optJSONArray("location")
                     val endLng = loc?.optDouble(0, Double.NaN) ?: Double.NaN
                     val endLat = loc?.optDouble(1, Double.NaN) ?: Double.NaN
                     if (formatted.isNotBlank()) {

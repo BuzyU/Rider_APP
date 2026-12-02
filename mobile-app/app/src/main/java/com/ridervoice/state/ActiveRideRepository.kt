@@ -646,6 +646,9 @@ class ActiveRideRepository @Inject constructor(
         }
     }
 
+    private fun isMeshCapableStatus(status: String?): Boolean =
+        status == null || status in setOf("READY", "CONFIGURING", "CHECKING", "PROVISIONING", "NOT_STARTED", "NEEDS_PERMISSION")
+
     private fun buildMembershipSnapshot(
         roomId: String,
         status: com.ridervoice.models.LobbyStatus,
@@ -656,7 +659,7 @@ class ActiveRideRepository @Inject constructor(
         val rawMembers = ArrayList<com.ridervoice.mesh.convoy.ConvoyMember>()
         val hostId = status.host?.id?.takeIf { it.isNotBlank() }
         if (hostId != null && seen.add(hostId)) {
-            val hostCapable = status.host.offlineConfigStatus == null || status.host.offlineConfigStatus == "READY"
+            val hostCapable = isMeshCapableStatus(status.host.offlineConfigStatus)
             val role = if (offlineEnabled && hostCapable) {
                 com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
             } else {
@@ -667,7 +670,7 @@ class ActiveRideRepository @Inject constructor(
         status.invites.filter { it.status == "ACCEPTED" }.forEach { inv ->
             val uid = inv.invitee.id
             if (uid.isNotBlank() && seen.add(uid)) {
-                val guestCapable = inv.offlineConfigStatus == null || inv.offlineConfigStatus == "READY"
+                val guestCapable = isMeshCapableStatus(inv.offlineConfigStatus)
                 val role = if (offlineEnabled && guestCapable) {
                     com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
                 } else {

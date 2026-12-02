@@ -50,6 +50,10 @@ class ConvoyTransportCoordinator(
     private var generationHighWater: Long = 0L
     private var generationUnknown: Boolean = false
     private var lastOfflineDecision: TransportDecision? = null
+    private var lastSoloRecoveredOfflineGen: Long = 0L
+    private var lastSoloRecoveredDecisionId: ByteArray? = null
+    private var lastSoloRecoveredAtMs: Long = Long.MIN_VALUE / 4
+    private var peerOnlineHelperBaseGen: Long = 0L
 
     private var lastAudioTransitionAtMs: Long = Long.MIN_VALUE / 4
     private var proposedInCurrentLossEpisode: Boolean = false
@@ -70,6 +74,7 @@ class ConvoyTransportCoordinator(
     private var ownCurrentAckFor: ByteArray? = null
     private var activeSessionId: UUID? = null
 
+    @Synchronized
     fun restoreFromPersistence(sessionId: UUID): PersistedConvoyState? {
         activeSessionId = sessionId
         val persisted = persistence?.load(sessionId) ?: return null
@@ -84,16 +89,19 @@ class ConvoyTransportCoordinator(
         return persisted
     }
 
+    @Synchronized
     fun recordActualAudioTransition(nowMs: Long = clock.nowMs()) {
         lastAudioTransitionAtMs = nowMs
         transitionHistoryMs.addLast(nowMs)
         pruneTransitions(nowMs)
     }
 
+    @Synchronized
     fun markGenerationUnknown() {
         generationUnknown = true
     }
 
+    @Synchronized
     fun setInitialStateForTest(
         accepted: TransportDecision?,
         highWater: Long,
@@ -111,7 +119,16 @@ class ConvoyTransportCoordinator(
      * Resets in-memory convoy offline decision state back to ONLINE after a solo device (with zero
      * reachable mesh peers) recovers LiveKit on its own, preserving monotonic [generationHighWater].
      */
+    @Synchronized
     fun resetToOnlineAfterSoloRecovery(nowMs: Long = clock.nowMs()) {
+        val prevOff = lastOfflineDecision ?: acceptedDecision?.takeIf { it.mode == TransportMode.OFFLINE }
+        lastSoloRecoveredOfflineGen = maxOf(
+            lastSoloRecoveredOfflineGen,
+            prevOff?.generation ?: generationHighWater
+        )
+        lastSoloRecoveredDecisionId = prevOff?.decisionId?.copyOf()
+        lastSoloRecoveredAtMs = nowMs
+        peerOnlineHelperBaseGen = 0L
         acceptedDecision = null
         liveProposals.clear()
         ownActiveProposalIdHex = null
@@ -139,11 +156,16 @@ class ConvoyTransportCoordinator(
         emitDiag("SOLO_ONLINE_RECOVERY", "genHighWater=$generationHighWater", nowMs)
     }
 
+    @Synchronized
     fun currentAcceptedDecision(): TransportDecision? = acceptedDecision
+    @Synchronized
     fun currentGenerationHighWater(): Long = generationHighWater
+    @Synchronized
     fun isGenerationUnknown(): Boolean = generationUnknown
+    @Synchronized
     fun isGenerationExhausted(): Boolean = generationHighWater >= ConvoyProtocolConfig.MAX_GENERATION
 
+    @Synchronized
     fun getReAdvertisableObservations(nowMs: Long = clock.nowMs()): List<MemberObservation> {
         val result = ArrayList<MemberObservation>()
         for ((memberId, state) in memberReadiness) {
@@ -164,11 +186,13 @@ class ConvoyTransportCoordinator(
         return result
     }
 
+    @Synchronized
     fun nextOwnReadinessSeq(): Int {
         ownReadinessSeq = (ownReadinessSeq + 1) and 0xFFFF
         return ownReadinessSeq
     }
 
+    @Synchronized
     fun evaluate(input: CoordinatorInput): CoordinatorOutput {
         activeSessionId = input.membership.sessionId
         val now = clock.nowMs()
@@ -465,7 +489,30 @@ class ConvoyTransportCoordinator(
                 }
             }
         } else {
-            ownCurrentAckFor = null
+            // If this phone is already ONLINE (e.g. after solo recovery) while a peer is still OFFLINE
+            // and proposing ONLINE_PROPOSED (even from an independent gen=1 baseOfflineId!), acknowledge
+            // the highest-ranked live proposal for our roster so the peer can commit ONLINE_COMMITTED.
+            val winningAfterSolo = if (isLocalMeshParticipant && !membershipMismatchActive && localRecoveryEligible) {
+                selectWinningLiveProposalForOnlineHelper(membership)
+            } else {
+                null
+            }
+            if (winningAfterSolo != null) {
+                val winId = winningAfterSolo.decision.decisionId
+                val prevAck = ownCurrentAckFor
+                if (prevAck == null || !prevAck.contentEquals(winId)) {
+                    ownCurrentAckFor = winId.copyOf()
+                    nextOwnReadinessSeq()
+                    actions.add(TransportAction.SendControlBurst("ACK_ONLINE_PROPOSAL_POST_SOLO"))
+                }
+                if (peerOnlineHelperBaseGen == 0L || peerOnlineHelperBaseGen >= winningAfterSolo.decision.generation) {
+                    peerOnlineHelperBaseGen = lastOfflineDecision?.generation
+                        ?.takeIf { it < winningAfterSolo.decision.generation }
+                        ?: (winningAfterSolo.decision.generation - 1L).coerceAtLeast(1L)
+                }
+            } else {
+                ownCurrentAckFor = null
+            }
             readinessSpreadAnchorMs = null
         }
 
@@ -498,7 +545,11 @@ class ConvoyTransportCoordinator(
             ackFor = ownCurrentAckFor?.copyOf(),
             localRecoveryEligible = localRecoveryEligible,
             readinessSource = readinessSource,
-            baseOfflineGen = lastOfflineDecision?.generation ?: 0L,
+            baseOfflineGen = if (peerOnlineHelperBaseGen > 0L && acceptedDecision == null) {
+                peerOnlineHelperBaseGen
+            } else {
+                lastOfflineDecision?.generation ?: 0L
+            },
             ownReadinessSeq = ownReadinessSeq and 0xFFFF,
             diagnostics = diagnosticsBuffer.toList()
         )
@@ -712,6 +763,9 @@ class ConvoyTransportCoordinator(
             if (cmp != DecisionComparison.CandidateWins) {
                 return IncomingOutcome.IGNORED
             }
+            // When locally OFFLINE, require baseOfflineId to match our current OFFLINE base.
+            // When locally ONLINE (cur == null, e.g. post-solo recovery), accept any valid ONLINE_PROPOSED
+            // for our roster so a peer with an independent gen=1 offline episode can still converge to ONLINE.
             if (cur?.mode == TransportMode.OFFLINE && incoming.baseOfflineId?.contentEquals(cur.decisionId) != true) {
                 return IncomingOutcome.IGNORED
             }
@@ -725,10 +779,25 @@ class ConvoyTransportCoordinator(
             return IncomingOutcome.PROPOSAL_TRACKED
         }
 
+        // Ignore stale OFFLINE replay from the exact episode we just solo-recovered out of,
+        // or an independent peer's lower/equal-gen OFFLINE during the 15 s post-solo anti-bounce window.
+        // Brand-new outages occurring > 15 s after solo recovery (even at gen=1) are ALWAYS accepted.
+        if (incoming.mode == TransportMode.OFFLINE && acceptedDecision == null && lastSoloRecoveredOfflineGen > 0L) {
+            val isSameSoloDecision = lastSoloRecoveredDecisionId?.contentEquals(incoming.decisionId) == true
+            val inAntiBounceWindow = (now - lastSoloRecoveredAtMs) in 0L until 15_000L &&
+                incoming.generation <= lastSoloRecoveredOfflineGen
+            if (isSameSoloDecision || inAntiBounceWindow) {
+                peerOnlineHelperBaseGen = incoming.generation
+                emitDiag("STALE_OFFLINE_AFTER_SOLO_RECOVERY", "incomingGen=${incoming.generation} soloGen=$lastSoloRecoveredOfflineGen", now)
+                return IncomingOutcome.IGNORED
+            }
+        }
+
         // Compare against current accepted decision
         when (DecisionOrdering.compare(incoming, acceptedDecision)) {
             DecisionComparison.CandidateWins -> {
                 decisionConflictActive = false
+                peerOnlineHelperBaseGen = 0L
                 acceptedDecision = incoming
                 if (incoming.mode == TransportMode.OFFLINE) {
                     lastOfflineDecision = incoming
@@ -767,6 +836,21 @@ class ConvoyTransportCoordinator(
                 abandonedProposalsCount++
             }
         }
+    }
+
+    private fun selectWinningLiveProposalForOnlineHelper(
+        membership: ConvoyMembershipSnapshot
+    ): LiveProposalState? {
+        var best: LiveProposalState? = null
+        for ((_, entry) in liveProposals) {
+            val p = entry.decision
+            if (p.mode != TransportMode.ONLINE || p.phase != DecisionPhase.ONLINE_PROPOSED) continue
+            if (p.rosterHash8?.contentEquals(membership.rosterHash8) != true) continue
+            if (best == null || DecisionOrdering.compare(p, best.decision) == DecisionComparison.CandidateWins) {
+                best = entry
+            }
+        }
+        return best
     }
 
     private fun selectWinningLiveProposal(

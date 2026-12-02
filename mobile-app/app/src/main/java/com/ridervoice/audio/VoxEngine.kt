@@ -32,11 +32,11 @@ class VoxCaptureEvaluator(
     initialPath: String = "adm"
 ) {
     private var consecutiveValidSeconds = 0
-    var activePath: String = initialPath
+    @Volatile var activePath: String = initialPath
         private set
     var pathSwitchCount: Int = 0
         private set
-    var lastAdmFrameTime: Long = 0L
+    @Volatile var lastAdmFrameTime: Long = 0L
         private set
 
     fun onAdmFrameReceived(now: Long = System.currentTimeMillis()) {
@@ -113,7 +113,13 @@ open class VoxEngine @Inject constructor(
 
     private val TAG = "VoxEngine"
 
-    private val detector = VoxDetector()
+    private val detector = VoxDetector(
+        cfg = VoxConfig(
+            initialFloor = 260f,
+            lpCutoffHz = 3400f,
+            minOpenThreshold = 760f
+        )
+    )
     val evaluator = VoxCaptureEvaluator(VoxCaptureMode.AUTO)
 
     private val SAMPLE_RATE = 16000
@@ -146,16 +152,17 @@ open class VoxEngine @Inject constructor(
     @Volatile var isHybridVoxMode: Boolean = true
         private set
 
-    private var pollJob: Job? = null
+    @Volatile private var pollJob: Job? = null
     private var admWatchdogJob: Job? = null
     private var delayedOwnFallbackJob: Job? = null
     private var pttReleaseJob: Job? = null
-    private var audioRecord: AudioRecord? = null
+    @Volatile private var audioRecord: AudioRecord? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val evalLock = Any()
     private val recordLock = Any()
 
     var onMicStateChange: ((Boolean) -> Unit)? = null
+    var onPttOverrideCleared: (() -> Unit)? = null
     var onHowlingFeedbackAlert: ((Long) -> Unit)? = null
     var onHardwarePttEnabledChanged: ((Boolean) -> Unit)? = null
 
@@ -224,6 +231,18 @@ open class VoxEngine @Inject constructor(
     }
 
     private fun stepAdmWatchdog(now: Long): String? {
+        // Safety liveness guard: if openMic() released own AudioRecord to give WebRTC ADM exclusive
+        // mic hardware access, and ADM has emitted no frames for >= 3.5 s (either zero frames since
+        // openMic() or stalled mid-utterance) while VOX holds the mic open, close the mic and resume
+        // own AudioRecord so the gate can never stick open forever.
+        val openSince = micOpenedAtMs
+        val lastActivity = maxOf(openSince, evaluator.lastAdmFrameTime)
+        if (_isMicOpen.value && !pttOverride && audioRecord == null &&
+            openSince > 0L && (now - lastActivity) >= 3_500L
+        ) {
+            Log.w(TAG, "ADM stalled for >=3.5s while mic open with own AudioRecord paused; closing mic")
+            closeMic()
+        }
         val shouldTick = synchronized(evalLock) {
             if (now - lastEvalTime >= 1000L) {
                 if (admFramesThisSec == 0) {
@@ -251,21 +270,25 @@ open class VoxEngine @Inject constructor(
         delayedOwnFallbackJob?.cancel()
         delayedOwnFallbackJob = null
         stopOwnAudioRecord()
+        var clearedPtt = false
         synchronized(pttLock) {
             pttGeneration++
-            val hadPendingRelease = pttReleasePending || pttReleaseJob != null
             pttReleasePending = false
             pttReleaseJob?.cancel()
             pttReleaseJob = null
-            if (hadPendingRelease) {
+            if (pttOverride) {
                 pttOverride = false
+                clearedPtt = true
             }
             if (voxSuspendedByPtt) {
                 voxEnabled = true
                 voxSuspendedByPtt = false
             }
         }
-        if (!pttOverride) closeMic()
+        if (clearedPtt) {
+            onPttOverrideCleared?.invoke()
+        }
+        closeMic()
         Log.d(TAG, "VOX engine stopped")
     }
 
@@ -298,10 +321,18 @@ open class VoxEngine @Inject constructor(
                 delayedOwnFallbackJob = scope.launch {
                     delay(500)
                     synchronized(recordLock) {
-                        if (evaluator.activePath == "own" && isRunning && !evaluator.isAdmAlive() && audioRecord == null) {
+                        if (evaluator.activePath == "own" && isRunning && !evaluator.isAdmAlive() && audioRecord == null && pollJob?.isActive != true) {
                             startOwnAudioRecordLocked()
                         }
                     }
+                }
+            }
+        } else if (newPath == "own" && isRunning && !_isMicOpen.value && !evaluator.isAdmAlive(now)) {
+            // Recovery guard (C-1): if own AudioRecord was released during an utterance and ADM
+            // stopped delivering frames after closeMic(), restart own AudioRecord cleanly.
+            synchronized(recordLock) {
+                if (audioRecord == null && pollJob?.isActive != true) {
+                    startOwnAudioRecordLocked()
                 }
             }
         }
@@ -353,36 +384,73 @@ open class VoxEngine @Inject constructor(
 
             pollJob = scope.launch {
                 val frame = ShortArray(FRAME)
+                var openRequestedByVox = false
+                try {
+                    while (isActive) {
+                        val now = System.currentTimeMillis()
+                        if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                            delay(50)
+                            continue
+                        }
+                        val read = rec.read(frame, 0, FRAME)
+                        if (read <= 0) { delay(20); continue }
 
-                while (isActive) {
-                    val now = System.currentTimeMillis()
-                    if (audioRecord?.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                        delay(50)
-                        continue
-                    }
-                    val read = rec.read(frame, 0, FRAME)
-                    if (read <= 0) { delay(20); continue }
+                        // Only own-path drives the shared detector when activePath == "own"
+                        if (evaluator.activePath != "own") continue
 
-                    val rms = detector.rms(frame, read, SAMPLE_RATE)
-                    _currentAmplitude.value = rms
-                    val frameMs = ((read * 1000L) / SAMPLE_RATE).coerceAtLeast(1L)
+                        val rms = detector.rms(frame, read, SAMPLE_RATE)
+                        _currentAmplitude.value = rms
+                        val frameMs = ((read * 1000L) / SAMPLE_RATE).coerceAtLeast(1L)
 
-                    if (!pttOverride && rms >= 10f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value)) {
-                        _noiseFloor.value = detector.floor
-                    }
+                        if (!pttOverride && rms >= 1f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value, now)) {
+                            _noiseFloor.value = detector.floor
+                        }
 
-                    if (voxEnabled && !pttOverride && evaluator.activePath == "own") {
-                        if (!_isMicOpen.value) {
-                            when (detector.evaluateWithFrame(frame, read, SAMPLE_RATE, rms, now, false, frameMs)) {
-                                VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
-                                else -> {}
-                            }
-                        } else {
-                            when (detector.evaluateWithFrame(frame, read, SAMPLE_RATE, rms, now, true, frameMs)) {
-                                VoxDetector.Decision.CLOSE -> closeMic()
-                                else -> {}
+                        if (voxEnabled && !pttOverride) {
+                            if (!_isMicOpen.value) {
+                                when (detector.evaluateWithFrame(frame, read, SAMPLE_RATE, rms, now, false, frameMs)) {
+                                    VoxDetector.Decision.OPEN -> {
+                                        // Release own AudioRecord synchronously BEFORE opening WebRTC TX gate
+                                        // so Android AudioPolicy never silences LiveKit's AudioRecord.
+                                        openRequestedByVox = true
+                                        break
+                                    }
+                                    else -> {}
+                                }
+                            } else {
+                                when (detector.evaluateWithFrame(frame, read, SAMPLE_RATE, rms, now, true, frameMs)) {
+                                    VoxDetector.Decision.CLOSE -> closeMic()
+                                    else -> {}
+                                }
                             }
                         }
+                    }
+                } finally {
+                    // Detach audioRecord under recordLock BEFORE stop/release so a concurrent
+                    // stopOwnAudioRecord() cannot double-stop or double-release the same instance.
+                    synchronized(recordLock) {
+                        if (audioRecord === rec) {
+                            audioRecord = null
+                        }
+                    }
+                    runCatching { rec.stop() }
+                    runCatching { rec.release() }
+                    synchronized(recordLock) {
+                        if (pollJob === coroutineContext[Job]) {
+                            pollJob = null
+                        }
+                    }
+                    // Re-check liveness AFTER stop/release finishes so stop()/setVoxEnabled(false)
+                    // arriving during rec.release() is never raced by a late openMic().
+                    val shouldOpenAfterRelease = openRequestedByVox &&
+                        isActive &&
+                        isRunning &&
+                        voxEnabled &&
+                        !pttOverride &&
+                        !_isMicOpen.value &&
+                        evaluator.activePath == "own"
+                    if (shouldOpenAfterRelease) {
+                        openMic(isFromVox = true)
                     }
                 }
             }
@@ -395,15 +463,21 @@ open class VoxEngine @Inject constructor(
 
     private fun stopOwnAudioRecord() {
         synchronized(recordLock) {
-            pollJob?.cancel()
-            pollJob = null
+            val job = pollJob
+            val rec = audioRecord
+            audioRecord = null
+            job?.cancel()
             try {
-                audioRecord?.stop()
+                rec?.stop()
             } catch (e: Exception) {
                 Log.e(TAG, "Error stopping AudioRecord", e)
             }
-            audioRecord?.release()
-            audioRecord = null
+            // Keep pollJob non-null while cancelling so startOwnAudioRecordLocked() cannot spawn a
+            // second concurrent AudioRecord before pollJob's finally block releases rec.
+            if (job == null || job.isCompleted) {
+                pollJob = null
+                runCatching { rec?.release() }
+            }
         }
     }
 
@@ -439,16 +513,22 @@ open class VoxEngine @Inject constructor(
             j++
         }
 
+        // Only drive the shared detector from ADM when ADM owns capture OR own AudioRecord is released
+        // (prevents 48 kHz ADM and 16 kHz own AudioRecord from thrashing filter state during 3 s recovery).
+        if (evaluator.activePath != "adm" && audioRecord != null) return
+
         val rms = detector.rms(frame, j, sampleRate)
         _currentAmplitude.value = rms
 
         if (!pttOverride && voxEnabled) {
             val frameMs = ((numSamples * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
-            if (rms >= 10f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value)) {
+            if (rms >= 1f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value, now)) {
                 _noiseFloor.value = detector.floor
             }
             if (!_isMicOpen.value) {
-                if (evaluator.activePath == "adm") {
+                // Allow ADM frames to open VOX whenever ADM owns capture OR own AudioRecord is released
+                // (prevents post-utterance deafness while activePath == "own" and audioRecord == null).
+                if (evaluator.activePath == "adm" || audioRecord == null) {
                     when (detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = false, frameDurationMs = frameMs)) {
                         VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
                         else -> {}
@@ -466,6 +546,10 @@ open class VoxEngine @Inject constructor(
     fun setPttOverride(open: Boolean) {
         val gen: Long
         synchronized(pttLock) {
+            if (!open && !pttOverride && !pttReleasePending) {
+                // No active PTT press to release; avoid launching a stray 200 ms closeMic() that would cut off VOX speech.
+                return
+            }
             gen = ++pttGeneration
             pttReleaseJob?.cancel()
             pttReleaseJob = null
@@ -499,6 +583,7 @@ open class VoxEngine @Inject constructor(
                     true
                 }
                 if (shouldClose) {
+                    onPttOverrideCleared?.invoke()
                     closeMic()
                 }
             }
@@ -515,7 +600,7 @@ open class VoxEngine @Inject constructor(
     fun setHardwarePttEnabled(enabled: Boolean) {
         val prev = isHardwarePttEnabled
         isHardwarePttEnabled = enabled
-        if (!enabled && pttOverride) {
+        if (prev && !enabled && pttOverride) {
             setPttOverride(false)
         }
         if (prev != enabled) {
@@ -530,11 +615,27 @@ open class VoxEngine @Inject constructor(
     }
 
     fun setVoxEnabled(enabled: Boolean) {
+        var clearedPtt = false
         synchronized(pttLock) {
             voxSuspendedByPtt = false
             voxEnabled = enabled
+            if (enabled && (pttOverride || pttReleasePending || pttReleaseJob != null)) {
+                pttGeneration++
+                pttReleasePending = false
+                pttReleaseJob?.cancel()
+                pttReleaseJob = null
+                if (pttOverride) {
+                    pttOverride = false
+                    clearedPtt = true
+                }
+            }
         }
-        if (!enabled && !pttOverride) closeMic()
+        if (clearedPtt) {
+            onPttOverrideCleared?.invoke()
+            closeMic()
+        } else if (!enabled && !pttOverride) {
+            closeMic()
+        }
     }
 
     @Volatile private var userOpenRatioOffset: Float = 0f
@@ -545,8 +646,10 @@ open class VoxEngine @Inject constructor(
     }
 
     fun setSensitivity(sensitivity: Float) {
-        val ratioFromSensitivity = 4.35f - 2.3f * sensitivity.coerceIn(0f, 1f)
+        val s = sensitivity.coerceIn(0f, 1f)
+        val ratioFromSensitivity = 3.85f - 1.8f * s
         userOpenRatioOffset = ratioFromSensitivity - VoxDetector.DEFAULT_OPEN_RATIO
+        detector.minOpenThreshold = (1350f - 1050f * s).coerceIn(450f, 1350f)
         applyCombinedOpenRatio()
     }
 
@@ -559,18 +662,31 @@ open class VoxEngine @Inject constructor(
         detector.setSpeedKmh(speedMps * 3.6f)
     }
 
-    private fun openMic(isFromVox: Boolean = false) {
+    @Volatile private var micOpenedAtMs: Long = 0L
+
+    private fun openMic(@Suppress("UNUSED_PARAMETER") isFromVox: Boolean = false) {
         if (_isMicOpen.value) return
+        // Release competing own AudioRecord BEFORE opening WebRTC TX gate so Android AudioPolicy
+        // never silences LiveKit's VOICE_COMMUNICATION AudioRecord to all zeros.
+        if (audioRecord != null) {
+            stopOwnAudioRecord()
+        }
+        val now = System.currentTimeMillis()
+        micOpenedAtMs = now
         _isMicOpen.value = true
-        lastTxFrameTime = System.currentTimeMillis()
+        lastTxFrameTime = now
         onMicStateChange?.invoke(true)
     }
 
     private fun closeMic() {
         if (!_isMicOpen.value) return
         _isMicOpen.value = false
+        micOpenedAtMs = 0L
         detector.resetAttack()
         onMicStateChange?.invoke(false)
+        if (isRunning && evaluator.activePath == "own" && audioRecord == null && !evaluator.isAdmAlive()) {
+            startOwnAudioRecord()
+        }
     }
 
     fun resetForNewSession() {

@@ -32,27 +32,53 @@ import javax.inject.Qualifier
 annotation class MeshApplicationScope
 
 @HiltViewModel
-class OfflineMeshViewModel @Inject constructor(
+class OfflineMeshViewModel private constructor(
     val transport: OfflineMeshVoiceTransport,
     val arbiter: AudioOwnershipArbiter,
     val holder: OfflineSessionHolder,
     @MeshApplicationScope private val appScope: CoroutineScope,
     private val wifiAwareLinkController: WifiAwareLinkController,
-    private val bleChainLinkController: BleChainLinkController
+    private val bleChainLinkController: BleChainLinkController,
+    private val securePrefs: com.ridervoice.security.SecurePreferences?,
+    @Suppress("UNUSED_PARAMETER") privateCtorMarker: Boolean
 ) : ViewModel() {
 
+    @Inject
     constructor(
         transport: OfflineMeshVoiceTransport,
         arbiter: AudioOwnershipArbiter,
         holder: OfflineSessionHolder,
-        appScope: CoroutineScope
+        @MeshApplicationScope appScope: CoroutineScope,
+        wifiAwareLinkController: WifiAwareLinkController,
+        bleChainLinkController: BleChainLinkController,
+        securePrefs: com.ridervoice.security.SecurePreferences
     ) : this(
         transport = transport,
         arbiter = arbiter,
         holder = holder,
         appScope = appScope,
-        wifiAwareLinkController = NoOpWifiAwareLinkController,
-        bleChainLinkController = NoOpBleChainLinkController
+        wifiAwareLinkController = wifiAwareLinkController,
+        bleChainLinkController = bleChainLinkController,
+        securePrefs = securePrefs,
+        privateCtorMarker = false
+    )
+
+    constructor(
+        transport: OfflineMeshVoiceTransport,
+        arbiter: AudioOwnershipArbiter,
+        holder: OfflineSessionHolder,
+        appScope: CoroutineScope,
+        wifiAwareLinkController: WifiAwareLinkController = NoOpWifiAwareLinkController,
+        bleChainLinkController: BleChainLinkController = NoOpBleChainLinkController
+    ) : this(
+        transport = transport,
+        arbiter = arbiter,
+        holder = holder,
+        appScope = appScope,
+        wifiAwareLinkController = wifiAwareLinkController,
+        bleChainLinkController = bleChainLinkController,
+        securePrefs = null,
+        privateCtorMarker = false
     )
 
     private val _liveKitConflictError = MutableStateFlow(false)
@@ -171,6 +197,16 @@ class OfflineMeshViewModel @Inject constructor(
         }
         _liveKitConflictError.value = false
         startedStandaloneSession = true
+        securePrefs?.let { prefs ->
+            val sensitivity = when (prefs.getString("settings_vox_sensitivity", "Medium")) {
+                "Low" -> 0.2f
+                "High" -> 0.8f
+                else -> 0.5f
+            }
+            val openMic = prefs.getBoolean("settings_open_mic", true)
+            transport.micController.setSensitivity(sensitivity)
+            transport.micController.setVoxEnabled(openMic)
+        }
         holder.setCurrent(session)
         transport.start(VoiceSession.Offline(session))
         val localId = transport.currentIdentity.deviceId.takeIf { it.isNotBlank() } ?: session.sessionId.take(8)
@@ -204,6 +240,7 @@ class OfflineMeshViewModel @Inject constructor(
         bleChainLinkController.stop()
         appScope.launch {
             transport.stop()
+            transport.setDeafened(false)
             arbiter.release(AudioOwner.OFFLINE_MESH)
         }
     }
@@ -215,6 +252,7 @@ class OfflineMeshViewModel @Inject constructor(
         bleChainLinkController.stop()
         appScope.launch {
             transport.stop()
+            transport.setDeafened(false)
             arbiter.release(AudioOwner.OFFLINE_MESH)
         }
     }

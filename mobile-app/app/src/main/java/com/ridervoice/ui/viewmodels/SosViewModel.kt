@@ -35,26 +35,47 @@ class SosViewModel(
     private val apiService: ApiService,
     private val locationService: LocationService?,
     private val locationProvider: (() -> Pair<Double?, Double?>)? = null,
-    private val outbox: SosOutbox = InMemorySosOutbox()
+    private val outbox: SosOutbox = InMemorySosOutbox(),
+    private val voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager? = null,
+    private val isDeafenedProvider: () -> Boolean = { false }
 ) : ViewModel() {
 
     @Inject
     constructor(
         apiService: ApiService,
         locationService: LocationService,
-        outbox: PersistentSosOutbox
-    ) : this(apiService, locationService, null, outbox)
+        outbox: PersistentSosOutbox,
+        voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager,
+        liveKitManager: dagger.Lazy<com.ridervoice.network.LiveKitManager>,
+        offlineRoomEnginePort: dagger.Lazy<com.ridervoice.engine.OfflineRoomEnginePort>
+    ) : this(
+        apiService = apiService,
+        locationService = locationService,
+        locationProvider = null,
+        outbox = outbox,
+        voiceAnnouncementManager = voiceAnnouncementManager,
+        isDeafenedProvider = {
+            kotlin.runCatching {
+                val port = offlineRoomEnginePort.get()
+                if (port.isOfflineEngineActive.value) {
+                    port.deafened.value
+                } else {
+                    liveKitManager.get().deafened.value
+                }
+            }.getOrDefault(false)
+        }
+    )
 
     constructor(
         apiService: ApiService,
         locationProvider: () -> Pair<Double?, Double?>
-    ) : this(apiService, null, locationProvider, InMemorySosOutbox())
+    ) : this(apiService, null, locationProvider, InMemorySosOutbox(), null)
 
     constructor(
         apiService: ApiService,
         locationProvider: () -> Pair<Double?, Double?>,
         outbox: SosOutbox
-    ) : this(apiService, null, locationProvider, outbox)
+    ) : this(apiService, null, locationProvider, outbox, null)
 
     private val _state = MutableStateFlow<SosState>(SosState.Idle)
     val state: StateFlow<SosState> = _state.asStateFlow()
@@ -114,6 +135,10 @@ class SosViewModel(
                     if (body.sent) {
                         activeAlertId = body.alertId
                         _state.value = SosState.Sent(alertId = body.alertId, recipientsCount = body.recipientsCount ?: 0)
+                        voiceAnnouncementManager?.announce(
+                            com.ridervoice.announcements.AnnouncementEvent.SosSent,
+                            isDeafened = isDeafenedProvider()
+                        )
                     } else {
                         val num = body.emergencyNumber ?: "112"
                         _state.value = SosState.NotSent(

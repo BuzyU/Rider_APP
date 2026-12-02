@@ -42,10 +42,32 @@ import kotlin.random.Random
  *   background and killed delivery is handled by data-only high-priority FCM in [com.ridervoice.services.FcmService].
  */
 @Singleton
-class InviteStreamClient @Inject constructor(
+class InviteStreamClient private constructor(
     private val okHttpClient: OkHttpClient,
-    private val inviteEventBus: InviteEventBus
+    private val inviteEventBus: InviteEventBus,
+    private val voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager?
 ) {
+    @Inject
+    constructor(
+        okHttpClient: OkHttpClient,
+        inviteEventBus: InviteEventBus,
+        voiceAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>,
+        liveKitManager: dagger.Lazy<com.ridervoice.network.LiveKitManager>,
+        offlineRoomEnginePort: dagger.Lazy<com.ridervoice.engine.OfflineRoomEnginePort>
+    ) : this(okHttpClient, inviteEventBus, null) {
+        lazyAnnouncementManager = voiceAnnouncementManager
+        lazyLiveKitManager = liveKitManager
+        lazyOfflinePort = offlineRoomEnginePort
+    }
+
+    constructor(
+        okHttpClient: OkHttpClient,
+        inviteEventBus: InviteEventBus
+    ) : this(okHttpClient, inviteEventBus, null)
+
+    private var lazyAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>? = null
+    private var lazyLiveKitManager: dagger.Lazy<com.ridervoice.network.LiveKitManager>? = null
+    private var lazyOfflinePort: dagger.Lazy<com.ridervoice.engine.OfflineRoomEnginePort>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleLock = Any()
 
@@ -316,6 +338,20 @@ class InviteStreamClient @Inject constructor(
     internal fun dispatchSseFrame(eventName: String?, jsonData: String) {
         val parsed = parseSseEvent(eventName, jsonData) ?: return
         inviteEventBus.emit(parsed)
+        if (parsed is InviteLiveEvent.InviteCreated) {
+            runCatching {
+                val offlinePort = lazyOfflinePort?.get()
+                val deafened = if (offlinePort != null && offlinePort.isOfflineEngineActive.value) {
+                    offlinePort.deafened.value
+                } else {
+                    lazyLiveKitManager?.get()?.deafened?.value == true
+                }
+                (voiceAnnouncementManager ?: lazyAnnouncementManager?.get())?.announce(
+                    com.ridervoice.announcements.AnnouncementEvent.InviteReceived(parsed.inviterHandle),
+                    isDeafened = deafened
+                )
+            }
+        }
     }
 
     companion object {
@@ -331,25 +367,30 @@ class InviteStreamClient @Inject constructor(
         fun parseSseEvent(eventName: String?, jsonData: String): InviteLiveEvent? {
             return try {
                 val obj = JSONObject(jsonData)
-                val type = eventName?.takeIf { it.isNotBlank() } ?: obj.optString("eventType")
+                fun optClean(key: String): String? =
+                    if (obj.has(key) && !obj.isNull(key)) obj.optString(key).takeIf { it.isNotBlank() } else null
+                val type = eventName?.takeIf { it.isNotBlank() } ?: optClean("eventType").orEmpty()
                 when (type) {
                     "INVITE_CREATED" -> InviteLiveEvent.InviteCreated(
-                        inviteId = obj.optString("inviteId"),
-                        roomId = obj.optString("roomId"),
-                        roomName = obj.optString("roomName", "Ride"),
-                        inviterHandle = obj.optString("inviterHandle", "A rider")
+                        inviteId = optClean("inviteId").orEmpty(),
+                        roomId = optClean("roomId").orEmpty(),
+                        roomName = optClean("roomName") ?: "Ride",
+                        inviterHandle = optClean("inviterDisplayName")
+                            ?: optClean("senderCallsign")
+                            ?: optClean("inviterHandle")
+                            ?: "A rider"
                     )
                     "INVITE_ACCEPTED" -> InviteLiveEvent.InviteAccepted(
-                        inviteId = obj.optString("inviteId"),
-                        roomId = obj.optString("roomId")
+                        inviteId = optClean("inviteId").orEmpty(),
+                        roomId = optClean("roomId").orEmpty()
                     )
                     "INVITE_DECLINED" -> InviteLiveEvent.InviteDeclined(
-                        inviteId = obj.optString("inviteId"),
-                        roomId = obj.optString("roomId")
+                        inviteId = optClean("inviteId").orEmpty(),
+                        roomId = optClean("roomId").orEmpty()
                     )
                     "ROOM_ENDED" -> InviteLiveEvent.RoomEnded(
-                        roomId = obj.optString("roomId"),
-                        roomName = obj.optString("roomName", "Ride")
+                        roomId = optClean("roomId").orEmpty(),
+                        roomName = optClean("roomName") ?: "Ride"
                     )
                     else -> null
                 }

@@ -153,6 +153,7 @@ class OfflineMeshVoiceTransport(
     }
 
     override fun setCadence(cadence: MeshCadence) {
+        if (cadence == _cadence.value) return
         _cadence.value = cadence
         timeoutPolicy?.onCadenceChanged(cadence)
         setHelloIntervalMs(cadence.intervalMs)
@@ -175,7 +176,9 @@ class OfflineMeshVoiceTransport(
                 openRatio = 3.1f,
                 closeRatio = 1.8f,
                 attackMs = 60,
-                holdMs = 950
+                holdMs = 950,
+                lpCutoffHz = 3400f,
+                minOpenThreshold = 760f
             )
         ),
         scope = scope,
@@ -223,10 +226,36 @@ class OfflineMeshVoiceTransport(
                 }
             }
             _micState.value = res.toMicState()
+            if (res == CaptureStart.HardwareFailed) {
+                scheduleHardwareBusyCaptureRetryLocked(cap)
+            }
         } else {
+            captureRetryJob?.cancel()
+            captureRetryJob = null
             cap.stop()
             _currentAmplitude.value = 0f
             _micState.value = MicState.OFF
+        }
+    }
+
+    private fun scheduleHardwareBusyCaptureRetryLocked(aCapture: OfflineAudioCapture) {
+        captureRetryJob?.cancel()
+        captureRetryJob = transportScope?.launch {
+            for (waitMs in longArrayOf(400L, 800L, 1_200L)) {
+                delay(waitMs)
+                val shouldStop = startMutex.withLock {
+                    if (!isActive || audioOwnershipArbiter.owner.value != AudioOwner.OFFLINE_MESH || audioCapture !== aCapture) {
+                        return@withLock true
+                    }
+                    if (_micState.value != MicState.HARDWARE_BUSY || paused || !micWanted) {
+                        return@withLock true
+                    }
+                    val retryRes = aCapture.start()
+                    _micState.value = retryRes.toMicState()
+                    retryRes != CaptureStart.HardwareFailed
+                }
+                if (shouldStop) break
+            }
         }
     }
 
@@ -283,6 +312,7 @@ class OfflineMeshVoiceTransport(
     private var expireJob: Job? = null
     private var playbackSpeakersJob: Job? = null
     private var howlingMonitorJob: Job? = null
+    @Volatile private var captureRetryJob: Job? = null
     private var voiceTxJob: Job? = null
     internal data class CapturedAudioFrame(val pcm: ByteArray, val captureNanos: Long = 0L, val isGated: Boolean = false)
     private var voiceTxChannel: Channel<CapturedAudioFrame>? = null
@@ -543,8 +573,13 @@ class OfflineMeshVoiceTransport(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: IllegalStateException) {
-                        MeshLog.d("MeshTransport", "Heartbeat stopped cleanly (${e.message})")
-                        break
+                        if (session.isClosed) {
+                            MeshLog.d("MeshTransport", "Heartbeat stopped cleanly (${e.message})")
+                            break
+                        }
+                        MeshLog.w("MeshTransport", "Transient heartbeat IllegalStateException (retrying): ${e.message}")
+                    } catch (e: Exception) {
+                        MeshLog.w("MeshTransport", "Transient heartbeat error (retrying): ${e.message}")
                     }
                     com.ridervoice.diagnostics.PowerProbe.recordMeshPacket()
                     kotlinx.coroutines.withTimeoutOrNull(helloIntervalMs.get()) {
@@ -688,6 +723,8 @@ class OfflineMeshVoiceTransport(
         playbackSpeakersJob = null
         howlingMonitorJob?.cancel()
         howlingMonitorJob = null
+        captureRetryJob?.cancel()
+        captureRetryJob = null
         synchronized(peerAnnounceLock) {
             announcedConnectedPeers.clear()
             peerPresenceSeeded = false
@@ -748,6 +785,7 @@ class OfflineMeshVoiceTransport(
         )
         audioPlayback = aPlayback
         aPlayback.setDeafened(_deafened.value)
+        aPlayback.setDucking(duckingActive)
         val playbackStarted = aPlayback.start()
         val hasHardwareAudioTrack = try {
             android.media.AudioTrack.getMinBufferSize(
@@ -885,6 +923,7 @@ class OfflineMeshVoiceTransport(
         aCapture.setMicEnabled(wantCapture)
 
         if (wantCapture) {
+            micWanted = true
             _micState.value = MicState.STARTING
             var res = aCapture.start()
             if (res == CaptureStart.HardwareFailed) {
@@ -898,7 +937,12 @@ class OfflineMeshVoiceTransport(
             when (res) {
                 CaptureStart.GateClosed -> return failEnable(EnableAudioResult.Failure.GateClosed)
                 CaptureStart.NotOwner   -> return failEnable(EnableAudioResult.Failure.OwnershipDenied)
-                else -> Unit    // HardwareFailed / NoPermission: receive-only, reported through micState
+                CaptureStart.HardwareFailed -> {
+                    // Schedule bounded background capture retry so receive-only fallback auto-recovers
+                    // once WebRTC finishes asynchronous AudioRecord disposal (>240 ms).
+                    scheduleHardwareBusyCaptureRetryLocked(aCapture)
+                }
+                else -> Unit    // NoPermission: receive-only, reported through micState
             }
         }
         voxBridge.attach(roomAlreadyOwnedPttSession)
@@ -906,6 +950,8 @@ class OfflineMeshVoiceTransport(
     }
 
     override suspend fun disableAudio() = startMutex.withLock {
+        captureRetryJob?.cancel()
+        captureRetryJob = null
         voxBridge.detach()
         routeController?.releaseCommunicationMode()
         playbackSpeakersJob?.cancel()
@@ -938,6 +984,8 @@ class OfflineMeshVoiceTransport(
 
     override suspend fun pauseCaptureOnly() {
         startMutex.withLock {
+            captureRetryJob?.cancel()
+            captureRetryJob = null
             audioCapture?.stop()
             _micState.value = MicState.MUTED
         }
@@ -959,10 +1007,22 @@ class OfflineMeshVoiceTransport(
                         )
                     )
                     if (wantCapture) {
+                        micWanted = true
                         _micState.value = MicState.STARTING
-                        val res = cap.start()
+                        var res = cap.start()
+                        if (res == CaptureStart.HardwareFailed) {
+                            for (attempt in 1..2) {
+                                delay(120L)
+                                res = cap.start()
+                                if (res != CaptureStart.HardwareFailed) break
+                            }
+                        }
                         _micState.value = res.toMicState()
+                        if (res == CaptureStart.HardwareFailed) {
+                            scheduleHardwareBusyCaptureRetryLocked(cap)
+                        }
                     } else {
+                        micWanted = false
                         _micState.value = MicState.OFF
                     }
                 }
@@ -1028,6 +1088,8 @@ class OfflineMeshVoiceTransport(
             playbackSpeakersJob = null
             howlingMonitorJob?.cancel()
             howlingMonitorJob = null
+            captureRetryJob?.cancel()
+            captureRetryJob = null
             synchronized(peerAnnounceLock) {
                 announcedConnectedPeers.clear()
                 peerPresenceSeeded = false
@@ -1075,12 +1137,14 @@ class OfflineMeshVoiceTransport(
         }
     }
 
-    private var micWanted = false
-    private var paused = false
+    @Volatile private var micWanted = false
+    @Volatile private var paused = false
 
-    override suspend fun pause() {
-        if (paused || _state.value != VoiceTransportState.CONNECTED) return
+    override suspend fun pause() = startMutex.withLock {
+        if (paused || _state.value != VoiceTransportState.CONNECTED) return@withLock
         paused = true
+        captureRetryJob?.cancel()
+        captureRetryJob = null
         _micState.value = MicState.MUTED
         audioCapture?.stop()
         audioPlayback?.stop()
@@ -1091,9 +1155,9 @@ class OfflineMeshVoiceTransport(
         audioOwnershipArbiter.release(AudioOwner.OFFLINE_MESH)
     }
 
-    override suspend fun resume() {
-        if (!paused) return
-        if (!audioOwnershipArbiter.tryClaimOfflineMesh()) return
+    override suspend fun resume() = startMutex.withLock {
+        if (!paused) return@withLock
+        if (!audioOwnershipArbiter.tryClaimOfflineMesh()) return@withLock
         paused = false
         if (!locksHeld) {
             locks.acquire()
@@ -1119,6 +1183,13 @@ class OfflineMeshVoiceTransport(
             )
         )
         applyCaptureLocked(want)
+    }
+
+    @Volatile private var duckingActive: Boolean = false
+
+    fun setDucking(ducking: Boolean) {
+        duckingActive = ducking
+        audioPlayback?.setDucking(ducking)
     }
 
     override suspend fun setDeafened(deafened: Boolean) {

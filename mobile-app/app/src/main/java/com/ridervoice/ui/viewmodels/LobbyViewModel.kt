@@ -79,6 +79,9 @@ class LobbyViewModel @Inject constructor(
         }
     }
 
+    private fun isMeshCapableStatus(status: String?): Boolean =
+        status == null || status in setOf("READY", "CONFIGURING", "CHECKING", "PROVISIONING", "NOT_STARTED", "NEEDS_PERMISSION")
+
     internal fun buildConvoyMembershipSnapshot(
         status: LobbyStatus?,
         localUserId: String? = fallbackUserIdProvider(),
@@ -103,7 +106,7 @@ class LobbyViewModel @Inject constructor(
             } else {
                 status?.host?.offlineConfigStatus
             }
-            val hostCapable = hostOfflineStatus == null || hostOfflineStatus == "READY"
+            val hostCapable = isMeshCapableStatus(hostOfflineStatus)
             val hostRole = if (roomOfflineEnabled && !(isLocalHost && localOptOut) && hostCapable) {
                 com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT
             } else {
@@ -118,13 +121,17 @@ class LobbyViewModel @Inject constructor(
                 val uid = inv.invitee.id
                 if (uid.isNotBlank() && seen.add(uid)) {
                     val isSelf = localUserId != null && uid == localUserId
-                    val localReady = isSelf &&
-                        !localOptOut &&
-                        configCoordinator.state.value.status == com.ridervoice.mesh.offline.OfflineConfigStatus.READY
-                    val isReady = when {
-                        isSelf && localOptOut -> false
-                        localReady -> true
-                        else -> inv.offlineConfigStatus == null || inv.offlineConfigStatus == "READY"
+                    val effectiveGuestStatus = if (isSelf) {
+                        configCoordinator.state.value.status
+                            .takeIf { it != com.ridervoice.mesh.offline.OfflineConfigStatus.NOT_STARTED }
+                            ?.wireName ?: inv.offlineConfigStatus
+                    } else {
+                        inv.offlineConfigStatus
+                    }
+                    val isReady = if (isSelf && localOptOut) {
+                        false
+                    } else {
+                        isMeshCapableStatus(effectiveGuestStatus)
                     }
                     val role = if (roomOfflineEnabled && isReady) {
                         com.ridervoice.mesh.convoy.MemberRole.MESH_PARTICIPANT

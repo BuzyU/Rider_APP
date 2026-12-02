@@ -29,6 +29,19 @@ class FcmService : FirebaseMessagingService() {
     @Inject lateinit var squadSyncBus: com.ridervoice.data.repository.SquadSyncBus
     @Inject lateinit var inviteEventBus: com.ridervoice.invites.InviteEventBus
     @Inject lateinit var voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager
+    @Inject lateinit var liveKitManager: dagger.Lazy<com.ridervoice.network.LiveKitManager>
+    @Inject lateinit var offlineRoomEnginePort: dagger.Lazy<com.ridervoice.engine.OfflineRoomEnginePort>
+
+    private fun isEffectivelyDeafened(): Boolean = runCatching {
+        val port = if (::offlineRoomEnginePort.isInitialized) offlineRoomEnginePort.get() else null
+        if (port != null && port.isOfflineEngineActive.value) {
+            port.deafened.value
+        } else if (::liveKitManager.isInitialized) {
+            liveKitManager.get().deafened.value
+        } else {
+            false
+        }
+    }.getOrDefault(false)
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -141,7 +154,8 @@ class FcmService : FirebaseMessagingService() {
         }
         if (::voiceAnnouncementManager.isInitialized) {
             voiceAnnouncementManager.announce(
-                com.ridervoice.announcements.AnnouncementEvent.InviteReceived(inviter)
+                com.ridervoice.announcements.AnnouncementEvent.InviteReceived(inviter),
+                isDeafened = isEffectivelyDeafened()
             )
         }
 

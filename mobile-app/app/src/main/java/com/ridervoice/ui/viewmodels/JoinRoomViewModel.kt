@@ -72,6 +72,8 @@ class JoinRoomViewModel @Inject constructor(
                             livekitUrl = body.livekitUrl,
                             roomId = body.roomId,
                             roomName = body.roomName,
+                            lkRoomName = body.lkRoomName,
+                            offlineBackupCode = body.offlineBackupCode,
                             diagnosticsEnabled = body.diagnosticsEnabled,
                             testNumber = body.testNumber
                         )

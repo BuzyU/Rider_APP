@@ -92,13 +92,13 @@ class NotificationService {
 
     async sendConvoyEnded(userIds, roomName, roomId = '') {
         if (!Array.isArray(userIds) || userIds.length === 0) return { sentCount: 0 }
+        // Data-only high-priority FCM so Android FcmService.onMessageReceived() always runs
+        // in foreground, background, and killed states to clear ActiveRideRepository and notify.
         const payload = {
-            notification: {
-                title: 'Ride ended',
-                body: `${roomName} was ended by the host`
-            },
             data: {
                 type: 'CONVOY_ENDED',
+                title: 'Ride ended',
+                body: `${roomName} was ended by the host`,
                 roomId: String(roomId || ''),
                 roomName: String(roomName || ''),
                 convoyName: String(roomName || ''),
@@ -135,13 +135,13 @@ class NotificationService {
         if (!Array.isArray(userIds) || userIds.length === 0) {
             return { sent: false, recipientsCount: 0, delivered: 0, undeliverable: 0, reason: 'NO_RECIPIENTS' }
         }
+        // Data-only high-priority FCM so Android FcmService.onMessageReceived() always runs
+        // in background/killed states to trigger full-screen EmergencyAlertActivity + alarm sound.
         const payload = {
-            notification: {
-                title: 'EMERGENCY SOS',
-                body: `${senderName || 'A rider'} sent an emergency SOS alert!`
-            },
             data: {
                 type: 'EMERGENCY',
+                title: 'EMERGENCY SOS',
+                body: `${senderName || 'A rider'} sent an emergency SOS alert!`,
                 alertId: String(alertId || ''),
                 alertType: String(alertType),
                 lat: String(lat ?? ''),

@@ -19,6 +19,7 @@ class CadenceTimeoutPolicy(
 
     @Synchronized
     fun onCadenceChanged(newCadence: MeshCadence) {
+        if (newCadence == currentCadence) return
         val prevDirect = directTimeoutMs()
         val prevRemote = remoteReportTimeoutMs()
         val nextDirect = directFor(newCadence)

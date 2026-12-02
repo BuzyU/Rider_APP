@@ -12,11 +12,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 /**
  * Stage 3 Health Signals Provider.
@@ -44,11 +52,14 @@ class LocalHealthSignalsProvider(
     private var lastInterfaceChangeMs: Long = 0L
     private var watcherJob: kotlinx.coroutines.Job? = null
 
+    private val interfaceChangeEpoch = AtomicLong(0L)
+
     fun startWatching() {
         if (watcherJob?.isActive == true) return
         watcherJob = watcherScope.launch {
             validatedSource?.validatedFlow?.collect {
                 lastInterfaceChangeMs = clock.nowMs()
+                interfaceChangeEpoch.incrementAndGet()
                 lastProbeTimeMs = 0L
             }
         }
@@ -107,22 +118,27 @@ class LocalHealthSignalsProvider(
                 if (now - lastProbeTimeMs >= intervalMs &&
                     probeInFlight.compareAndSet(false, true)
                 ) {
+                    val launchedEpoch = interfaceChangeEpoch.get()
                     lastProbeTimeMs = now
                     watcherScope.launch {
                         try {
                             val ok = healthProbe?.invoke() ?: executeActiveProbe()
-                            if (ok) {
-                                consecutiveProbeFailures = 0
-                                lastProbeResult = true
-                            } else {
-                                consecutiveProbeFailures += 1
-                                lastProbeResult = consecutiveProbeFailures < 2
+                            if (interfaceChangeEpoch.get() == launchedEpoch) {
+                                if (ok) {
+                                    consecutiveProbeFailures = 0
+                                    lastProbeResult = true
+                                } else {
+                                    consecutiveProbeFailures += 1
+                                    lastProbeResult = consecutiveProbeFailures < 2
+                                }
                             }
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (_: Exception) {
-                            consecutiveProbeFailures += 1
-                            lastProbeResult = consecutiveProbeFailures < 2
+                            if (interfaceChangeEpoch.get() == launchedEpoch) {
+                                consecutiveProbeFailures += 1
+                                lastProbeResult = consecutiveProbeFailures < 2
+                            }
                         } finally {
                             probeInFlight.set(false)
                         }
@@ -142,29 +158,46 @@ class LocalHealthSignalsProvider(
                 consecutiveProbeFailures = 0
                 lastProbeTimeMs = 0L
             }
+            val epochBeforeProbe = interfaceChangeEpoch.get()
             if (lastProbeTimeMs == 0L) {
-                lastProbeTimeMs = now
                 val result = withContext(probeDispatcher) {
-                    healthProbe?.invoke() ?: executeActiveProbe()
+                    if (healthProbe != null) {
+                        healthProbe.invoke()
+                    } else {
+                        executeActiveProbeCancellable()
+                    }
+                }
+                if (interfaceChangeEpoch.get() == epochBeforeProbe) {
+                    lastProbeTimeMs = now
                 }
                 lastProbeResult = result
                 consecutiveProbeFailures = if (result) 0 else consecutiveProbeFailures + 1
                 result
-            } else if (fastProbeMode) {
-                if (now - lastProbeTimeMs >= MeshConfig.FAST_PROBE_THROTTLE_MS &&
+            } else if (fastProbeMode || healthProbe == null) {
+                val intervalMs = if (fastProbeMode) MeshConfig.FAST_PROBE_THROTTLE_MS else 5_000L
+                if (now - lastProbeTimeMs >= intervalMs &&
                     probeInFlight.compareAndSet(false, true)
                 ) {
+                    val launchedEpoch = interfaceChangeEpoch.get()
                     lastProbeTimeMs = now
                     watcherScope.launch {
                         try {
-                            val ok = healthProbe?.invoke() ?: executeActiveProbe()
-                            lastProbeResult = ok
-                            consecutiveProbeFailures = if (ok) 0 else consecutiveProbeFailures + 1
+                            val ok = if (healthProbe != null) {
+                                healthProbe.invoke()
+                            } else {
+                                executeActiveProbeCancellable()
+                            }
+                            if (interfaceChangeEpoch.get() == launchedEpoch) {
+                                lastProbeResult = ok
+                                consecutiveProbeFailures = if (ok) 0 else consecutiveProbeFailures + 1
+                            }
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (_: Exception) {
-                            lastProbeResult = false
-                            consecutiveProbeFailures += 1
+                            if (interfaceChangeEpoch.get() == launchedEpoch) {
+                                lastProbeResult = false
+                                consecutiveProbeFailures += 1
+                            }
                         } finally {
                             probeInFlight.set(false)
                         }
@@ -174,7 +207,7 @@ class LocalHealthSignalsProvider(
             } else if (now - lastProbeTimeMs >= 5_000L) {
                 lastProbeTimeMs = now
                 val result = withContext(probeDispatcher) {
-                    healthProbe?.invoke() ?: executeActiveProbe()
+                    healthProbe.invoke()
                 }
                 lastProbeResult = result
                 consecutiveProbeFailures = if (result) 0 else consecutiveProbeFailures + 1
@@ -200,15 +233,28 @@ class LocalHealthSignalsProvider(
         )
     }
 
-    private fun executeActiveProbe(): Boolean = runCatching {
-        val req = Request.Builder()
-            .url(buildHealthUrl(Constants.BASE_URL))
-            .head()
-            .build()
-        probeClient.newCall(req).execute().use { response ->
-            response.isSuccessful
-        }
-    }.getOrDefault(false)
+    private suspend fun executeActiveProbeCancellable(): Boolean =
+        withTimeoutOrNull(MeshConfig.HEALTH_PROBE_TIMEOUT_MS + 300L) {
+            suspendCancellableCoroutine { cont ->
+                val req = Request.Builder()
+                    .url(buildHealthUrl(Constants.BASE_URL))
+                    .head()
+                    .build()
+                val call = probeClient.newCall(req)
+                cont.invokeOnCancellation { runCatching { call.cancel() } }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                    override fun onResponse(call: Call, response: Response) {
+                        val ok = response.use { it.isSuccessful }
+                        if (cont.isActive) cont.resume(ok)
+                    }
+                })
+            }
+        } ?: false
+
+    private suspend fun executeActiveProbe(): Boolean = executeActiveProbeCancellable()
 
     companion object {
         fun buildHealthUrl(baseUrl: String = Constants.BASE_URL): String =

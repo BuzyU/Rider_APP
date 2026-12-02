@@ -175,8 +175,9 @@ class VoiceSessionCoordinator(
                 }
             }
             if (!audioOwnershipArbiter.handoffLiveKitToOfflineMesh { }) return@withLock false
-            val ok = runCatchingCancellable { mesh.enableAudio() }.getOrElse { EnableAudioResult.Failure(EnableAudioResult.Failure.Code.UNEXPECTED, it.javaClass.simpleName) } is EnableAudioResult.Success &&
-                meshTransport.micState.value != MicState.HARDWARE_BUSY
+            val enableRes = runCatchingCancellable { mesh.enableAudio() }
+                .getOrElse { EnableAudioResult.Failure(EnableAudioResult.Failure.Code.UNEXPECTED, it.javaClass.simpleName) }
+            val ok = enableRes is EnableAudioResult.Success
             if (!ok) return@withLock false
             _activeKind.value = PeerTransportKind.OFFLINE_MESH
             _activeTransport.value = meshTransport

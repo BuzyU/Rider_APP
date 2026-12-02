@@ -176,6 +176,8 @@ class InvitesInboxViewModel private constructor(
                                 livekitUrl = body.livekitUrl,
                                 roomId = body.roomId ?: invite.roomId,
                                 roomName = body.roomName ?: invite.room.name,
+                                lkRoomName = body.lkRoomName,
+                                offlineBackupCode = body.offlineBackupCode,
                                 diagnosticsEnabled = body.diagnosticsEnabled,
                                 testNumber = body.testNumber
                             )

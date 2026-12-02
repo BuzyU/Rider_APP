@@ -74,6 +74,8 @@ class OfflineAudioPlayback(
     @Volatile
     private var deafened: Boolean = false
     @Volatile
+    private var duckingActive: Boolean = false
+    @Volatile
     private var sessionGeneration: Long = 0L
     private var playbackScope: CoroutineScope? = null
     private var dedicatedDispatcher: ExecutorCoroutineDispatcher? = null
@@ -87,6 +89,10 @@ class OfflineAudioPlayback(
 
     fun setDeafened(deafened: Boolean) {
         this.deafened = deafened
+    }
+
+    fun setDucking(ducking: Boolean) {
+        this.duckingActive = ducking
     }
 
     @Synchronized
@@ -202,7 +208,24 @@ class OfflineAudioPlayback(
                     val hadMidTalkspurt = jitterManager.hadMidTalkspurtConcealment()
                     val toWrite = if (mixed != null && !isDeaf) {
                         consecutiveSilentTicks = 0
-                        rxProcessor.processFrame(mixed, inPlace = false)
+                        val processed = rxProcessor.processFrame(mixed, inPlace = false)
+                        if (duckingActive) {
+                            // Apply -12 dB (0.25x) ducking AFTER rxProcessor so AGC never counteracts it
+                            val ducked = processed.copyOf()
+                            var i = 0
+                            while (i + 1 < ducked.size) {
+                                val lo = ducked[i].toInt() and 0xFF
+                                val hi = ducked[i + 1].toInt()
+                                val sample = ((hi shl 8) or lo).toShort().toInt()
+                                val scaled = sample shr 2
+                                ducked[i] = (scaled and 0xFF).toByte()
+                                ducked[i + 1] = ((scaled ushr 8) and 0xFF).toByte()
+                                i += 2
+                            }
+                            ducked
+                        } else {
+                            processed
+                        }
                     } else {
                         consecutiveSilentTicks++
                         // 2-frame grace before resetting RX fade-in so a single 20 ms buffering gap doesn't chop speech

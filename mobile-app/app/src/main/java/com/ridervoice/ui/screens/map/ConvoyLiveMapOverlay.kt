@@ -136,11 +136,13 @@ fun ConvoyRoomWithMapHost(
         state.route?.destinationName,
         state.route?.meetupPoint
     ) {
+        viewModel.refreshTrackingIfPermitted()
         viewModel.refreshRoute(roomName)
     }
 
     LaunchedEffect(isMapOpen) {
         if (isMapOpen) {
+            viewModel.refreshTrackingIfPermitted()
             viewModel.refreshRoute(roomName)
         }
     }
@@ -184,7 +186,7 @@ fun ConvoyRoomWithMapHost(
             ConvoyLiveMapScreen(
                 roomName = roomName,
                 state = state,
-                isOfflineMeshActive = isOfflineMeshActive,
+                isOfflineMeshActive = isOfflineMeshActive || state.isOfflineMeshActive,
                 isPreStartLobby = false,
                 onBackToVoice = { isMapOpen = false },
                 onSelectRider = { viewModel.selectRider(it) },
@@ -1030,21 +1032,39 @@ private fun HostedRouteBanner(
         route.destinationName?.takeIf { it.isNotBlank() }
     ).distinct().joinToString(" → ")
 
-    val activeMeters = if (isPreStartLobby && route.distanceToMeetupMeters != null) {
-        route.distanceToMeetupMeters
-    } else {
-        route.distanceToDestinationMeters ?: route.distanceMeters
+    val isLeg1Active = route.legState == RouteLegState.TO_START ||
+        (route.legState == RouteLegState.OFF_ROUTE && route.preOffRouteState == RouteLegState.TO_START)
+
+    // Prioritize live countdown distance over static initial route fetch distance (F-02)
+    val activeMeters = when {
+        isLeg1Active -> route.activeLegTargetMeters ?: route.distanceToMeetupMeters ?: route.leg1DistanceMeters
+        isPreStartLobby && route.distanceToMeetupMeters != null -> route.distanceToMeetupMeters
+        else -> route.distanceToDestinationMeters ?: route.distanceMeters
+    }
+    val activeDurationMin = when {
+        isLeg1Active -> {
+            val baseMin = route.leg1EstimatedDurationMin
+            val baseDist = route.leg1DistanceMeters
+            val liveDist = route.activeLegTargetMeters ?: route.distanceToMeetupMeters
+            if (baseMin != null && baseMin > 0 && baseDist != null && baseDist > 0 && liveDist != null) {
+                ((baseMin.toDouble() * liveDist.toDouble() / baseDist.toDouble()).roundToInt()).coerceAtLeast(1)
+            } else {
+                baseMin
+            }
+        }
+        isPreStartLobby && route.distanceToMeetupMeters != null -> route.leg1EstimatedDurationMin
+        else -> route.estimatedDurationMin
     }
 
     val etaParts = buildList {
-        if (isPreStartLobby && route.distanceToMeetupMeters != null) {
-            val km = ((route.distanceToMeetupMeters / 100.0).roundToInt() / 10.0).toString()
+        if ((isPreStartLobby || isLeg1Active) && activeMeters != null && activeMeters > 0) {
+            val km = ((activeMeters / 100.0).roundToInt() / 10.0).toString()
             add(stringResource(R.string.map_meetup_distance_label, km))
         } else if (activeMeters != null && activeMeters > 0) {
             val km = ((activeMeters / 100.0).roundToInt() / 10.0).toString()
             add("$km km")
         }
-        route.estimatedDurationMin?.takeIf { it > 0 }?.let { mins ->
+        activeDurationMin?.takeIf { it > 0 }?.let { mins ->
             add("~$mins min")
         }
     }.joinToString(" · ")
@@ -1080,15 +1100,18 @@ private fun HostedRouteBanner(
     }
 
     val subtitleText = buildList {
-        if (isPreStartLobby) {
-            add(stringResource(R.string.map_lobby_meetup_banner_hint))
-        } else if (!localizedLegInstruction.isNullOrBlank()) {
+        if (!localizedLegInstruction.isNullOrBlank()) {
             add(localizedLegInstruction)
+        } else if (isPreStartLobby) {
+            add(stringResource(R.string.map_lobby_meetup_banner_hint))
         }
         if (etaParts.isNotBlank()) add(etaParts)
     }.joinToString(" · ").ifBlank { stringResource(R.string.map_route_resolving_hint) }
 
     val hasMeetupTarget = (route.meetupLatLng ?: route.originLatLng) != null
+
+    val showMeetupBtn = hasMeetupTarget && (isPreStartLobby || route.meetupLatLng != null || isLeg1Active || route.legState == RouteLegState.AT_START)
+    val showDestBtn = route.destinationLatLng != null
 
     Surface(
         shape = RoundedCornerShape(RvRadius.md),
@@ -1099,143 +1122,160 @@ private fun HostedRouteBanner(
             .fillMaxWidth()
             .testTag("map_hosted_route_banner")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = RvSpacing.md, vertical = RvSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(RvSpacing.sm)
+            verticalArrangement = Arrangement.spacedBy(RvSpacing.xs)
         ) {
-            Icon(
-                imageVector = RvIcons.Map,
-                contentDescription = null,
-                tint = Pop,
-                modifier = Modifier.size(18.dp)
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(RvSpacing.sm)
             ) {
-                val legBadgeText = when (route.legState) {
-                    RouteLegState.TO_START -> if (route.isApproximateLeg1) {
-                        stringResource(R.string.map_leg_to_start_approx)
-                    } else {
-                        stringResource(R.string.map_leg_to_start)
+                Icon(
+                    imageVector = RvIcons.Map,
+                    contentDescription = null,
+                    tint = Pop,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    val legBadgeText = when (route.legState) {
+                        RouteLegState.TO_START -> if (route.isApproximateLeg1) {
+                            stringResource(R.string.map_leg_to_start_approx)
+                        } else {
+                            stringResource(R.string.map_leg_to_start)
+                        }
+                        RouteLegState.AT_START -> stringResource(R.string.map_leg_at_start)
+                        RouteLegState.TO_DEST -> stringResource(R.string.map_leg_to_dest)
+                        RouteLegState.OFF_ROUTE -> stringResource(R.string.map_leg_off_route)
+                        RouteLegState.ARRIVED -> stringResource(R.string.map_leg_arrived)
+                        RouteLegState.NO_ROUTE -> null
                     }
-                    RouteLegState.AT_START -> stringResource(R.string.map_leg_at_start)
-                    RouteLegState.TO_DEST -> stringResource(R.string.map_leg_to_dest)
-                    RouteLegState.OFF_ROUTE -> stringResource(R.string.map_leg_off_route)
-                    RouteLegState.ARRIVED -> stringResource(R.string.map_leg_arrived)
-                    RouteLegState.NO_ROUTE -> null
-                }
-                if (legBadgeText != null || route.gpsLost) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(RvSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (legBadgeText != null) {
-                            val badgeColor = when (route.legState) {
-                                RouteLegState.OFF_ROUTE -> StatusWarn
-                                RouteLegState.TO_START -> StatusWarn
-                                RouteLegState.AT_START, RouteLegState.ARRIVED -> Moss
-                                else -> Pop
+                    if (legBadgeText != null || route.gpsLost) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(RvSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (legBadgeText != null) {
+                                val badgeColor = when (route.legState) {
+                                    RouteLegState.OFF_ROUTE -> StatusWarn
+                                    RouteLegState.TO_START -> StatusWarn
+                                    RouteLegState.AT_START, RouteLegState.ARRIVED -> Moss
+                                    else -> Pop
+                                }
+                                Text(
+                                    text = legBadgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = badgeColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("map_route_leg_badge")
+                                )
                             }
-                            Text(
-                                text = legBadgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("map_route_leg_badge")
-                            )
-                        }
-                        if (route.gpsLost) {
-                            Text(
-                                text = stringResource(R.string.map_leg_gps_lost),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = StatusWarn,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("map_route_gps_lost_badge")
-                            )
+                            if (route.gpsLost) {
+                                Text(
+                                    text = stringResource(R.string.map_leg_gps_lost),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StatusWarn,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.testTag("map_route_gps_lost_badge")
+                                )
+                            }
                         }
                     }
+                    Text(
+                        text = routeText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isPreStartLobby) StatusWarn else Moss,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text(
-                    text = routeText,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitleText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isPreStartLobby) StatusWarn else Moss,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-            if (hasMeetupTarget && (isPreStartLobby || route.meetupLatLng != null)) {
-                val meetupCd = stringResource(R.string.cd_focus_route_meetup)
-                Surface(
-                    onClick = onFocusMeetupClick,
-                    shape = RoundedCornerShape(RvRadius.pill),
-                    color = StatusWarnContainer,
-                    contentColor = StatusWarn,
-                    border = BorderStroke(1.dp, StatusWarn.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .heightIn(min = RvTouchTarget.min)
-                        .testTag("map_route_meetup_btn")
-                        .semantics { contentDescription = meetupCd }
+            if (showMeetupBtn || showDestBtn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(RvSpacing.sm, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = RvSpacing.sm, vertical = RvSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.map_route_meetup_cta),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                    if (showMeetupBtn) {
+                        val meetupCd = stringResource(R.string.cd_focus_route_meetup)
+                        Surface(
+                            onClick = onFocusMeetupClick,
+                            shape = RoundedCornerShape(RvRadius.pill),
+                            color = StatusWarnContainer,
+                            contentColor = StatusWarn,
+                            border = BorderStroke(1.dp, StatusWarn.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .heightIn(min = RvTouchTarget.min)
+                                .testTag("map_route_meetup_btn")
+                                .semantics { contentDescription = meetupCd }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = RvSpacing.md, vertical = RvSpacing.xs),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.map_route_meetup_cta),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
-                }
-            }
-            if (route.destinationLatLng != null) {
-                val navRouteCd = stringResource(R.string.cd_focus_route_dest)
-                Surface(
-                    onClick = onNavigateClick,
-                    shape = RoundedCornerShape(RvRadius.pill),
-                    color = PopContainer,
-                    contentColor = Pop,
-                    border = BorderStroke(1.dp, Pop.copy(alpha = 0.25f)),
-                    modifier = Modifier
-                        .heightIn(min = RvTouchTarget.min)
-                        .testTag("map_route_directions_btn")
-                        .semantics { contentDescription = navRouteCd }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = RvSpacing.md, vertical = RvSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(RvSpacing.xs)
-                    ) {
-                        Icon(
-                            imageVector = RvIcons.LocationOn,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.map_route_show_dest_cta),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                    if (showDestBtn) {
+                        val navRouteCd = stringResource(R.string.cd_focus_route_dest)
+                        Surface(
+                            onClick = onNavigateClick,
+                            shape = RoundedCornerShape(RvRadius.pill),
+                            color = PopContainer,
+                            contentColor = Pop,
+                            border = BorderStroke(1.dp, Pop.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .heightIn(min = RvTouchTarget.min)
+                                .testTag("map_route_directions_btn")
+                                .semantics { contentDescription = navRouteCd }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = RvSpacing.md, vertical = RvSpacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(RvSpacing.xs)
+                            ) {
+                                Icon(
+                                    imageVector = RvIcons.LocationOn,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.map_route_show_dest_cta),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1262,7 +1302,8 @@ private fun ConvoyGoogleMapViewport(
         )
     }
     var hasPerformedInitialFit by remember { mutableStateOf(false) }
-    var hasFittedAsyncRoute by remember { mutableStateOf(false) }
+    var hasFittedLeg2Route by remember { mutableStateOf(false) }
+    var hasFittedLeg1Route by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val youLabel = stringResource(R.string.map_rider_you_label)
@@ -1302,15 +1343,20 @@ private fun ConvoyGoogleMapViewport(
         }
     }
 
-    // Re-frame bounds smoothly once asynchronous road polyline or destination coordinates finish loading.
+    // Re-frame bounds smoothly once asynchronous Leg 2 or Leg 1 road geometry finishes loading (F-05: separate latches).
     LaunchedEffect(
         state.route?.destinationLatLng,
         state.route?.meetupLatLng,
-        state.route?.polylinePoints?.size
+        state.route?.polylinePoints?.size,
+        state.route?.leg1PolylinePoints?.size
     ) {
-        val hasRouteGeometry = (state.route?.polylinePoints?.size ?: 0) >= 2 || state.route?.destinationLatLng != null
-        if (!hasFittedAsyncRoute && hasRouteGeometry && state.selectedRiderId == null && !state.isFollowingSelf) {
-            hasFittedAsyncRoute = true
+        val hasLeg2 = (state.route?.polylinePoints?.size ?: 0) >= 2 || state.route?.destinationLatLng != null
+        val hasLeg1 = (state.route?.leg1PolylinePoints?.size ?: 0) >= 2
+        val shouldFitLeg2 = !hasFittedLeg2Route && hasLeg2
+        val shouldFitLeg1 = !hasFittedLeg1Route && hasLeg1
+        if ((shouldFitLeg2 || shouldFitLeg1) && state.selectedRiderId == null && !state.isFollowingSelf) {
+            if (shouldFitLeg2) hasFittedLeg2Route = true
+            if (shouldFitLeg1) hasFittedLeg1Route = true
             animateCameraToConvoy(cameraPositionState, state.ridersWithLocation, state.route)
         }
     }
@@ -1336,9 +1382,16 @@ private fun ConvoyGoogleMapViewport(
         }
     }
 
-    // Focus Meet-up / Starting Point pin cleanly inside our app.
+    // Focus Starting Point (on Leg 1) or Meet-up pin cleanly inside our app.
     LaunchedEffect(state.focusMeetupSignal) {
-        val meetupLatLng = state.route?.meetupLatLng ?: state.route?.originLatLng
+        val route = state.route
+        val isLeg1 = route?.legState == RouteLegState.TO_START ||
+            (route?.legState == RouteLegState.OFF_ROUTE && route.preOffRouteState == RouteLegState.TO_START)
+        val meetupLatLng = if (isLeg1) {
+            route?.originLatLng ?: route?.meetupLatLng
+        } else {
+            route?.meetupLatLng ?: route?.originLatLng
+        }
         if (state.focusMeetupSignal > 0 && meetupLatLng != null) {
             cameraPositionState.animate(
                 update = CameraUpdateFactory.newLatLngZoom(
@@ -1436,18 +1489,23 @@ private fun ConvoyGoogleMapViewport(
                 if (activeRoute.leg1PolylinePoints.size >= 2) {
                     Polyline(
                         points = activeRoute.leg1PolylinePoints,
+                        color = routeOutlineColor.copy(alpha = 0.50f),
+                        width = 18f,
+                        zIndex = 0.85f
+                    )
+                    Polyline(
+                        points = activeRoute.leg1PolylinePoints,
                         color = StatusWarn,
-                        width = 10f,
-                        pattern = listOf(Dash(24f), Gap(12f)),
-                        zIndex = 0.75f
+                        width = 12f,
+                        zIndex = 0.95f
                     )
                 } else if (activeRoute.isApproximateLeg1 && selfLatLngNow != null && startTarget != null) {
                     Polyline(
                         points = listOf(selfLatLngNow, startTarget),
                         color = StatusWarn,
-                        width = 8f,
+                        width = 9f,
                         pattern = listOf(Dash(18f), Gap(14f)),
-                        zIndex = 0.75f
+                        zIndex = 0.85f
                     )
                 }
             }
@@ -1465,8 +1523,9 @@ private fun ConvoyGoogleMapViewport(
                     zIndex = 0.6f
                 )
             } else {
+                val hasExplicitStartName = !activeRoute.originName.isNullOrBlank() || !activeRoute.meetupPoint.isNullOrBlank()
                 val guidePoints = listOfNotNull(
-                    activeRoute.originLatLng ?: selfLatLngNow,
+                    activeRoute.originLatLng ?: if (!hasExplicitStartName) selfLatLngNow else null,
                     activeRoute.meetupLatLng,
                     activeRoute.destinationLatLng
                 ).distinct()

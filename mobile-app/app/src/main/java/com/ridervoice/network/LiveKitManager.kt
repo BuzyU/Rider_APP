@@ -97,7 +97,7 @@ class LiveKitManager @Inject constructor(
     }
 
     private var room: Room? = null
-    private var localAudioTrack: LocalAudioTrack? = null
+    @Volatile private var localAudioTrack: LocalAudioTrack? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var republishJob: Job? = null
 
@@ -142,25 +142,77 @@ class LiveKitManager @Inject constructor(
     @Volatile var silentProbeMode: Boolean = false
         private set
 
+    @Volatile private var roomIdentityVerified: Boolean = false
+    @Volatile private var duckingActive: Boolean = false
+    @Volatile private var announcedRideStarted: Boolean = false
+    private val networkRestoreLock = Any()
+    @Volatile private var networkRestoreJob: Job? = null
+    @Volatile private var promoteJob: Job? = null
+
+    private fun currentRemoteVolume(): Double = when {
+        _deafened.value -> 0.0
+        duckingActive -> 0.25
+        else -> 1.0
+    }
+
+    /** Temporarily ducks remote LiveKit voice volume while a local voice announcement plays. */
+    fun setDucking(active: Boolean) {
+        if (duckingActive == active) return
+        duckingActive = active
+        ensureRemoteAudioTracksEnabled()
+    }
+
     fun setSilentProbeMode(enabled: Boolean) {
         silentProbeMode = enabled
         if (enabled) {
             // Release hardware mic/routing ownership immediately while preserving the room session for recovery.
+            promoteJob?.cancel()
+            promoteJob = null
             deviceJob?.cancel()
             deviceJob = null
             republishJob?.cancel()
             republishJob = null
+            pendingRouteDevice = null
+            pendingRouteRepublishJob?.cancel()
+            pendingRouteRepublishJob = null
+            isPttPressed = false
+            voiceGateOpen = false
+            txGateBusy.value = false
+            voxEngine.setRemotePlaybackActive(false)
             voxEngine.stop()
             audioDeviceRouter.stop()
-            localAudioTrack?.let { old ->
-                scope.launch {
-                    runCatching { room?.localParticipant?.unpublishTrack(old) }
-                }
-                runCatching { old.stop() }
-            }
+            silenceRemoteAudioTracks()
+            val existingTrack = localAudioTrack
             localAudioTrack = null
             lastOptions = null
             _isMicEnabled.value = false
+            existingTrack?.let { old ->
+                old.enabled = false
+                runCatching { old.stopPrewarm() }
+                runCatching { old.stop() }
+            }
+            // Always serialize teardown on publishMutex even if existingTrack was null so any
+            // in-flight publishAudioTrack() that finishes concurrently is cleaned up immediately.
+            scope.launch {
+                publishMutex.withLock {
+                    existingTrack?.let { old ->
+                        runCatching { room?.localParticipant?.unpublishTrack(old) }
+                        runCatching { old.dispose() }
+                    }
+                    if (silentProbeMode) {
+                        localAudioTrack?.let { lateTrack ->
+                            lateTrack.enabled = false
+                            runCatching { room?.localParticipant?.unpublishTrack(lateTrack) }
+                            runCatching { lateTrack.stopPrewarm() }
+                            runCatching { lateTrack.stop() }
+                            runCatching { lateTrack.dispose() }
+                            localAudioTrack = null
+                        }
+                        _isMicEnabled.value = false
+                        silenceRemoteAudioTracks()
+                    }
+                }
+            }
         }
     }
 
@@ -168,7 +220,8 @@ class LiveKitManager @Inject constructor(
         silentProbeMode = false
         if (_connectionState.value != ConnectionState.CONNECTED) return
         val sessionId = currentSessionId
-        scope.launch {
+        promoteJob?.cancel()
+        promoteJob = scope.launch {
             if (silentProbeMode || _connectionState.value != ConnectionState.CONNECTED || sessionId != currentSessionId) return@launch
             startAudioRoutingAndCollectors()
             withTimeoutOrNull(5000) {
@@ -178,22 +231,36 @@ class LiveKitManager @Inject constructor(
             }
             if (silentProbeMode || _connectionState.value != ConnectionState.CONNECTED || sessionId != currentSessionId) return@launch
             publishAudioTrack(audioDeviceRouter.activeDevice.value, force = true)
+            if (silentProbeMode || _connectionState.value != ConnectionState.CONNECTED || sessionId != currentSessionId) return@launch
             ensureRemoteAudioTracksEnabled()
-            startVoxSafely()
+            startVoxSafely(sessionId)
         }
     }
 
     private fun startAudioRoutingAndCollectors() {
         audioDeviceRouter.start()
         voxEngine.onMicStateChange = { open -> onVoiceGate(open) }
+        voxEngine.onPttOverrideCleared = {
+            isPttPressed = false
+            txGateBusy.value = voiceGateOpen
+        }
         audioDeviceRouter.onFocusRegained = { restartVox() }
 
+        var lastBtConnected = audioDeviceRouter.activeDevice.value is AudioDevice.BluetoothSco
         deviceJob?.cancel()
         deviceJob = audioDeviceRouter.activeDevice
             .drop(1)
             .distinctUntilChanged()
             .debounce(400)
             .onEach { device ->
+                val isBtNow = device is AudioDevice.BluetoothSco
+                if (isBtNow != lastBtConnected) {
+                    lastBtConnected = isBtNow
+                    voiceAnnouncementManager?.announce(
+                        com.ridervoice.announcements.AnnouncementEvent.BluetoothChanged(connected = isBtNow),
+                        isDeafened = _deafened.value
+                    )
+                }
                 scope.launch {
                     applyRouteOptions(device)
                     voxEngine.updatePreferredDevice()
@@ -323,16 +390,30 @@ class LiveKitManager @Inject constructor(
 
         val token = try {
             tokenProvider()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            if (sessionId == currentSessionId && _connectionState.value == ConnectionState.CONNECTING) {
+                _connectionState.value = ConnectionState.DISCONNECTED
+            }
+            throw ce
         } catch (e: Exception) {
             com.ridervoice.utils.RvLog.e(TAG, "Failed to retrieve token: ${e.message}")
             if (sessionId == currentSessionId) {
-                abortConnection(
-                    sessionId = sessionId,
-                    fault = com.ridervoice.state.RoomFault.TransientNetwork(
-                        message = "Failed to retrieve token: ${e.message}",
-                        cause = e
+                val msg = e.message ?: ""
+                val terminalMembershipError = msg.contains("REMOVED", ignoreCase = true) ||
+                    msg.contains("NOT_A_MEMBER", ignoreCase = true) ||
+                    msg.contains("ENDED", ignoreCase = true)
+                if (silentProbeMode && !terminalMembershipError) {
+                    // Never destroy an active offline ride on a transient silent-probe token failure.
+                    _connectionState.value = ConnectionState.FAILED
+                } else {
+                    abortConnection(
+                        sessionId = sessionId,
+                        fault = com.ridervoice.state.RoomFault.TransientNetwork(
+                            message = "Failed to retrieve token: ${e.message}",
+                            cause = e
+                        )
                     )
-                )
+                }
             }
             return
         }
@@ -365,6 +446,8 @@ class LiveKitManager @Inject constructor(
                             break
                         }
                     }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
                     com.ridervoice.utils.RvLog.w(TAG, "getLobbyStatus attempt $attempt failed: ${e.message}")
                 }
@@ -377,15 +460,22 @@ class LiveKitManager @Inject constructor(
         // P0-A: Fail-closed if expected canonical identity cannot be verified
         if (expected.isNullOrBlank()) {
             com.ridervoice.utils.RvLog.e(TAG, "Cannot verify room identity: unable to resolve canonical lkRoomName for roomId '$currRoomId'")
-            abortConnection(
-                sessionId = sessionId,
-                fault = com.ridervoice.state.RoomFault.ConfirmedRoomMismatch(
-                    intendedRoomId = currRoomId,
-                    expectedLkRoomName = null,
-                    actualRoomName = null,
-                    reason = "Unable to resolve canonical room identity for roomId '$currRoomId'"
+            if (silentProbeMode) {
+                // Never destroy an active offline ride on a transient silent-probe lookup failure.
+                if (sessionId == currentSessionId) {
+                    _connectionState.value = ConnectionState.FAILED
+                }
+            } else {
+                abortConnection(
+                    sessionId = sessionId,
+                    fault = com.ridervoice.state.RoomFault.ConfirmedRoomMismatch(
+                        intendedRoomId = currRoomId,
+                        expectedLkRoomName = null,
+                        actualRoomName = null,
+                        reason = "Unable to resolve canonical room identity for roomId '$currRoomId'"
+                    )
                 )
-            )
+            }
             return
         }
 
@@ -461,6 +551,7 @@ class LiveKitManager @Inject constructor(
             room = newRoom
             eventsJob = scope.launch { newRoom.events.collect { event -> handleEvent(event) } }
 
+            roomIdentityVerified = false
             // Connect with autoSubscribe = false (Prompt 4.D)
             newRoom.connect(
                 url = url,
@@ -489,6 +580,7 @@ class LiveKitManager @Inject constructor(
                 )
                 return
             }
+            roomIdentityVerified = true
 
             if (sessionId != currentSessionId) {
                 runCatching { newRoom.disconnect() }
@@ -523,24 +615,70 @@ class LiveKitManager @Inject constructor(
             updateParticipantList()
             if (!silentProbeMode) {
                 voiceAnnouncementManager?.warmUpCommonPhrases()
+                if (!announcedRideStarted) {
+                    announcedRideStarted = true
+                    voiceAnnouncementManager?.announce(
+                        com.ridervoice.announcements.AnnouncementEvent.RideStarted,
+                        isDeafened = _deafened.value
+                    )
+                }
                 ensureRemoteAudioTracksEnabled()
-                startVoxSafely()
+                startVoxSafely(sessionId)
             }
 
         } catch (ce: kotlinx.coroutines.CancellationException) {
+            if (sessionId == currentSessionId) {
+                promoteJob?.cancel()
+                promoteJob = null
+                deviceJob?.cancel()
+                deviceJob = null
+                republishJob?.cancel()
+                republishJob = null
+                pendingRouteDevice = null
+                pendingRouteRepublishJob?.cancel()
+                pendingRouteRepublishJob = null
+                eventsJob?.cancel()
+                eventsJob = null
+                isPttPressed = false
+                voiceGateOpen = false
+                txGateBusy.value = false
+                voxEngine.setRemotePlaybackActive(false)
+                voxEngine.stop()
+                audioDeviceRouter.stop()
+                val oldTrack = localAudioTrack
+                localAudioTrack = null
+                lastOptions = null
+                _isMicEnabled.value = false
+                oldTrack?.let { old ->
+                    old.enabled = false
+                    runCatching { old.stopPrewarm() }
+                    runCatching { old.stop() }
+                    runCatching { old.dispose() }
+                }
+                runCatching { room?.disconnect() }
+                runCatching { room?.release() }
+                room = null
+                roomIdentityVerified = false
+                _connectionState.value = ConnectionState.DISCONNECTED
+            }
             throw ce
         } catch (e: Exception) {
-            com.ridervoice.utils.RvLog.w("LK", "state=FAILED reason=${e.message} attempt=$reconnectAttempts room=$currentRoomId")
-            _connectionState.value = ConnectionState.FAILED
-            scheduleReconnect()
+            if (sessionId == currentSessionId) {
+                com.ridervoice.utils.RvLog.w("LK", "state=FAILED reason=${e.message} attempt=$reconnectAttempts room=$currentRoomId")
+                _connectionState.value = ConnectionState.FAILED
+                scheduleReconnect()
+            }
         }
     }
 
-    private suspend fun startVoxSafely() {
+    private suspend fun startVoxSafely(sessionId: Long = currentSessionId) {
+        if (silentProbeMode || _connectionState.value != ConnectionState.CONNECTED || sessionId != currentSessionId) return
         withTimeoutOrNull(5000) {
             audioDeviceRouter.routerState.first { it == RouterState.ACTIVE }
         }
+        if (silentProbeMode || _connectionState.value != ConnectionState.CONNECTED || sessionId != currentSessionId) return
         delay(150)
+        if (silentProbeMode || _connectionState.value != ConnectionState.CONNECTED || sessionId != currentSessionId) return
         try {
             voxEngine.start()
         } catch (e: Exception) {
@@ -567,6 +705,13 @@ class LiveKitManager @Inject constructor(
         scope.launch { applyMic() }
     }
 
+    fun announceMicState(muted: Boolean, isDeafened: Boolean = _deafened.value) {
+        voiceAnnouncementManager?.announce(
+            com.ridervoice.announcements.AnnouncementEvent.MicStateChanged(muted = muted),
+            isDeafened = isDeafened
+        )
+    }
+
     @Volatile var disableAutoGainForVox: Boolean = true
 
     private suspend fun applyMic() {
@@ -588,7 +733,9 @@ class LiveKitManager @Inject constructor(
     private suspend fun publishAudioTrack(device: AudioDevice, force: Boolean = false) {
         if (silentProbeMode) return
         currentAudioDevice = device
+        voxEngine.setSpeakerRoute(device is AudioDevice.Speakerphone)
         val published = publishMutex.withLock {
+            if (silentProbeMode) return@withLock false
             val lp = room?.localParticipant ?: return@withLock false
             val opts = buildAudioTrackOptions(device)
             if (!force && localAudioTrack != null && opts == lastOptions) return@withLock false
@@ -597,14 +744,19 @@ class LiveKitManager @Inject constructor(
 
             localAudioTrack?.let { old ->
                 runCatching { lp.unpublishTrack(old) }
+                runCatching { old.stopPrewarm() }
                 runCatching { old.stop() }
+                runCatching { old.dispose() }
             }
             localAudioTrack = null
 
             val track = try {
                 lp.createAudioTrack(name = "microphone", options = opts).also {
+                    runCatching { it.prewarm() }
                     runCatching { it.start() }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 null
             } ?: return@withLock false
@@ -625,17 +777,33 @@ class LiveKitManager @Inject constructor(
                         audioBitrate = profile.bitrate
                     )
                 )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                runCatching { track.stopPrewarm() }
+                runCatching { track.stop() }
+                runCatching { track.dispose() }
+                throw ce
             } catch (e: Exception) {
                 false
             }
             if (ok) {
-                localAudioTrack = track
-                lastOptions = opts
-                track.enabled = voiceGateOpen && !userMuted && !_deafened.value
-                _isMicEnabled.value = track.enabled
-                true
+                if (silentProbeMode) {
+                    runCatching { lp.unpublishTrack(track) }
+                    runCatching { track.stopPrewarm() }
+                    runCatching { track.stop() }
+                    runCatching { track.dispose() }
+                    false
+                } else {
+                    localAudioTrack = track
+                    lastOptions = opts
+                    lastPublishTime = System.currentTimeMillis()
+                    track.enabled = voiceGateOpen && !userMuted && !_deafened.value
+                    _isMicEnabled.value = track.enabled
+                    true
+                }
             } else {
+                runCatching { track.stopPrewarm() }
                 runCatching { track.stop() }
+                runCatching { track.dispose() }
                 false
             }
         }
@@ -667,6 +835,12 @@ class LiveKitManager @Inject constructor(
     fun applyRouteOptions(device: AudioDevice) {
         currentAudioDevice = device
         voxEngine.setSpeakerRoute(device is AudioDevice.Speakerphone)
+        val routeType = when (device) {
+            is AudioDevice.BluetoothSco -> RouteType.BT_SCO
+            is AudioDevice.WiredHeadset, is AudioDevice.UsbAudio -> RouteType.WIRED
+            else -> RouteType.PHONE
+        }
+        voxEngine.setOpenRatio(AudioProfile.forRoute(routeType).voxOpenRatio)
         val newOptions = buildAudioTrackOptions(device)
         com.ridervoice.utils.RvLog.vox(
             "route_audio device=${device.javaClass.simpleName} aec=${newOptions.echoCancellation} ns=${newOptions.noiseSuppression} agc=${newOptions.autoGainControl}"
@@ -744,17 +918,38 @@ class LiveKitManager @Inject constructor(
         scope.launch { applyMic() }
     }
 
-    private fun ensureRemoteAudioTracksEnabled() {
-        if (silentProbeMode || _connectionState.value != ConnectionState.CONNECTED) return
-        val v = if (_deafened.value) 0.0 else 1.0
+    private fun silenceRemoteAudioTracks() {
         room?.remoteParticipants?.values?.forEach { p ->
-            p.audioTrackPublications.forEach { (pub, track) ->
+            p.trackPublications.values
+                .filter { it.kind == Track.Kind.AUDIO }
+                .forEach { pub ->
+                    (pub.track as? RemoteAudioTrack)?.let { remoteTrack ->
+                        remoteTrack.setVolume(0.0)
+                        remoteTrack.enabled = false
+                    }
+                }
+        }
+    }
+
+    private fun ensureRemoteAudioTracksEnabled() {
+        val state = _connectionState.value
+        val canSubscribe = roomIdentityVerified && (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING)
+        if (silentProbeMode) {
+            silenceRemoteAudioTracks()
+            return
+        }
+        if (!canSubscribe) return
+        val v = currentRemoteVolume()
+        room?.remoteParticipants?.values?.forEach { p ->
+            // Read synchronous trackPublications directly (SDK 2.25.3 audioTrackPublications is an async StateFlow initialized to emptyList())
+            val audioPubs = p.trackPublications.values.filter { it.kind == Track.Kind.AUDIO }
+            audioPubs.forEach { pub ->
                 (pub as? RemoteTrackPublication)?.let { remotePub ->
                     if (!remotePub.subscribed) {
                         remotePub.setSubscribed(true)
                     }
                 }
-                (track as? RemoteAudioTrack)?.let { remoteTrack ->
+                (pub.track as? RemoteAudioTrack)?.let { remoteTrack ->
                     remoteTrack.enabled = true
                     remoteTrack.setVolume(v)
                 }
@@ -763,7 +958,11 @@ class LiveKitManager @Inject constructor(
     }
 
     private fun applyDeafen() {
-        ensureRemoteAudioTracksEnabled()
+        if (silentProbeMode) {
+            silenceRemoteAudioTracks()
+        } else {
+            ensureRemoteAudioTracksEnabled()
+        }
     }
 
     @VisibleForTesting
@@ -773,6 +972,14 @@ class LiveKitManager @Inject constructor(
             is RoomEvent.ParticipantConnected -> {
                 updateParticipantList()
                 ensureRemoteAudioTracksEnabled()
+                // Belt-and-suspenders re-check after remote participant's initial track publication settles
+                val sessionId = currentSessionId
+                scope.launch {
+                    delay(350L)
+                    if (sessionId == currentSessionId && !silentProbeMode) {
+                        ensureRemoteAudioTracksEnabled()
+                    }
+                }
                 voiceAnnouncementManager?.announce(
                     com.ridervoice.announcements.AnnouncementEvent.RiderJoined(
                         event.participant.name ?: event.participant.identity?.value
@@ -782,23 +989,38 @@ class LiveKitManager @Inject constructor(
             }
             is RoomEvent.ParticipantDisconnected -> {
                 updateParticipantList()
-                _remoteLocations.update { it - (event.participant.identity?.value ?: return) }
+                val disconnectedId = event.participant.identity?.value
+                if (disconnectedId != null && _activeSpeaker.value == disconnectedId) {
+                    _activeSpeaker.value = null
+                    voxEngine.setRemotePlaybackActive(false)
+                }
+                if (disconnectedId != null) {
+                    _remoteLocations.update { it - disconnectedId }
+                }
                 voiceAnnouncementManager?.announce(
                     com.ridervoice.announcements.AnnouncementEvent.RiderDisconnected(
-                        event.participant.name ?: event.participant.identity?.value
+                        event.participant.name ?: disconnectedId
                     ),
                     isDeafened = _deafened.value
                 )
             }
             is RoomEvent.TrackSubscribed -> {
                 (event.track as? RemoteAudioTrack)?.let { remoteTrack ->
-                    remoteTrack.enabled = true
-                    remoteTrack.setVolume(if (_deafened.value) 0.0 else 1.0)
+                    if (silentProbeMode) {
+                        remoteTrack.setVolume(0.0)
+                        remoteTrack.enabled = false
+                    } else {
+                        remoteTrack.enabled = true
+                        remoteTrack.setVolume(currentRemoteVolume())
+                    }
                 }
                 updateParticipantList()
             }
             is RoomEvent.TrackPublished -> {
-                if (!silentProbeMode && _connectionState.value == ConnectionState.CONNECTED) {
+                val state = _connectionState.value
+                if (!silentProbeMode && roomIdentityVerified &&
+                    (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING)
+                ) {
                     (event.publication as? RemoteTrackPublication)?.let { remotePub ->
                         if (remotePub.kind == Track.Kind.AUDIO && !remotePub.subscribed) {
                             remotePub.setSubscribed(true)
@@ -809,6 +1031,13 @@ class LiveKitManager @Inject constructor(
             }
             is RoomEvent.Reconnecting -> {
                 _connectionState.value = ConnectionState.RECONNECTING
+                voxEngine.setRemotePlaybackActive(false)
+                if (!silentProbeMode) {
+                    voiceAnnouncementManager?.announce(
+                        com.ridervoice.announcements.AnnouncementEvent.ConnectionLost,
+                        isDeafened = _deafened.value
+                    )
+                }
                 com.ridervoice.utils.RvLog.lk("state=RECONNECTING attempt=$reconnectAttempts room=$currentRoomId")
             }
             is RoomEvent.Reconnected -> {
@@ -816,11 +1045,17 @@ class LiveKitManager @Inject constructor(
                 reconnectAttempts = 0
                 com.ridervoice.utils.RvLog.lk("state=CONNECTED room=$currentRoomId")
                 if (!silentProbeMode) {
+                    voiceAnnouncementManager?.announce(
+                        com.ridervoice.announcements.AnnouncementEvent.ConnectionRestored,
+                        isDeafened = _deafened.value
+                    )
                     scope.launch {
                         applyMic()
                         ensureRemoteAudioTracksEnabled()
                         restartVox()
                     }
+                } else {
+                    silenceRemoteAudioTracks()
                 }
             }
             is RoomEvent.Connected -> {
@@ -828,6 +1063,7 @@ class LiveKitManager @Inject constructor(
             }
             is RoomEvent.Disconnected -> {
                 stopPingScheduler()
+                voxEngine.setRemotePlaybackActive(false)
                 _inRideSosAlert.value = null
                 _connectionState.value = ConnectionState.DISCONNECTED
                 _participants.value = emptyList()
@@ -995,6 +1231,16 @@ class LiveKitManager @Inject constructor(
                     val id = p.identity?.value
                     !id.isNullOrBlank() && id != localId
                 }
+                if (remoteSpeaking && !silentProbeMode) {
+                    val hasUnsubscribedRemoteAudio = room?.remoteParticipants?.values?.any { p ->
+                        p.trackPublications.values.any { pub ->
+                            pub.kind == Track.Kind.AUDIO && (pub as? RemoteTrackPublication)?.subscribed == false
+                        }
+                    } == true
+                    if (hasUnsubscribedRemoteAudio) {
+                        ensureRemoteAudioTracksEnabled()
+                    }
+                }
                 voxEngine.setRemotePlaybackActive(remoteSpeaking && !_deafened.value)
             }
             else -> {}
@@ -1101,23 +1347,33 @@ class LiveKitManager @Inject constructor(
     fun onNetworkRestored() {
         if (_convoyEnded.value || _removedFromConvoy.value) return
         if (blockedRoomId != null && blockedRoomId == currentRoomId) return
-        if ((_connectionState.value == ConnectionState.FAILED ||
-             _connectionState.value == ConnectionState.DISCONNECTED ||
-             _connectionState.value == ConnectionState.RECONNECTING) &&
+        val state = _connectionState.value
+        if ((state == ConnectionState.FAILED ||
+             state == ConnectionState.DISCONNECTED ||
+             state == ConnectionState.RECONNECTING) &&
             lastUrl.isNotBlank() && tokenProvider != null) {
-            reconnectAttempts = 0
-            reconnectJob?.cancel()
-            val sessionId = currentSessionId
-            scope.launch {
-                val freshToken = try {
-                    tokenProvider?.invoke()
-                } catch (e: Exception) {
-                    Log.w(TAG, "onNetworkRestored token refresh error: ${e.message}")
-                    null
-                }
-                if (freshToken != null && sessionId == currentSessionId) {
-                    lastToken = freshToken
-                    connectInternal(lastUrl, freshToken, sessionId)
+            synchronized(networkRestoreLock) {
+                if (networkRestoreJob?.isActive == true) return
+                reconnectAttempts = 0
+                reconnectJob?.cancel()
+                val sessionId = currentSessionId
+                networkRestoreJob = scope.launch {
+                    val freshToken = try {
+                        tokenProvider?.invoke()
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onNetworkRestored token refresh error: ${e.message}")
+                        null
+                    }
+                    if (sessionId != currentSessionId) return@launch
+                    if (freshToken != null) {
+                        lastToken = freshToken
+                        connectInternal(lastUrl, freshToken, sessionId)
+                    } else {
+                        // Never strand in RECONNECTING with reconnectJob cancelled on transient DNS/token failure
+                        scheduleReconnect()
+                    }
                 }
             }
         }
@@ -1229,6 +1485,13 @@ class LiveKitManager @Inject constructor(
     fun disconnect() {
         currentSessionId = sessionCounter.incrementAndGet()
         reconnectJob?.cancel()
+        networkRestoreJob?.cancel()
+        networkRestoreJob = null
+        promoteJob?.cancel()
+        promoteJob = null
+        roomIdentityVerified = false
+        duckingActive = false
+        announcedRideStarted = false
         reconnectAttempts = MAX_RECONNECT_ATTEMPTS
         lastBroadcastLoc = null
         lastBroadcastTime = 0L
@@ -1238,8 +1501,14 @@ class LiveKitManager @Inject constructor(
         republishJob = null
         eventsJob?.cancel()
         eventsJob = null
+        pendingRouteDevice = null
+        pendingRouteRepublishJob?.cancel()
+        pendingRouteRepublishJob = null
+        isPttPressed = false
         voiceGateOpen = false
+        txGateBusy.value = false
         voxEngine.onMicStateChange = null
+        voxEngine.onPttOverrideCleared = null
         audioDeviceRouter.onFocusRegained = null
         _deafened.value = false
         _isUserMuted.value = false
@@ -1251,7 +1520,11 @@ class LiveKitManager @Inject constructor(
         audioDeviceRouter.stop()
         audioDeviceRouter.clearManualOverride()
 
-        localAudioTrack?.stop()
+        localAudioTrack?.let { old ->
+            runCatching { old.stopPrewarm() }
+            runCatching { old.stop() }
+            runCatching { old.dispose() }
+        }
         localAudioTrack = null
         lastOptions = null
         lastUrl = ""
@@ -1289,6 +1562,13 @@ class LiveKitManager @Inject constructor(
         blockedRoomId = currentRoomId
 
         reconnectJob?.cancel()
+        networkRestoreJob?.cancel()
+        networkRestoreJob = null
+        promoteJob?.cancel()
+        promoteJob = null
+        roomIdentityVerified = false
+        duckingActive = false
+        announcedRideStarted = false
         reconnectAttempts = MAX_RECONNECT_ATTEMPTS
         lastBroadcastLoc = null
         lastBroadcastTime = 0L
@@ -1298,9 +1578,15 @@ class LiveKitManager @Inject constructor(
         republishJob = null
         eventsJob?.cancel()
         eventsJob = null
+        pendingRouteDevice = null
+        pendingRouteRepublishJob?.cancel()
+        pendingRouteRepublishJob = null
         stopPingScheduler()
+        isPttPressed = false
         voiceGateOpen = false
+        txGateBusy.value = false
         voxEngine.onMicStateChange = null
+        voxEngine.onPttOverrideCleared = null
         audioDeviceRouter.onFocusRegained = null
         _deafened.value = false
         _isUserMuted.value = false
@@ -1311,7 +1597,11 @@ class LiveKitManager @Inject constructor(
         audioDeviceRouter.stop()
         audioDeviceRouter.clearManualOverride()
 
-        localAudioTrack?.stop()
+        localAudioTrack?.let { old ->
+            runCatching { old.stopPrewarm() }
+            runCatching { old.stop() }
+            runCatching { old.dispose() }
+        }
         localAudioTrack = null
         lastOptions = null
         lastUrl = ""

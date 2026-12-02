@@ -204,16 +204,22 @@ class RouteLegStateMachine(
         val start = startPoint
         val dest = destPoint
 
-        // First-fix skip rule: if rider starts already at Start (or already past Start closer to Dest), go straight to Leg 2
+        // First-fix skip rule: only skip Leg 1 if rider is already physically at Start (within arrivalRadiusMeters)
+        // OR already riding on the Leg 2 road corridor past Start toward Destination (within 100 m of leg2Polyline).
+        // A rider located off-corridor on the destination side of Start must still be routed Current -> Start -> Dest.
         if (!hasReceivedFirstFixForRoute) {
             hasReceivedFirstFixForRoute = true
             if (state == RouteLegState.TO_START && start != null) {
                 val distStart = haversineMeters(pos.lat, pos.lng, start.lat, start.lng)
-                val alreadyAtStart = distStart <= effRadius
-                val pastStartTowardDest = if (dest != null) {
+                val alreadyAtStart = distStart <= arrivalRadiusMeters
+                val pastStartTowardDest = if (dest != null && leg2Polyline.size >= 2) {
                     val startToDest = haversineMeters(start.lat, start.lng, dest.lat, dest.lng)
                     val riderToDest = haversineMeters(pos.lat, pos.lng, dest.lat, dest.lng)
-                    startToDest > 500.0 && distStart > effRadius * 1.5 && riderToDest < startToDest - 250.0
+                    val distToLeg2 = distanceToPolylineMeters(pos, leg2Polyline)
+                    startToDest > 500.0 &&
+                        distStart > arrivalRadiusMeters * 1.5 &&
+                        riderToDest < startToDest - 250.0 &&
+                        distToLeg2 <= 100.0
                 } else {
                     false
                 }

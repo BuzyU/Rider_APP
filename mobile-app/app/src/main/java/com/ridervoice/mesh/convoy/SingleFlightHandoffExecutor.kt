@@ -65,7 +65,7 @@ class SingleFlightHandoffExecutor(
     ): Command? {
         if (inFlightDecision != null) return null
         val desired = desiredDecision ?: return null
-        if (nowMs < nextRetryAllowedAtMs || consecutiveFailures >= maxConsecutiveFailures) {
+        if (nowMs < nextRetryAllowedAtMs) {
             return null
         }
 

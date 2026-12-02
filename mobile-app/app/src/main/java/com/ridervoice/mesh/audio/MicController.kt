@@ -209,8 +209,10 @@ class MicControllerImpl(
     }
 
     override fun setSensitivity(sensitivity: Float) {
-        val ratioFromSensitivity = 4.35f - 2.3f * sensitivity.coerceIn(0f, 1f)
+        val s = sensitivity.coerceIn(0f, 1f)
+        val ratioFromSensitivity = 3.85f - 1.8f * s
         userOpenRatioOffset = ratioFromSensitivity - voxDetector.cfg.openRatio
+        voxDetector.minOpenThreshold = (1350f - 1050f * s).coerceIn(450f, 1350f)
         applyCombinedOpenRatio()
     }
 
@@ -272,6 +274,8 @@ class MicControllerImpl(
                     val preRoll = preRollBuffer.toList()
                     preRollBuffer.clear()
                     if (preRoll.isNotEmpty()) {
+                        // Bound preRollOutputQueue to the latest talkspurt (prevents unbounded PCM memory leak)
+                        preRollOutputQueue.clear()
                         preRollOutputQueue.addAll(preRoll)
                         onPreRollFrames?.invoke(preRoll)
                     }

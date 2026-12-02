@@ -351,19 +351,19 @@ class HostSetupViewModel private constructor(
                 val resolvedStartDeferred = async {
                     _selectedOrigin.value?.takeIf { cleanOrigin == null || it.name.equals(cleanOrigin, ignoreCase = true) }
                         ?: if (cleanOrigin != null && routePlacesService != null) {
-                            withTimeoutOrNull(1_500L) { routePlacesService.geocodeName(cleanOrigin) }
+                            withTimeoutOrNull(4_000L) { routePlacesService.geocodeName(cleanOrigin) }
                         } else null
                 }
                 val resolvedDestDeferred = async {
                     _selectedDestination.value?.takeIf { cleanDest == null || it.name.equals(cleanDest, ignoreCase = true) }
                         ?: if (cleanDest != null && routePlacesService != null) {
-                            withTimeoutOrNull(1_500L) { routePlacesService.geocodeName(cleanDest) }
+                            withTimeoutOrNull(4_000L) { routePlacesService.geocodeName(cleanDest) }
                         } else null
                 }
                 val resolvedMeetupDeferred = async {
                     _selectedMeetup.value?.takeIf { cleanMeetup == null || it.name.equals(cleanMeetup, ignoreCase = true) }
                         ?: if (cleanMeetup != null && routePlacesService != null) {
-                            withTimeoutOrNull(1_500L) { routePlacesService.geocodeName(cleanMeetup) }
+                            withTimeoutOrNull(4_000L) { routePlacesService.geocodeName(cleanMeetup) }
                         } else null
                 }
                 val startPlace = resolvedStartDeferred.await()
@@ -371,7 +371,7 @@ class HostSetupViewModel private constructor(
                 val meetupPlace = resolvedMeetupDeferred.await()
 
                 val directions = _routePreview.value ?: if (startPlace != null && endPlace != null && routePlacesService != null) {
-                    withTimeoutOrNull(1_500L) {
+                    withTimeoutOrNull(4_000L) {
                         routePlacesService.fetchRoute(
                             originLat = startPlace.lat,
                             originLng = startPlace.lng,

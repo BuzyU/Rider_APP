@@ -15,10 +15,12 @@ data class VoxConfig(
     val floorDownTauMs: Int = 500,
     val maxOpenWithoutSpeechMs: Int = 8000,
     val hpCutoffHz: Float = 130f,
+    val lpCutoffHz: Float = 0f,
+    val minOpenThreshold: Float = 0f,
     val enableSpectralVad: Boolean = false,
     val enableHowlingGuard: Boolean = false,
     val playbackGuardEchoTailMs: Long = 150L,
-    val playbackGuardSpeakerMultiplier: Float = 2.4f,
+    val playbackGuardSpeakerMultiplier: Float = 1.75f,
     val playbackGuardHeadsetMultiplier: Float = 1.35f,
     val howlingSustainedMs: Long = 600L,
     val howlingCooldownMs: Long = 2000L
@@ -37,8 +39,9 @@ class NoiseFloorTracker(private val cfg: VoxConfig) {
     private var elapsedSinceSortMs = 0
 
     fun update(rms: Float, frameDurationMs: Int = cfg.analysisMs): Float {
-        // Skip digital-mute zero frames so muted mic / BT SCO setup never collapses floor to minFloor.
-        if (rms < 8f) return floor
+        // Skip only true digital-mute zero buffers (< 1 RMS); allow HW-NS quiet frames (1..10 RMS)
+        // so noise floor converges cleanly down to minFloor instead of freezing at initialFloor.
+        if (!rms.isFinite() || rms < 1f) return floor
         val dt = frameDurationMs.coerceAtLeast(1)
         accumWeightedSum += rms.toDouble() * dt
         accumMs += dt
@@ -83,7 +86,7 @@ class BiquadHighPass(private val cutoffHz: Float = 130f, private val q: Float = 
     private var y2 = 0f
 
     fun updateSampleRate(rate: Int) {
-        if (rate <= 0 || rate == sampleRate) return
+        if (rate < 1000 || rate == sampleRate) return
         sampleRate = rate
         reset()
         val w0 = 2.0 * Math.PI * cutoffHz / sampleRate
@@ -117,6 +120,56 @@ class BiquadHighPass(private val cutoffHz: Float = 130f, private val q: Float = 
         }
         return Math.sqrt(sum / count).toFloat()
     }
+
+    fun processSample(x: Float): Float {
+        val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1; x1 = x
+        y2 = y1; y1 = y
+        return y
+    }
+}
+
+class BiquadLowPass(private val cutoffHz: Float = 3400f, private val q: Float = 0.707f) {
+    private var sampleRate = 0
+    private var b0 = 1f
+    private var b1 = 0f
+    private var b2 = 0f
+    private var a1 = 0f
+    private var a2 = 0f
+    private var x1 = 0f
+    private var x2 = 0f
+    private var y1 = 0f
+    private var y2 = 0f
+
+    fun updateSampleRate(rate: Int) {
+        if (rate < 1000 || rate == sampleRate) return
+        sampleRate = rate
+        reset()
+        val clampedCutoff = cutoffHz.toDouble().coerceIn(200.0, sampleRate * 0.45)
+        val w0 = 2.0 * Math.PI * clampedCutoff / sampleRate
+        val alpha = Math.sin(w0) / (2.0 * q)
+        val c = Math.cos(w0)
+        val a0 = 1.0 + alpha
+        b0 = (((1.0 - c) / 2.0) / a0).toFloat()
+        b1 = ((1.0 - c) / a0).toFloat()
+        b2 = (((1.0 - c) / 2.0) / a0).toFloat()
+        a1 = ((-2.0 * c) / a0).toFloat()
+        a2 = ((1.0 - alpha) / a0).toFloat()
+    }
+
+    fun reset() {
+        x1 = 0f
+        x2 = 0f
+        y1 = 0f
+        y2 = 0f
+    }
+
+    fun processSample(x: Float): Float {
+        val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2 = x1; x1 = x
+        y2 = y1; y1 = y
+        return y
+    }
 }
 
 /**
@@ -139,49 +192,129 @@ data class SpectralFeatures(
  */
 class SpectralVoiceClassifier {
     companion object {
-        private val LOW_FREQS = doubleArrayOf(80.0, 140.0, 210.0)
-        private val SPEECH_FREQS = doubleArrayOf(380.0, 620.0, 950.0, 1350.0, 1850.0, 2400.0, 3050.0)
-        private val HIGH_FREQS = doubleArrayOf(4500.0, 5600.0, 6800.0)
+        private const val FFT_SIZE = 256
+        private val BIT_REV = IntArray(FFT_SIZE) { i ->
+            var x = i
+            var r = 0
+            for (b in 0 until 8) {
+                r = (r shl 1) or (x and 1)
+                x = x ushr 1
+            }
+            r
+        }
+        private val COS_TABLE = DoubleArray(FFT_SIZE / 2) { k ->
+            kotlin.math.cos(-2.0 * Math.PI * k / FFT_SIZE)
+        }
+        private val SIN_TABLE = DoubleArray(FFT_SIZE / 2) { k ->
+            kotlin.math.sin(-2.0 * Math.PI * k / FFT_SIZE)
+        }
+        private val HANN_256 = DoubleArray(FFT_SIZE) { i ->
+            0.5 * (1.0 - kotlin.math.cos(2.0 * Math.PI * i / (FFT_SIZE - 1)))
+        }
     }
 
-    // Pre-allocated scratch buffer (no per-frame heap allocation on audio thread)
+    // Rolling 30 ms ring buffer at ~16 kHz (480 samples) so 10 ms online ADM frames accumulate
+    // enough history to detect full human male+female pitch range (85..350 Hz) without waiting on first call.
+    private val ringCap = 480
+    private val ringBuf = DoubleArray(ringCap)
+    private var ringWrite = 0
+    private var ringFilled = 0
+    private var lastEffRate = 0.0
+    private var lastPushMs = -1L
     private var scratch = DoubleArray(0)
+    private val fftRe = DoubleArray(FFT_SIZE)
+    private val fftIm = DoubleArray(FFT_SIZE)
 
     private fun ensureScratch(n: Int): DoubleArray {
         if (scratch.size < n) scratch = DoubleArray(n)
         return scratch
     }
 
-    fun analyze(frame: ShortArray, count: Int, sampleRate: Int): SpectralFeatures {
+    fun reset() {
+        ringWrite = 0
+        ringFilled = 0
+        lastPushMs = -1L
+    }
+
+    /** Continuously feeds short (< 240 decimated sample) frames into the rolling window so speech onset never splices stale noise. */
+    fun pushShortFrame(frame: ShortArray, count: Int, sampleRate: Int, nowMs: Long = -1L) {
+        if (count < 32 || sampleRate <= 0) return
+        val step = (sampleRate / 16000).coerceAtLeast(1)
+        val effRate = sampleRate.toDouble() / step
+        val frameN = count / step
+        if (frameN < 32 || frameN >= 240) return
+        if (effRate != lastEffRate || (nowMs >= 0L && lastPushMs >= 0L && (nowMs - lastPushMs) > 60L)) {
+            lastEffRate = effRate
+            ringWrite = 0
+            ringFilled = 0
+        }
+        if (nowMs >= 0L) lastPushMs = nowMs
+        var idx = 0
+        val invStep = 1.0 / step
+        for (k in 0 until frameN) {
+            val s = if (step == 1) {
+                frame[k].toDouble()
+            } else {
+                var acc = 0.0
+                for (j in 0 until step) acc += frame[idx + j].toDouble()
+                idx += step
+                acc * invStep
+            }
+            ringBuf[ringWrite] = s
+            ringWrite = (ringWrite + 1) % ringCap
+            if (ringFilled < ringCap) ringFilled++
+        }
+    }
+
+    fun analyze(frame: ShortArray, count: Int, sampleRate: Int, nowMs: Long = -1L, alreadyPushed: Boolean = false): SpectralFeatures {
         if (count < 32 || sampleRate <= 0) {
             return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
         }
         val step = (sampleRate / 16000).coerceAtLeast(1)
         val effRate = sampleRate.toDouble() / step
-        val n = count / step
-        if (n < 32) return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
+        val frameN = count / step
+        if (frameN < 32) return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
 
-        // Boxcar anti-aliasing average before decimation when step > 1 (e.g. 48 kHz -> 16 kHz)
-        val x = ensureScratch(n)
+        // Boxcar anti-aliasing average before decimation when step > 1 (e.g. 48 kHz -> 16 kHz).
+        // When a short frame (< 240 decimated samples, e.g. 10 ms ADM) arrives, append into the
+        // 30 ms rolling window so autocorrelation covers 85..350 Hz; longer frames (>= 240) analyze directly.
+        val useRolling = frameN < 240
+        val n: Int
+        val x: DoubleArray
         var mean = 0.0
-        var idx = 0
-        if (step == 1) {
+        if (useRolling) {
+            if (!alreadyPushed) {
+                pushShortFrame(frame, count, sampleRate, nowMs)
+            }
+            n = ringFilled
+            if (n < 32) return SpectralFeatures(0f, 0f, 0f, 0f, 0f, false)
+            x = ensureScratch(n)
+            val start = (ringWrite - n + ringCap) % ringCap
             for (k in 0 until n) {
-                val s = frame[k].toDouble()
+                val s = ringBuf[(start + k) % ringCap]
                 x[k] = s
                 mean += s
             }
         } else {
-            val invStep = 1.0 / step
-            for (k in 0 until n) {
-                var acc = 0.0
-                for (j in 0 until step) {
-                    acc += frame[idx + j].toDouble()
+            n = frameN
+            x = ensureScratch(n)
+            var idx = 0
+            if (step == 1) {
+                for (k in 0 until n) {
+                    val s = frame[k].toDouble()
+                    x[k] = s
+                    mean += s
                 }
-                val s = acc * invStep
-                x[k] = s
-                mean += s
-                idx += step
+            } else {
+                val invStep = 1.0 / step
+                for (k in 0 until n) {
+                    var acc = 0.0
+                    for (j in 0 until step) acc += frame[idx + j].toDouble()
+                    val s = acc * invStep
+                    x[k] = s
+                    mean += s
+                    idx += step
+                }
             }
         }
         mean /= n
@@ -198,14 +331,87 @@ class SpectralVoiceClassifier {
         }
         val zcr = zc.toFloat() / (n - 1).coerceAtLeast(1)
 
-        val lowPower = bandPower(x, n, effRate, LOW_FREQS)
-        val speechPower = bandPower(x, n, effRate, SPEECH_FREQS)
-        val highPower = bandPower(x, n, effRate, HIGH_FREQS)
+        // Full-coverage 256-point Hann-windowed radix-2 FFT (zero blind spots across speech formants 280..3400 Hz)
+        val fftOffset = (n - FFT_SIZE).coerceAtLeast(0)
+        val fftCount = n.coerceAtMost(FFT_SIZE)
+        for (i in 0 until FFT_SIZE) {
+            val rev = BIT_REV[i]
+            val sample = if (i < fftCount) {
+                val win = if (fftCount == FFT_SIZE) {
+                    HANN_256[i]
+                } else {
+                    0.5 * (1.0 - kotlin.math.cos(2.0 * Math.PI * i / (fftCount - 1).coerceAtLeast(1)))
+                }
+                x[fftOffset + i] * win
+            } else {
+                0.0
+            }
+            fftRe[rev] = sample
+            fftIm[rev] = 0.0
+        }
+        var size = 2
+        while (size <= FFT_SIZE) {
+            val half = size ushr 1
+            val tableStep = FFT_SIZE / size
+            var startIdx = 0
+            while (startIdx < FFT_SIZE) {
+                var k = 0
+                for (j in 0 until half) {
+                    val wr = COS_TABLE[k]
+                    val wi = SIN_TABLE[k]
+                    val idx1 = startIdx + j
+                    val idx2 = idx1 + half
+                    val tr = wr * fftRe[idx2] - wi * fftIm[idx2]
+                    val ti = wr * fftIm[idx2] + wi * fftRe[idx2]
+                    fftRe[idx2] = fftRe[idx1] - tr
+                    fftIm[idx2] = fftIm[idx1] - ti
+                    fftRe[idx1] += tr
+                    fftIm[idx1] += ti
+                    k += tableStep
+                }
+                startIdx += size
+            }
+            size = size shl 1
+        }
+
+        val binHz = effRate / FFT_SIZE
+        var lowPower = 0.0
+        var lowBins = 0
+        var speechPower = 0.0
+        var speechBins = 0
+        var speechPeak = 0.0
+        var highPower = 0.0
+        var highBins = 0
+        for (k in 1 until FFT_SIZE / 2) {
+            val freq = k * binHz
+            val magSq = fftRe[k] * fftRe[k] + fftIm[k] * fftIm[k]
+            when {
+                freq in 50.0..255.0 -> {
+                    lowPower += magSq
+                    lowBins++
+                }
+                freq in 255.0..3500.0 -> {
+                    speechPower += magSq
+                    speechBins++
+                    if (magSq > speechPeak) speechPeak = magSq
+                }
+                freq in 3800.0..7800.0 -> {
+                    highPower += magSq
+                    highBins++
+                }
+            }
+        }
         val total = (lowPower + speechPower + highPower).coerceAtLeast(1e-6)
 
         val speechRatio = (speechPower / total).toFloat()
         val lowRatio = (lowPower / total).toFloat()
         val highRatio = (highPower / total).toFloat()
+        val lowMean = if (lowBins > 0) lowPower / lowBins else 0.0
+        val speechMean = if (speechBins > 0) speechPower / speechBins else 0.0
+        val highMean = if (highBins > 0) highPower / highBins else 0.0
+        // Spectral peak-to-mean ratio in speech band: flat broadband wind/white/1-f noise has low crest (< 5.0),
+        // while vocal formants and fricatives concentrate energy into distinct peaks.
+        val speechSpectralCrest = if (speechMean > 1e-6) (speechPeak / speechMean).toFloat() else 0f
 
         // Decimated normalized autocorrelation over human pitch range (85..350 Hz)
         val pitchStep = 2
@@ -240,12 +446,21 @@ class SpectralVoiceClassifier {
 
         // Decision rule:
         // 1. Reject dominant low-frequency engine rumble unless strong speech formants are also present
-        // 2. Reject aperiodic broadband wind hiss (high ZCR / high-band without vocal formants or pitch)
-        // 3. Accept voiced speech (pitch + speech band) or unvoiced speech fricatives/plosives (strong speech band, moderate ZCR)
-        val isEngineRumble = lowRatio > 0.58f && speechRatio < 0.34f
-        val isBroadbandWind = pitchPeriodicity < 0.24f && (highRatio > 0.30f || zcr > 0.36f) && speechRatio < 0.55f
-        val voicedSpeech = speechRatio >= 0.34f && pitchPeriodicity >= 0.28f && lowRatio <= 0.62f
-        val unvoicedSpeech = speechRatio >= 0.54f && lowRatio < 0.35f && highRatio < 0.32f && zcr in 0.04f..0.34f
+        // 2. Reject aperiodic broadband wind/1-f hiss (including 8 kHz BT SCO where highBins is small!)
+        // 3. Accept voiced speech (pitch + speech band) or unvoiced speech fricatives/plosives (peaked speech band)
+        val isEngineRumble = lowRatio > 0.68f && speechRatio < 0.32f
+        val isFlatAperiodicNoise = pitchPeriodicity < 0.24f &&
+            (speechSpectralCrest < 5.5f || highMean > speechMean * 0.45 || lowMean > speechMean * 2.0)
+        val isBroadbandWind = pitchPeriodicity < 0.24f && (
+            isFlatAperiodicNoise ||
+                ((highRatio > 0.30f || zcr > 0.36f) && speechRatio < 0.55f)
+            )
+        val voicedSpeech = speechRatio >= 0.32f && pitchPeriodicity >= 0.28f && lowRatio <= 0.68f
+        val unvoicedSpeech = speechRatio >= 0.54f &&
+            lowRatio < 0.35f &&
+            highRatio < 0.32f &&
+            zcr in 0.04f..0.34f &&
+            speechSpectralCrest >= 5.5f
 
         val speechLike = !isEngineRumble && !isBroadbandWind && (voicedSpeech || unvoicedSpeech)
         return SpectralFeatures(
@@ -256,27 +471,6 @@ class SpectralVoiceClassifier {
             zcr = zcr,
             isSpeechLike = speechLike
         )
-    }
-
-    private fun bandPower(x: DoubleArray, n: Int, sampleRate: Double, freqs: DoubleArray): Double {
-        var sum = 0.0
-        var count = 0
-        for (f in freqs) {
-            if (f >= sampleRate * 0.45) continue
-            val w = 2.0 * Math.PI * f / sampleRate
-            val coeff = 2.0 * kotlin.math.cos(w)
-            var s1 = 0.0
-            var s2 = 0.0
-            for (i in 0 until n) {
-                val s0 = x[i] + coeff * s1 - s2
-                s2 = s1
-                s1 = s0
-            }
-            val magSq = (s1 * s1 + s2 * s2 - coeff * s1 * s2).coerceAtLeast(0.0)
-            sum += magSq / (n.toDouble() * n.toDouble())
-            count++
-        }
-        return if (count > 0) sum / count else 0.0
     }
 }
 
@@ -404,11 +598,13 @@ class VoxDetector(
     }
 
     private val filter = BiquadHighPass(cfg.hpCutoffHz, 0.707f)
+    private val lpFilter = if (cfg.lpCutoffHz > 0f) BiquadLowPass(cfg.lpCutoffHz) else null
     private val floorTracker = NoiseFloorTracker(cfg)
     private val spectralClassifier = SpectralVoiceClassifier()
     private val howlingDetector = HowlingDetector(cfg.howlingSustainedMs)
 
     @Volatile var openRatio = cfg.openRatio
+    @Volatile var minOpenThreshold = cfg.minOpenThreshold
     @Volatile var speedExtra = 1.0f
     @Volatile var remotePlaybackActive: Boolean = false
         private set
@@ -446,21 +642,26 @@ class VoxDetector(
 
     init {
         filter.updateSampleRate(initialSampleRate)
+        lpFilter?.updateSampleRate(initialSampleRate)
     }
 
-    val openThreshold: Float get() = floor * openRatio * speedExtra
+    val openThreshold: Float get() = maxOf(minOpenThreshold, floor * openRatio) * speedExtra
     val closeThreshold: Float get() = floor * cfg.closeRatio * speedExtra
 
-    fun effectiveOpenThreshold(now: Long): Float {
-        val base = openThreshold
-        if (!com.ridervoice.mesh.FeatureFlags.VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED) return base
+    private fun isInPlaybackGuard(now: Long): Boolean {
+        if (!com.ridervoice.mesh.FeatureFlags.VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED) return false
         val inRemoteGuard = remotePlaybackActive ||
             (remotePlaybackStoppedAtMs > 0L && now >= remotePlaybackStoppedAtMs &&
                 (now - remotePlaybackStoppedAtMs) < cfg.playbackGuardEchoTailMs)
         val inLocalCueGuard = localCueActive ||
             (localCueStoppedAtMs > 0L && now >= localCueStoppedAtMs &&
                 (now - localCueStoppedAtMs) < cfg.playbackGuardEchoTailMs)
-        if (!inRemoteGuard && !inLocalCueGuard) return base
+        return inRemoteGuard || inLocalCueGuard
+    }
+
+    fun effectiveOpenThreshold(now: Long): Float {
+        val base = openThreshold
+        if (!isInPlaybackGuard(now)) return base
         val mult = if (isSpeakerRoute) cfg.playbackGuardSpeakerMultiplier else cfg.playbackGuardHeadsetMultiplier
         return base * mult
     }
@@ -499,8 +700,20 @@ class VoxDetector(
 
     @Synchronized
     fun rms(frame: ShortArray, count: Int, sampleRate: Int = 16000): Float {
+        if (count <= 0) return 0f
         filter.updateSampleRate(sampleRate)
-        return filter.process(frame, count)
+        val lp = lpFilter
+        if (lp == null) {
+            return filter.process(frame, count)
+        }
+        lp.updateSampleRate(sampleRate)
+        var sum = 0.0
+        for (i in 0 until count) {
+            val hpOut = filter.processSample(frame[i].toFloat())
+            val bpOut = lp.processSample(hpOut)
+            sum += bpOut.toDouble() * bpOut.toDouble()
+        }
+        return Math.sqrt(sum / count).toFloat()
     }
 
     @Synchronized
@@ -676,12 +889,20 @@ class VoxDetector(
         val useSpectral = cfg.enableSpectralVad || com.ridervoice.mesh.FeatureFlags.VOX_SPECTRAL_VAD_ENABLED
         val effOpenThr = effectiveOpenThreshold(nowMs)
         var effectiveRms = rms
+        if (useSpectral && !isOpen) {
+            // Keep rolling 30 ms window contiguous for short (< 240 decimated sample) ADM frames
+            spectralClassifier.pushShortFrame(pcm, count, sampleRate, nowMs)
+        }
         val speechLike = if (useSpectral && !isOpen && rms >= effOpenThr * 0.80f) {
-            val feat = spectralClassifier.analyze(pcm, count, sampleRate)
+            val feat = spectralClassifier.analyze(pcm, count, sampleRate, nowMs, alreadyPushed = true)
             lastSpectralFeatures = feat
             if (!feat.isSpeechLike) {
-                // Non-speech high energy (wind gust / engine rev) can safely adapt the noise floor
-                floorTracker.update(rms, frameDurationMs.toInt())
+                // Non-speech high energy (wind gust / engine rev) at or above openThreshold can
+                // safely adapt the noise floor (frames below openThreshold were already sampled by
+                // maybeUpdateFloor), unless local/remote loudspeaker playback is active (echo bleed).
+                if (rms >= openThreshold && !isUnmodulatedHighNoise && !isInPlaybackGuard(nowMs)) {
+                    floorTracker.update(rms, frameDurationMs.toInt())
+                }
                 false
             } else {
                 // Strong voiced pitch confirmation allows reliable opening down to 80% of base RMS threshold in wind
@@ -702,7 +923,15 @@ class VoxDetector(
      * (e.g., wind or engine hum) has persisted across >= 2 evaluation windows.
      */
     @Synchronized
-    fun maybeUpdateFloor(rms: Float, frameDurationMs: Int = cfg.analysisMs, isOpen: Boolean = false): Boolean {
+    fun maybeUpdateFloor(
+        rms: Float,
+        frameDurationMs: Int = cfg.analysisMs,
+        isOpen: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        // Freeze noise-floor adaptation while remote speaker or local TTS cue is active (or in echo tail)
+        // so loudspeaker bleed never inflates the local noise floor and locks out the rider's voice.
+        if (isInPlaybackGuard(nowMs)) return false
         val shouldTrack = (!isOpen && (rms < openThreshold || isUnmodulatedHighNoise)) ||
             (isOpen && isUnmodulatedHighNoise)
         if (!shouldTrack) return false
@@ -714,7 +943,7 @@ class VoxDetector(
     fun onFrame(pcm: ShortArray, sampleRate: Int, nowMs: Long, isOpen: Boolean): Decision {
         val r = rms(pcm, pcm.size, sampleRate)
         val frameMs = ((pcm.size * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
-        maybeUpdateFloor(r, frameMs.toInt(), isOpen)
+        maybeUpdateFloor(r, frameMs.toInt(), isOpen, nowMs)
         return evaluateWithFrame(pcm, pcm.size, sampleRate, r, nowMs, isOpen, frameMs)
     }
 

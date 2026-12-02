@@ -11,7 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +21,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class LiveKitManagerPort(
     private val m: LiveKitManager,
@@ -99,6 +103,7 @@ class LiveKitVoiceTransport(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private var collectorParentJob: Job? = null
+    private val probeResumeMutex = Mutex()
 
     private val _state = MutableStateFlow(VoiceTransportState.STOPPED)
     override val state: StateFlow<VoiceTransportState> = _state.asStateFlow()
@@ -316,8 +321,8 @@ class LiveKitVoiceTransport(
         _state.value = VoiceTransportState.STOPPED
     }
 
-    override suspend fun pause() {
-        if (pausedByCoordinator) return
+    override suspend fun pause() = probeResumeMutex.withLock {
+        if (pausedByCoordinator) return@withLock
         // Order: record state -> stopVox -> setDeafened(true) -> setUserMuted(true)
         savedUserMutedBeforePause = explicitUserMicEnabled?.let { !it } ?: liveKitPort.isUserMuted.value
         savedDeafenedBeforePause = liveKitPort.deafened.value
@@ -332,8 +337,8 @@ class LiveKitVoiceTransport(
         liveKitPort.setUserMuted(true)
     }
 
-    override suspend fun resume() {
-        if (!pausedByCoordinator) return
+    override suspend fun resume() = probeResumeMutex.withLock {
+        if (!pausedByCoordinator) return@withLock
         pausedByCoordinator = false
         liveKitPort.setSilentProbeMode(false)
         liveKitPort.promoteFromSilentProbeToAudio()
@@ -392,6 +397,37 @@ class LiveKitVoiceTransport(
 
     fun triggerBackgroundReconnect() {
         liveKitPort.onNetworkRestored()
+    }
+
+    /**
+     * Re-establishes a silent LiveKit signaling connection while OFFLINE_MESH holds audio ownership,
+     * without touching [AudioOwnershipArbiter] or publishing mic audio.
+     */
+    suspend fun connectSilentProbe(session: VoiceSession.Online) {
+        val shouldConnect = probeResumeMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            // Never stomp on an already-recovered ONLINE_ACTIVE LiveKit audio session (HIGH-1)
+            if (!pausedByCoordinator && audioOwnershipArbiter.owner.value == AudioOwner.LIVEKIT) {
+                return@withLock false
+            }
+            if (liveKitPort.connectionState.value == ConnectionState.CONNECTING) {
+                return@withLock false
+            }
+            pausedByCoordinator = true
+            liveKitPort.setSilentProbeMode(true)
+            liveKitPort.onVoiceGate(false)
+            liveKitPort.stopVox()
+            liveKitPort.setDeafened(true)
+            liveKitPort.setUserMuted(true)
+            true
+        }
+        if (!shouldConnect) return
+        liveKitPort.connect(
+            url = session.url,
+            roomId = session.roomId,
+            tokenProvider = session.tokenProvider,
+            expectedLkRoomName = session.expectedLkRoomName
+        )
     }
 
     override suspend fun setMicrophoneEnabled(enabled: Boolean) {

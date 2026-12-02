@@ -324,7 +324,8 @@ object MeshModule {
         @ApplicationContext context: Context,
         securePreferences: SecurePreferences,
         voxEngine: dagger.Lazy<com.ridervoice.audio.VoxEngine>,
-        meshTransport: dagger.Lazy<OfflineMeshVoiceTransport>
+        meshTransport: dagger.Lazy<OfflineMeshVoiceTransport>,
+        liveKitManager: dagger.Lazy<LiveKitManager>
     ): MeshAudioCuePlayer = AndroidMeshAudioCuePlayer(
         context = context,
         preferredLanguageProvider = { securePreferences.getAppLanguage() },
@@ -332,6 +333,8 @@ object MeshModule {
         onPlaybackActiveChanged = { playing ->
             runCatching { voxEngine.get().setLocalCueActive(playing) }
             runCatching { meshTransport.get().micController.setLocalCueActive(playing) }
+            runCatching { liveKitManager.get().setDucking(playing) }
+            runCatching { meshTransport.get().setDucking(playing) }
         },
         isConnectionCueAllowedProvider = {
             securePreferences.isAnnouncementsEnabled() &&
@@ -354,10 +357,12 @@ object MeshModule {
     @Singleton
     fun provideMeshStatusNotifier(
         @ApplicationContext context: Context,
-        audioCuePlayer: MeshAudioCuePlayer
+        audioCuePlayer: MeshAudioCuePlayer,
+        securePreferences: SecurePreferences
     ): MeshStatusNotifier = MeshStatusNotifier(
         context = context,
-        audioCuePlayer = audioCuePlayer
+        audioCuePlayer = audioCuePlayer,
+        languageProvider = { securePreferences.getAppLanguage() }
     )
 
     @Provides

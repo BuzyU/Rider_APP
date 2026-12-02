@@ -175,9 +175,16 @@ class MeshStatusNotifier(
     private val audioCuePlayer: MeshAudioCuePlayer = NoOpMeshAudioCuePlayer,
     private val notificationPort: StatusNotificationPort = AndroidStatusNotificationPort(context),
     private val hapticPort: HapticPort = AndroidHapticPort(context),
+    private val languageProvider: () -> String = { "" },
     private val stringResolver: (Int, Array<out Any>) -> String = { resId, args ->
         val appCtx = context.applicationContext ?: context
-        if (args.isEmpty()) appCtx.getString(resId) else appCtx.getString(resId, *args)
+        val lang = runCatching { languageProvider() }.getOrDefault("")
+        val localizedCtx = if (lang.isNotBlank()) {
+            runCatching { com.ridervoice.utils.LocaleHelper.getLocalizedContext(appCtx, lang) }.getOrDefault(appCtx)
+        } else {
+            appCtx
+        }
+        if (args.isEmpty()) localizedCtx.getString(resId) else localizedCtx.getString(resId, *args)
     },
     private val englishResolver: (Int, Array<out Any>) -> String = { resId, args ->
         val appCtx = context.applicationContext ?: context

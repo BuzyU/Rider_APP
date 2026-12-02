@@ -202,4 +202,27 @@ describe('Iteration 4: Live Invites SSE Stream & Data-Only FCM', () => {
             await new Promise(r => server.close(r))
         }
     })
+
+    it('sendConvoyEnded and sendEmergencyAlert emit data-only high-priority FCM payloads', async () => {
+        const notificationService = require('../src/services/notificationService')
+        const captured = []
+        const origSendToUser = notificationService.sendToUser
+        notificationService.sendToUser = async (uid, payload) => {
+            captured.push({ uid, payload })
+            return { sentCount: 1, failureCount: 0, tokenCount: 1 }
+        }
+        try {
+            await notificationService.sendConvoyEnded(['u-guest'], 'DawnRide', 'room-77')
+            await notificationService.sendEmergencyAlert(['u-guest'], 'CRASH', 18.52, 73.85, 'u-host', 'Host', 'DawnRide', 'alert-9')
+            assert.strictEqual(captured.length, 2)
+            assert.strictEqual(captured[0].payload.notification, undefined)
+            assert.strictEqual(captured[0].payload.data.type, 'CONVOY_ENDED')
+            assert.strictEqual(captured[0].payload.android.priority, 'high')
+            assert.strictEqual(captured[1].payload.notification, undefined)
+            assert.strictEqual(captured[1].payload.data.type, 'EMERGENCY')
+            assert.strictEqual(captured[1].payload.android.priority, 'high')
+        } finally {
+            notificationService.sendToUser = origSendToUser
+        }
+    })
 })

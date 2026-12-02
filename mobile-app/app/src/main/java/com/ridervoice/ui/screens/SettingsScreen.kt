@@ -266,10 +266,11 @@ fun SettingsScreen(
 
                 item {
                     SettingsGroupCard(title = stringResource(R.string.mesh_settings_section_header).uppercase()) {
-                        SettingsRowInfo(
+                        SettingsRowAction(
                             label = stringResource(R.string.mesh_settings_title),
                             subtitle = stringResource(R.string.settings_mesh_lobby_note),
-                            icon = RvIcons.WifiTethering
+                            icon = RvIcons.WifiTethering,
+                            onClick = onNavigateToOfflineMeshLobby
                         )
                     }
                 }

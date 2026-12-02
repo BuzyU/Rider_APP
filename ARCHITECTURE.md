@@ -1,6 +1,6 @@
 # RiderVoice System Architecture
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 
 This document is the single authoritative architectural reference for RiderVoice (`mobile-app/` and `backend/`). Detailed subsystem specifications are linked from each section so constants and wire formats live in one place.
 

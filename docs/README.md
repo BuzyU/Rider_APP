@@ -1,6 +1,6 @@
 # RiderVoice Documentation Index
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 
 ## Owner-of-Truth & Maintenance Rules
 

@@ -1,6 +1,6 @@
 # Deviations from CI-Locked `docs/plan/OFFLINE_MESH_PLAN.md`
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 > `docs/plan/OFFLINE_MESH_PLAN.md` is CI-locked bit-identical to commit `4c6aa85` by `.github/scripts/mesh-commit-guard.sh`. This table records every verified difference between that original plan and shipped code on `main`.
 
 | Plan Section | What `OFFLINE_MESH_PLAN.md` Said | What Shipped on `main` | Why | Authoritative Source Now |
@@ -14,4 +14,4 @@
 | Dedicated audio threads & jitter resilience | Coroutine dispatchers + 32-bit sequence jitter buffer | Dedicated `URGENT_AUDIO` single-thread capture/playout executors (`OFFLINE_DEDICATED_AUDIO_THREADS_ENABLED = true`), 24-bit circular sequence wrap, pre-roll burst resilience, per-source format switch preservation | Eliminates `Dispatchers.IO` thread-hopping jitter, 24-bit wrap drops, and multi-speaker format-switch blackouts | `FeatureFlags.kt`, `JitterBuffer.kt`, [`docs/VOICE_AND_AUDIO.md`](../../VOICE_AND_AUDIO.md) |
 | Convoy switching identity & readiness | Plan Phase 0 relied on 32-bit `MeshPacketV4.epoch` for readiness incarnation | Dedicated 64-bit CSPRNG `senderIncarnation` in `ConvoyStatePayload` | Prevents incarnation collision across restarts within the same session | `ConvoyModels.kt`, [`docs/protocol/convoy-switching-v1.md`](../../protocol/convoy-switching-v1.md) |
 | Map & route stack (app-wide) | Historical app shipped legacy Mapbox 11.2 (`RoutePlannerScreen`) alongside Google Maps | Mapbox SDK and `RoutePlannerScreen` completely removed (commits `ce2c18a`, `2a13e75`); Google Maps Compose + Places/Directions REST + `RouteLegStateMachine` is the sole map stack (`-22.40 MB` release APK) | Eliminated unused `19.72 MB` native Mapbox footprint and Mapbox build token dependency | `mobile-app/app/build.gradle`, [`docs/NAVIGATION_AND_MAPS.md`](../../NAVIGATION_AND_MAPS.md) |
-| Unit test census floor | Original baseline 216 tests | Raised monotonically to **`1150`** passing Android unit tests (`.github/test-census-floor`) + **`187`** backend tests | Tracks cumulative regression, protocol, VOX, navigation, announcement, and invite test coverage | `.github/test-census-floor`, [`docs/TESTING.md`](../../TESTING.md) |
+| Unit test census floor | Original baseline 216 tests | Raised monotonically to **`1175`** passing Android unit tests (`.github/test-census-floor`) + **`188`** backend tests | Tracks cumulative regression, protocol, VOX, navigation, announcement, and invite test coverage | `.github/test-census-floor`, [`docs/TESTING.md`](../../TESTING.md) |

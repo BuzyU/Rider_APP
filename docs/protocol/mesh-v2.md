@@ -1,6 +1,6 @@
 # RiderVoice Offline Mesh Protocol Specification (Protocol v4)
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 > **Version:** 4.0.0 (`MeshPacketCodec.VERSION = 4`, `0x04`)
 > **Path note:** Retained at `docs/protocol/mesh-v2.md` because `ProtocolConstantsDocSyncTest.kt` pins this file path.
 

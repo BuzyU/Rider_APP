@@ -1,6 +1,6 @@
 # RiderVoice Settings & Preferences Contract
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 > **Storage Backend:** `SecurePreferences` (`mobile-app/app/src/main/java/com/ridervoice/security/SecurePreferences.kt`) backed by `EncryptedSharedPreferences` (`AES256_SIV` keys / `AES256_GCM` values, file `secure_prefs`) with self-healing corruption recovery to `secure_prefs_unencrypted_fallback`.
 > **Decorative Settings Audit:** **0 decorative settings remain.** Dead `autoHudMode` and `gloveMode` toggles were removed in commit `494d04e`; every user-facing setting below is actively read by production code.
 

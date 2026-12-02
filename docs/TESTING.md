@@ -1,6 +1,6 @@
 # RiderVoice Testing Strategy, Simulation Results & Real-Device Checklist
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 
 ---
 
@@ -8,15 +8,15 @@
 
 | Layer | Location | Command | Current Count | Notes |
 |---|---|---|---|---|
-| **Android JVM Unit & Robolectric Tests** | `mobile-app/app/src/test/java/com/ridervoice/` (`252` test classes) | `cd mobile-app && ./gradlew :app:testDebugUnitTest` | **`1150 / 1150` PASS** | Enforced `>= .github/test-census-floor` (`1150`) and 37 mapped tests in `.github/plan-test-matrix.md`. |
+| **Android JVM Unit & Robolectric Tests** | `mobile-app/app/src/test/java/com/ridervoice/` (`255` test classes) | `cd mobile-app && ./gradlew :app:testDebugUnitTest` | **`1175 / 1175` PASS** | Enforced `>= .github/test-census-floor` (`1175`) and 37 mapped tests in `.github/plan-test-matrix.md`. |
 | **Android Lint** | `mobile-app/app/` | `./gradlew :app:lintDebug` | **0 errors** | Checks resource parity, API safety, unused/broken manifests. |
 | **Release Build & DEX Flag Gate** | `mobile-app/app/` | `ALLOW_INSECURE_RELEASE_BUILD=true ./gradlew :app:assembleRelease :app:verifyReleaseOfflineMeshFlags` | **PASS** (`31.91 MB`) | Proves R8 minification passes and release DEX keeps offline mesh enabled. |
-| **Backend Unit & Flow Tests** | `backend/test/` | `cd backend && npm run lint && npm test` | **`187 / 187` PASS** | Covers lobby, invites, SSE stream (including 5-connection cap & history sweep), data-only FCM, cache ms TTLs, rate limits, schema drift. |
+| **Backend Unit & Flow Tests** | `backend/test/` | `cd backend && npm run lint && npm test` | **`188 / 188` PASS** | Covers lobby, invites, SSE stream (including 5-connection cap & history sweep), data-only FCM, cache ms TTLs, rate limits, schema drift. |
 | **CI Contract & Invariant Scripts** | `.github/scripts/` | `bash .github/scripts/mesh-commit-guard.sh && bash .github/scripts/mesh-commit-guard.test.sh && bash .github/scripts/mesh-invariants.sh` | **PASS** (`6/6` guard tests) | Enforces frozen paths, locked plan bit-identity (`4c6aa85`), test floor, doc/code invariants. |
 | **Physical Multi-Device / RF / Helmet Tests** | Real Android phones (see Section 4) | Manual field run | **`RUNTIME VERIFICATION REQUIRED`** | Never claimed passed by JVM tests. |
 
 ### How the Census Floor & Plan Matrix Work
-- `.github/test-census-floor` holds the minimum passing Android unit test count (`1150`). It can only go **up**; dropping below it fails CI unless an explicit `TEST-REMOVAL:` rationale is authorized.
+- `.github/test-census-floor` holds the minimum passing Android unit test count (`1175`). It can only go **up**; dropping below it fails CI unless an explicit `TEST-REMOVAL:` rationale is authorized.
 - `.github/plan-test-matrix.md` maps `37` `Class#method` offline-mesh requirements to unit tests. `.github/workflows/build.yml` parses the JUnit XML output and fails if any of the 37 tests did not execute and pass.
 
 ---

@@ -1,3 +1,48 @@
+## RiderVoice v0.0.3.36 Release Notes
+
+RiderVoice **v0.0.3.36** addresses 4 real-device 2-phone demo failures and remaining voice/notification gaps: bidirectional online LiveKit audio, VOX sensitivity & speech-detection calibration (with upgraded 256-pt Hann FFT spectral VAD), symmetric online↔offline convoy switching across both phones, true two-leg navigation (`Current Location → Starting Point → Destination`), `-12 dB` announcement ducking, and data-only FCM delivery for convoy-ended and emergency alerts.
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.36` |
+| **Version Code** | `3036` |
+| **Release Tag** | `v0.0.3.36` |
+| **Download APK** | `Rider_APP-v0.0.3.36.apk` |
+
+### What's new
+- **Online Bidirectional Audio (Fix One-Way Audio)**:
+  - Fixed LiveKit remote audio subscription (`ensureRemoteAudioTracksEnabled` now reads synchronous `participant.trackPublications` instead of the async-empty `audioTrackPublications` StateFlow, with a post-join re-check), preventing one phone from receiving silent remote tracks.
+  - Released `VoxEngine`'s own `AudioRecord` before opening the WebRTC TX gate so Android AudioPolicy never silences LiveKit's `VOICE_COMMUNICATION` capture, added a `3.5 s` ADM liveness/mid-utterance stall watchdog, and unified online manual-mic toggle + deafen/un-deafen + fallback/recovery teardown (`LiveKitManager.setSilentProbeMode`, `promoteJob`, `startVoxSafely`, `VoxEngine.onPttOverrideCleared`).
+- **VOX Calibration & Spectral VAD Upgrade**:
+  - Calibrated default online & offline `VoxConfig` (`initialFloor = 260f`, `minOpenThreshold = 760f`, `lpCutoffHz = 3400f` biquad LPF), combined route open-ratio with user sensitivity offset (fixing `setOpenRatio` overwriting user sensitivity), updated `minOpenThreshold` from sensitivity in both `VoxEngine` and `MicController`, enabled downward noise-floor convergence on ultra-quiet HW-NS frames (`< 1f` mute gate), and froze floor adaptation during playback/echo tail.
+  - Replaced sparse 7-bin Goertzel probing in `SpectralVoiceClassifier` with a zero-allocation 256-pt Hann-windowed radix-2 FFT, continuous rolling 30 ms ring buffer (with `> 60 ms` gap reset), and `speechSpectralCrest` discrimination (still gated behind `FeatureFlags.VOX_SPECTRAL_VAD_ENABLED = false` by default).
+- **Symmetric Online↔Offline Convoy Switching**:
+  - Added silent-probe LiveKit background reconnect (`LiveKitVoiceTransport.connectSilentProbe` serialized via `probeResumeMutex`) and `RunRecovery` await-before-recover so phones recovering from `DISCONNECTED` / `FAILED` rejoin LiveKit symmetrically without stomping active audio or wiping `ActiveRideRepository` on transient probe errors.
+  - Hardened `ConvoyTransportCoordinator` with `@Synchronized` evaluation, `15 s` post-solo anti-bounce window, post-solo `ONLINE_PROPOSED` acknowledgement for peers still offline, and monotonic `peerOnlineHelperBaseGen` clamping; added bounded background `HARDWARE_BUSY` capture retries in `OfflineMeshVoiceTransport` (`enableAudio`, `applyCaptureLocked`, `resumeCaptureOnly`) and idempotent `CadenceTimeoutPolicy` / `setCadence` short-circuiting so neighbor timeouts never pin at standby `15 s`.
+  - Aligned `LobbyViewModel` and `ActiveRideRepository` `isMeshCapableStatus` (including `CONFIGURING`/`CHECKING`/`PROVISIONING`), propagated `offlineBackupCode` & `lkRoomName` in `JoinRoomViewModel` and `InvitesInboxViewModel`, guarded `LocalHealthSignalsProvider` async probes against interface-flap epochs, and capped `SingleFlightHandoffExecutor` retry backoff instead of permanent lockout.
+- **Multi-Leg Convoy Navigation (`Current → Start → Destination`)**:
+  - Tightened `RouteLegStateMachine` first-fix Leg 1 skip rule to require strict `arrivalRadiusMeters` and active Leg 2 corridor alignment (`<= 100 m` on a `>= 2`-point polyline) so riders off-corridor or with noisy initial GPS are routed to the Starting Point first instead of skipping it.
+  - Preserved Leg 2 reroutes and geocoded enrichments in `ConvoyMapViewModel.mergeRoutesWithLivePrecedenceInternal`, added `routeGeneration` + `CoroutineStart.LAZY` reroute cancellation on room switches and same-room endpoint changes (including `null → non-null` and un-geocodable starts), fixed OSRM step end coordinates (`GooglePlacesRouteService`), and displayed live Leg 1 distance/ETA countdown + separate Leg 1/Leg 2 camera fit latches in `ConvoyLiveMapOverlay`.
+- **Voice Announcements, Ducking, Settings & Data-Only FCM**:
+  - Added `-12 dB` (`0.25x`) audio ducking on both `LiveKitManager` and `OfflineAudioPlayback` during local voice announcements; wired missing `MicStateChanged`, `SosSent`, `InviteReceived`, `BluetoothChanged`, `ConnectionLost`, `ConnectionRestored`, and `RideStarted` announcements with active-engine deafen gating (`FcmService`, `InviteStreamClient`, `SosViewModel`, `ConvoyMapViewModel`).
+  - Localized `MeshStatusNotifier` strings (`en`/`hi`/`mr`), wired Settings → Offline Mesh Lobby navigation, guarded JSON `null` fields in `InviteStreamClient.parseSseEvent`, and converted backend `CONVOY_ENDED` and `EMERGENCY` FCM pushes (`backend/src/services/notificationService.js`) to data-only high-priority payloads.
+
+### Shipped Behind Feature Flags (Default `false` in `FeatureFlags.kt`)
+Unchanged from `v0.0.3.35`; the following hardware-dependent flags remain **OFF by default** pending physical device validation:
+- `OFFLINE_BLOCKING_AUDIOTRACK_PACING_ENABLED`
+- `OFFLINE_VOICE_ENDPOINT_FAILOVER_ENABLED`
+- `OFFLINE_BLE_PRIORITY_QUEUE_ENABLED`
+- `OFFLINE_FGS_CONNECTED_DEVICE_TYPE_ENABLED`
+- `VOX_SPECTRAL_VAD_ENABLED`
+- `VOX_HOWLING_AUTO_MUTE_ENABLED`
+- `OFFLINE_PTT_HANGOVER_ENABLED`
+
+### Verification & Pending Physical Device Testing
+- **Automated Verification**: `1,175 / 1,175` Android JVM/Robolectric unit tests passing (`.github/test-census-floor = 1175`), `188 / 188` backend tests passing (`eslint` 0 errors), `lintDebug` / `lintVitalRelease` clean, debug and release APK builds passing with `verifyReleaseOfflineMeshFlags` green, and all CI contract guard scripts (`mesh-commit-guard.sh`, `mesh-commit-guard.test.sh`, `mesh-invariants.sh`) passing.
+- **Not Yet Verified on Physical Hardware**: Two-phone real-device re-testing of online bidirectional audio, VOX sensitivity/wind calibration, symmetric online↔offline switching, two-leg GPS navigation (`Current → Start → Destination`), and foreground/background/killed data-only FCM delivery still needs to be run on physical Android phones.
+
+---
+
 ## RiderVoice v0.0.3.35 Release Notes
 
 RiderVoice **v0.0.3.35** upgrades offline Opus voice resilience and dedicated audio threading (100% wire-compatible with `v0.0.3.34` Protocol v4), hardens VOX echo gating and ADM watchdog fallback, introduces multi-leg convoy navigation (`TO_START` → `TO_DEST`) while removing the legacy Mapbox SDK (`-41%` release APK size), adds unified on-device multi-language (`en`/`hi`/`mr`) voice announcements with P0 SOS preemption, and adds real-time SSE + data-only FCM live ride invites with backend cache and security fixes.

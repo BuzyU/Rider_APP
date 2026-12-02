@@ -1,6 +1,6 @@
 # RiderVoice Codebase Structure (Pinned Index)
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 > **Note:** This file is pinned at repository root by `.github/scripts/mesh-invariants.sh` and `ProtocolConstantsDocSyncTest.kt`. Authoritative architecture details live in [`ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/README.md`](docs/README.md).
 
 ## Top-Level Modules

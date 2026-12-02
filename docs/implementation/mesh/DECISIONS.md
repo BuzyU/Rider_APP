@@ -1,6 +1,6 @@
 # RiderVoice Architecture & Engineering Decisions Log
 
-> Verified against commit `81d4bf0` (2026-12-02).
+> Verified against commit `f2a169e` (2026-12-02).
 > **Pinned:** `ProtocolConstantsDocSyncTest.kt` reads this file to verify the `120,000` PBKDF2 iteration decision.
 
 Superseded decisions are marked **Superseded** rather than deleted so the history of trade-offs stays visible.

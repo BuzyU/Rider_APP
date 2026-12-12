@@ -436,7 +436,8 @@ data class RideHistoryResponse(
     val distanceKm: Float,
     val privacyState: String,
     val routeJson: String?,
-    val roomName: String? = null
+    val roomName: String? = null,
+    val clientRideId: String? = null
 )
 
 @Immutable

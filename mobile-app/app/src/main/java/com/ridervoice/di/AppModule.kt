@@ -241,7 +241,10 @@ object AppModule {
             context,
             com.ridervoice.data.local.RideDatabase::class.java,
             "ridervoice_flight_recorder.db"
-        ).addMigrations(com.ridervoice.data.local.RideDatabase.MIGRATION_1_2)
+        ).addMigrations(
+            com.ridervoice.data.local.RideDatabase.MIGRATION_1_2,
+            com.ridervoice.data.local.RideDatabase.MIGRATION_2_3
+        )
             .fallbackToDestructiveMigration()
             .build()
     }

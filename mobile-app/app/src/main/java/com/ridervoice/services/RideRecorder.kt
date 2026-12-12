@@ -71,6 +71,9 @@ class RideRecorder internal constructor(
     private val _lastSummary = MutableStateFlow<RideSummary?>(null)
     val lastSummary: StateFlow<RideSummary?> = _lastSummary
 
+    private val _isFinalizing = MutableStateFlow(false)
+    val isFinalizing: StateFlow<Boolean> = _isFinalizing
+
     private fun resolveDisplayRoomName(rawRoomKey: String): String {
         val trimmedRaw = rawRoomKey.trim()
         val active = activeRideRepository?.state?.value
@@ -206,40 +209,50 @@ class RideRecorder internal constructor(
         currentSessionId = null
         currentRoomKey = null
         currentDisplayRoomName = null
+        _isFinalizing.value = true
 
         recorderScope.launch {
-            flushWaypoints()
+            try {
+                flushWaypoints()
 
-            val existing = rideDao.getSessionById(sid) ?: return@launch
-            val endTime = System.currentTimeMillis()
-            val finalRoomName = if (existing.roomName.isBlank() || isUuidLike(existing.roomName)) {
-                resolveDisplayRoomName(rawKey ?: existing.roomName)
-            } else {
-                existing.roomName
-            }
-            rideDao.updateSession(
-                existing.copy(
-                    roomName             = finalRoomName,
-                    endTime              = endTime,
-                    totalDistanceMeters  = totalDistanceMeters,
-                    isSynced             = false
+                val existing = rideDao.getSessionById(sid) ?: return@launch
+                val endTime = System.currentTimeMillis()
+                val finalRoomName = if (existing.roomName.isBlank() || isUuidLike(existing.roomName)) {
+                    resolveDisplayRoomName(rawKey ?: existing.roomName)
+                } else {
+                    existing.roomName
+                }
+                rideDao.updateSession(
+                    existing.copy(
+                        roomName             = finalRoomName,
+                        endTime              = endTime,
+                        totalDistanceMeters  = totalDistanceMeters,
+                        isSynced             = false
+                    )
                 )
-            )
 
-            val maxSpeedMps = rideDao.getMaxSpeed(sid) ?: 0f
-            _lastSummary.value = RideSummary(
-                sessionId       = sid,
-                durationMinutes = (((endTime - existing.startTime) / 60000L).toInt()).coerceAtLeast(0),
-                distanceKm      = totalDistanceMeters / 1000f,
-                topSpeedKmh     = maxSpeedMps * 3.6f,
-                roomName        = finalRoomName
-            )
+                val maxSpeedMps = rideDao.getMaxSpeed(sid) ?: 0f
+                _lastSummary.value = RideSummary(
+                    sessionId       = sid,
+                    durationMinutes = (((endTime - existing.startTime) / 60000L).toInt()).coerceAtLeast(0),
+                    distanceKm      = totalDistanceMeters / 1000f,
+                    topSpeedKmh     = maxSpeedMps * 3.6f,
+                    roomName        = finalRoomName
+                )
 
-            Log.i(TAG, "Ride recording stopped: $sid ($finalRoomName, ${totalDistanceMeters / 1000f} km)")
+                Log.i(TAG, "Ride recording stopped: $sid ($finalRoomName, ${totalDistanceMeters / 1000f} km)")
+            } finally {
+                _isFinalizing.value = false
+            }
         }
     }
 
-    fun saveSessionTitle(title: String?, fallbackRoomName: String? = null) {
+    fun saveSessionTitle(
+        title: String?,
+        fallbackRoomName: String? = null,
+        notes: String? = null,
+        privacyState: String? = null
+    ) {
         val summary = _lastSummary.value
         val sessionId = summary?.sessionId
         if (sessionId == null) {
@@ -248,6 +261,8 @@ class RideRecorder internal constructor(
         }
         val trimmedTitle = title?.trim().orEmpty()
         val trimmedFallback = fallbackRoomName?.trim().orEmpty()
+        val trimmedNotes = notes?.trim()?.takeIf { it.isNotBlank() }
+        val normalizedPrivacy = privacyState?.trim()?.takeIf { it.isNotBlank() }
         recorderScope.launch {
             try {
                 val existing = rideDao.getSessionById(sessionId)
@@ -259,9 +274,22 @@ class RideRecorder internal constructor(
                         trimmedFallback.isNotBlank() -> trimmedFallback
                         else -> existing.roomName
                     }
-                    if (resolvedName.isNotBlank() && resolvedName != existing.roomName) {
-                        rideDao.updateSession(existing.copy(roomName = resolvedName, isSynced = false))
-                        Log.i(TAG, "Saved ride session title for $sessionId: $resolvedName")
+                    val targetName = resolvedName.ifBlank { existing.roomName }
+                    val targetPrivacy = normalizedPrivacy ?: existing.privacyState
+                    val targetNotes = trimmedNotes ?: existing.notes
+                    if (targetName != existing.roomName ||
+                        targetPrivacy != existing.privacyState ||
+                        targetNotes != existing.notes
+                    ) {
+                        rideDao.updateSession(
+                            existing.copy(
+                                roomName = targetName,
+                                notes = targetNotes,
+                                privacyState = targetPrivacy,
+                                isSynced = false
+                            )
+                        )
+                        Log.i(TAG, "Saved ride session metadata for $sessionId: $targetName (privacy=$targetPrivacy)")
                     }
                 }
             } catch (e: Exception) {
@@ -277,6 +305,7 @@ class RideRecorder internal constructor(
         _lastSummary.value = null
         recorderScope.launch {
             rideDao.deleteWaypointsForSession(summary.sessionId)
+            rideDao.deleteEventsForSession(summary.sessionId)
             rideDao.deleteSession(summary.sessionId)
             Log.i(TAG, "Discarded ride session: ${summary.sessionId}")
         }

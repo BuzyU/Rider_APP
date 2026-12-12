@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import java.util.Locale
@@ -50,7 +51,18 @@ class RideStatsViewModel @Inject constructor(
     fun loadReplay(requestedRideId: String) {
         viewModelScope.launch {
             val targetId = if (requestedRideId == "latest" || requestedRideId.isBlank()) {
-                _latestSessionId.value ?: return@launch
+                _latestSessionId.value ?: runCatching {
+                    rideDao.getAllSessions().first().firstOrNull()?.id
+                }.getOrNull() ?: run {
+                    _replayData.value = ReplayData(
+                        sessionId = "",
+                        session = null,
+                        waypoints = emptyList(),
+                        events = emptyList(),
+                        errorMessage = "No recorded rides available yet"
+                    )
+                    return@launch
+                }
             } else {
                 requestedRideId
             }
@@ -126,7 +138,7 @@ class RideStatsViewModel @Inject constructor(
                         startTime = startIso,
                         endTime = endIso,
                         distanceKm = session.totalDistanceMeters / 1000f,
-                        privacyState = "PRIVATE",
+                        privacyState = session.privacyState,
                         clientRideId = session.id
                     )
                     val syncRes = apiService.syncRide(syncReq)
@@ -147,7 +159,9 @@ class RideStatsViewModel @Inject constructor(
                             val startMs = RvDateFormat.parseIsoInstantEpochMillis(rideResponse.startTime) ?: continue
                             val endMs = rideResponse.endTime?.let { RvDateFormat.parseIsoInstantEpochMillis(it) }
 
-                            val existing = rideDao.getSessionById(rideResponse.id)
+                            val canonicalLocalId = rideResponse.clientRideId?.takeIf { it.isNotBlank() } ?: rideResponse.id
+                            val existing = rideDao.getSessionById(canonicalLocalId)
+                                ?: rideDao.getSessionById(rideResponse.id)
                             val remoteName = rideResponse.roomName?.trim()?.takeIf {
                                 it.isNotBlank() && !com.ridervoice.services.RideRecorder.isUuidLike(it)
                             }
@@ -159,12 +173,16 @@ class RideStatsViewModel @Inject constructor(
                                 ?: "Recorded Ride"
 
                             val entity = com.ridervoice.data.local.entities.RideSessionEntity(
-                                id = rideResponse.id,
+                                id = existing?.id ?: canonicalLocalId,
                                 roomName = resolvedRoomName,
                                 startTime = startMs,
                                 endTime = endMs,
                                 totalDistanceMeters = rideResponse.distanceKm * 1000f,
-                                isSynced = true
+                                isSynced = true,
+                                notes = existing?.notes,
+                                privacyState = rideResponse.privacyState.takeIf { it.isNotBlank() }
+                                    ?: existing?.privacyState
+                                    ?: "PRIVATE"
                             )
                             rideDao.insertSession(entity)
                         } catch (_: Exception) {

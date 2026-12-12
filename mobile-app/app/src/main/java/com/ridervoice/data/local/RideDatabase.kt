@@ -42,6 +42,9 @@ interface RideDao {
     @Query("DELETE FROM raw_waypoints WHERE sessionId = :sessionId")
     suspend fun deleteWaypointsForSession(sessionId: String)
 
+    @Query("DELETE FROM convoy_events WHERE sessionId = :sessionId")
+    suspend fun deleteEventsForSession(sessionId: String)
+
     @Query("SELECT MAX(speedMps) FROM raw_waypoints WHERE sessionId = :sessionId")
     suspend fun getMaxSpeed(sessionId: String): Float?
 
@@ -54,7 +57,7 @@ interface RideDao {
 
 @Database(
     entities  = [RideSessionEntity::class, RawWaypointEntity::class, ConvoyEventEntity::class],
-    version   = 2,
+    version   = 3,
     exportSchema = false
 )
 abstract class RideDatabase : RoomDatabase() {
@@ -77,6 +80,14 @@ abstract class RideDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_convoy_events_sessionId` ON `convoy_events` (`sessionId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_convoy_events_timestamp` ON `convoy_events` (`timestamp`)")
+            }
+        }
+
+        /** Non-destructive migration from v2 to v3 adding post-ride notes and privacyState columns. */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `notes` TEXT")
+                db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `privacyState` TEXT NOT NULL DEFAULT 'PRIVATE'")
             }
         }
     }

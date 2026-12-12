@@ -104,3 +104,5 @@ web-app/src/components/FAQ.tsx
 web-app/src/components/Compatibility.tsx
 web-app/src/components/HowItWorks.tsx
 web-app/src/components/WaitlistForm.tsx
+backend/src/routes/rideRoutes.js
+backend/test/ride_routes_wp25.test.js

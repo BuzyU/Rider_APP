@@ -49,6 +49,7 @@ class RideRecorderTitleTest {
         override suspend fun getEventsForSession(sessionId: String): List<ConvoyEventEntity> = emptyList()
         override fun getAllSessions(): Flow<List<RideSessionEntity>> = flow
         override suspend fun deleteWaypointsForSession(sessionId: String) {}
+        override suspend fun deleteEventsForSession(sessionId: String) {}
         override suspend fun getMaxSpeed(sessionId: String): Float? = null
         override suspend fun getAllTimeMaxSpeed(): Float? = null
         override suspend fun deleteSession(sessionId: String) {

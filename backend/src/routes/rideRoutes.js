@@ -146,6 +146,7 @@ router.get('/history', async (req, res) => {
             where: { riderId: userId },
             select: {
                 id: true,
+                clientRideId: true,
                 riderId: true,
                 startTime: true,
                 endTime: true,
@@ -159,6 +160,7 @@ router.get('/history', async (req, res) => {
 
         res.json(rides.map(r => ({
             id: r.id,
+            clientRideId: r.clientRideId || null,
             riderId: r.riderId,
             startTime: r.startTime.toISOString(),
             endTime: r.endTime ? r.endTime.toISOString() : null,

@@ -433,14 +433,12 @@ fun NavGraph(
         composable(Routes.POST_RIDE_SUMMARY) {
             val vm: com.ridervoice.ui.viewmodels.PostRideSummaryViewModel = androidx.hilt.navigation.compose.hiltViewModel()
             val summary by vm.summary.collectAsStateWithLifecycle()
+            val isFinalizing by vm.isFinalizing.collectAsStateWithLifecycle()
+            val sawSummary = remember { androidx.compose.runtime.mutableStateOf(false) }
 
             val current = summary
-            if (current == null) {
-
-                LaunchedEffect(Unit) {
-                    navController.navigate(Routes.HOME) { popUpTo(0) { inclusive = true } }
-                }
-            } else {
+            if (current != null) {
+                sawSummary.value = true
                 PostRideSummaryScreen(
                     durationMinutes = current.durationMinutes,
                     distanceKm      = current.distanceKm,
@@ -449,14 +447,33 @@ fun NavGraph(
                     testNumber      = vm.testNumber,
                     sampleCount     = vm.sampleCount,
                     lastMetric      = vm.latestMetric,
-                    onSaveToLogbook = { rideTitle, privacy ->
-                        vm.save(rideTitle = rideTitle, privacy = privacy)
+                    onSaveWithNotes = { rideTitle, privacy, notes ->
+                        vm.save(rideTitle = rideTitle, privacy = privacy, notes = notes)
                     },
                     onDiscard = {
                         vm.discard()
                         navController.navigate(Routes.HOME) { popUpTo(0) { inclusive = true } }
                     }
                 )
+            } else {
+                // WP-25: Wait for RideRecorder.stopRecording() to flush summary instead of
+                // immediately bouncing to HOME before Room finishes writing.
+                LaunchedEffect(isFinalizing, sawSummary.value) {
+                    if (sawSummary.value) {
+                        navController.navigate(Routes.HOME) { popUpTo(0) { inclusive = true } }
+                    } else if (!isFinalizing) {
+                        kotlinx.coroutines.delay(1_200L)
+                        if (vm.summary.value == null && !vm.isFinalizing.value) {
+                            navController.navigate(Routes.HOME) { popUpTo(0) { inclusive = true } }
+                        }
+                    }
+                }
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+                    contentAlignment = androidx.compose.ui.Alignment.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator()
+                }
             }
         }
 

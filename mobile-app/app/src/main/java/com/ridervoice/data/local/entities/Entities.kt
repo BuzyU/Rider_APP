@@ -11,7 +11,9 @@ data class RideSessionEntity(
     val startTime: Long,
     val endTime: Long? = null,
     val totalDistanceMeters: Float = 0f,
-    val isSynced: Boolean = false
+    val isSynced: Boolean = false,
+    val notes: String? = null,
+    val privacyState: String = "PRIVATE"
 )
 
 @Entity(

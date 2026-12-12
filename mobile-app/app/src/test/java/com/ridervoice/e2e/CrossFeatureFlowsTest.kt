@@ -91,6 +91,7 @@ class CrossFeatureFlowsTest {
             events.filter { it.sessionId == sessionId }.sortedBy { it.timestamp }
         override fun getAllSessions(): Flow<List<RideSessionEntity>> = sessionsFlow
         override suspend fun deleteWaypointsForSession(sessionId: String) { waypoints.removeAll { it.sessionId == sessionId } }
+        override suspend fun deleteEventsForSession(sessionId: String) { events.removeAll { it.sessionId == sessionId } }
         override suspend fun getMaxSpeed(sessionId: String): Float? = waypoints.filter { it.sessionId == sessionId }.maxOfOrNull { it.speedMps }
         override suspend fun getAllTimeMaxSpeed(): Float? = waypoints.maxOfOrNull { it.speedMps }
         override suspend fun deleteSession(sessionId: String) {

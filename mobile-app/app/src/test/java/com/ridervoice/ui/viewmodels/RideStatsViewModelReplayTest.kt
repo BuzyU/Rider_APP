@@ -80,6 +80,7 @@ class RideStatsViewModelReplayTest {
 
         override fun getAllSessions(): Flow<List<RideSessionEntity>> = sessionsFlow
         override suspend fun deleteWaypointsForSession(sessionId: String) {}
+        override suspend fun deleteEventsForSession(sessionId: String) {}
         override suspend fun getMaxSpeed(sessionId: String): Float? = null
         override suspend fun getAllTimeMaxSpeed(): Float? = allTimeMaxSpeedMps
         override suspend fun deleteSession(sessionId: String) {}

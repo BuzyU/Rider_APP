@@ -18,6 +18,7 @@ class PostRideSummaryViewModel @Inject constructor(
 ) : ViewModel() {
 
     val summary: StateFlow<RideSummary?> = rideRecorder.lastSummary
+    val isFinalizing: StateFlow<Boolean> = rideRecorder.isFinalizing
     val latestMetric: SelfMetricSample? = networkDiagnosticsCollector.latestSelfMetric.value
     val sampleCount: Int = networkDiagnosticsCollector.sampleCount.value
     private val lastEnded = activeRideRepository.lastEnded.value
@@ -27,10 +28,12 @@ class PostRideSummaryViewModel @Inject constructor(
         ?: "Ride"
     val testNumber: Int = lastEnded?.testNumber ?: activeRideRepository.state.value?.testNumber ?: 1
 
-    fun save(rideTitle: String = "", privacy: String = "SQUAD") {
+    fun save(rideTitle: String = "", privacy: String = "SQUAD", notes: String = "") {
         rideRecorder.saveSessionTitle(
             title = rideTitle,
-            fallbackRoomName = convoyName
+            fallbackRoomName = convoyName,
+            notes = notes,
+            privacyState = privacy
         )
     }
 

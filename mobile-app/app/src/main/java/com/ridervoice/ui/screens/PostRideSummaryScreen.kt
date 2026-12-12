@@ -49,7 +49,8 @@ fun PostRideSummaryScreen(
     testNumber: Int = 1,
     sampleCount: Int = 0,
     lastMetric: com.ridervoice.diagnostics.models.SelfMetricSample? = null,
-    onSaveToLogbook: (title: String, privacy: String) -> Unit,
+    onSaveToLogbook: (title: String, privacy: String) -> Unit = { _, _ -> },
+    onSaveWithNotes: ((title: String, privacy: String, notes: String) -> Unit)? = null,
     onDiscard: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -101,7 +102,11 @@ fun PostRideSummaryScreen(
                         Button(
                             onClick = {
                                 isSaving = true
-                                onSaveToLogbook(rideTitle.trim(), selectedPrivacy)
+                                if (onSaveWithNotes != null) {
+                                    onSaveWithNotes(rideTitle.trim(), selectedPrivacy, rideNotes.trim())
+                                } else {
+                                    onSaveToLogbook(rideTitle.trim(), selectedPrivacy)
+                                }
                             },
                             enabled = !isSaving,
                             modifier = Modifier

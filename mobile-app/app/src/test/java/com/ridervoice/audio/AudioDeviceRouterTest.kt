@@ -50,7 +50,7 @@ class AudioDeviceRouterTest {
         // But actual communicationDevice is NOT matching (hardware route hasn't confirmed yet)
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
 
         // 1. setCommunicationDevice was called for AirPods (id 101)
         assertEquals(1, fakeGateway.setCommunicationDeviceCalls.size)
@@ -76,7 +76,7 @@ class AudioDeviceRouterTest {
         fakeGateway.setCommunicationDeviceReturn = true
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
         assertEquals(RouterState.CONNECTING_BT, router.routerState.value)
 
         // Hardware callback fires with matching device id 101
@@ -95,7 +95,7 @@ class AudioDeviceRouterTest {
         fakeGateway.setCommunicationDeviceReturn = true
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
         assertEquals(101, fakeGateway.setCommunicationDeviceCalls.last().id)
         assertEquals(AudioDevice.BluetoothSco("AirPods Pro"), router.requestedDevice.value)
 
@@ -121,7 +121,7 @@ class AudioDeviceRouterTest {
         fakeGateway.setCommunicationDeviceReturn = true
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
 
         // Time out until fallback to Speakerphone
         router.triggerConfirmationTimeoutForTest()
@@ -142,6 +142,37 @@ class AudioDeviceRouterTest {
 
         job.cancel()
     }
+
+    @Test
+    fun `stopped router executes zero AudioManager mutations and never hijacks to speaker after 5s`() =
+        kotlinx.coroutines.test.runTest {
+            val testGateway = FakeAudioManagerGateway().apply {
+                modernRoutingSupported = true
+                availableDevices.addAll(listOf(btAirPods, speaker))
+                setCommunicationDeviceReturn = true
+                currentCommunicationDevice = null
+            }
+            val testRouter = AudioDeviceRouter(gateway = testGateway, scope = this)
+
+            // Start then stop (simulating handoff to offline mesh)
+            testRouter.start()
+            testRouter.stop()
+            testGateway.setCommunicationDeviceCalls.clear()
+            testGateway.clearCommunicationDeviceCalled = false
+            testGateway.isSpeakerphoneOn = false
+            testGateway.mode = AudioManager.MODE_IN_COMMUNICATION // owned by offline mesh
+
+            // Calling setAudioRoute or reEvaluatePriority while stopped must be a total no-op
+            testRouter.setAudioRoute("BLUETOOTH")
+            testRouter.reEvaluatePriority()
+            testScheduler.advanceTimeBy(5_000L)
+            testScheduler.runCurrent()
+
+            assertEquals("Stopped router must never call setCommunicationDevice", 0, testGateway.setCommunicationDeviceCalls.size)
+            assertFalse("Stopped router must never call clearCommunicationDevice", testGateway.clearCommunicationDeviceCalled)
+            assertFalse("Stopped router must never hijack speakerphone on timeout", testGateway.isSpeakerphoneOn)
+            assertEquals(RouterState.IDLE, testRouter.routerState.value)
+        }
 }
 
 class FakeAudioManagerGateway : AudioManagerGateway {

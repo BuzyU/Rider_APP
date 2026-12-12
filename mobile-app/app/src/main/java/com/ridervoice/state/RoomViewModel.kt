@@ -1002,22 +1002,43 @@ class RoomViewModel private constructor(
     }
 
     fun rescanAudioDevices() {
+        if (isOfflineEngineActive.value) {
+            val port = offlinePort ?: return
+            viewModelScope.launch {
+                port.setAudioRoute(port.audioRoute.value)
+            }
+            return
+        }
         audioDeviceRouter.reEvaluatePriority()
     }
 
     fun setAudioRoute(routeType: String) {
-        lastKnownOnlineAudioDevice = when (routeType.uppercase()) {
+        val normalized = routeType.uppercase()
+        if (isOfflineEngineActive.value) {
+            val port = offlinePort ?: return
+            viewModelScope.launch {
+                val target = if (normalized == "AUTO") {
+                    port.audioRoute.value
+                } else {
+                    mapRouteStringToMeshRoute(normalized)
+                }
+                port.setAudioRoute(target)
+            }
+            return
+        }
+
+        lastKnownOnlineAudioDevice = when (normalized) {
+            "AUTO" -> audioDeviceRouter.activeDevice.value
             "BLUETOOTH" -> AudioDevice.BluetoothSco("Bluetooth headset")
             "WIRED" -> AudioDevice.WiredHeadset
             "EARPIECE" -> AudioDevice.Earpiece
             else -> AudioDevice.Speakerphone
         }
-        audioDeviceRouter.setAudioRoute(routeType)
-        val port = offlinePort
-        if (port != null) {
-            viewModelScope.launch {
-                port.setAudioRoute(mapRouteStringToMeshRoute(routeType))
-            }
+        if (normalized == "AUTO") {
+            audioDeviceRouter.clearManualOverride()
+            audioDeviceRouter.reEvaluatePriority()
+        } else {
+            audioDeviceRouter.setAudioRoute(normalized)
         }
     }
 

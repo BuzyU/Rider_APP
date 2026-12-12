@@ -336,12 +336,14 @@ class AudioDeviceRouter(
     }
 
     fun setAudioRoute(routeType: String) {
-        Log.d(TAG, "Setting manual audio route override: $routeType")
-        manualOverrideRoute = routeType
+        Log.d(TAG, "Setting manual audio route override: $routeType (isStarted=$isStarted)")
+        manualOverrideRoute = if (routeType.equals("AUTO", ignoreCase = true)) null else routeType
+        if (!isStarted) return
         reEvaluatePriority()
     }
 
     fun reEvaluatePriority(skipBluetooth: Boolean = false) {
+        if (!isStarted) return
         if (gateway.mode != AudioManager.MODE_IN_COMMUNICATION) {
             gateway.mode = AudioManager.MODE_IN_COMMUNICATION
         }

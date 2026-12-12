@@ -17,7 +17,8 @@ import javax.inject.Inject
 @HiltViewModel
 class DeviceSetupViewModel @Inject constructor(
     private val audioDeviceRouter: AudioDeviceRouter,
-    private val securePrefs: SecurePreferences
+    private val securePrefs: SecurePreferences,
+    private val activeRideRepository: com.ridervoice.state.ActiveRideRepository
 ) : ViewModel() {
 
     val routerState: StateFlow<RouterState> = audioDeviceRouter.routerState
@@ -32,7 +33,9 @@ class DeviceSetupViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-
+        if (activeRideRepository.state.value == null) {
+            audioDeviceRouter.stop()
+        }
     }
 
     fun setAudioRoute(routeType: String) {

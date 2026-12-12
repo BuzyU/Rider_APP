@@ -23,6 +23,22 @@ class MeshAudioRouteController @Inject constructor(
     private var isCommunicationModeAcquired = false
     private var priorMode: Int? = null
     private var priorSpeakerphoneOn: Boolean? = null
+    private var deviceCallbackRegistered = false
+
+    private val hotplugCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            onAudioDevicesChanged()
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            onAudioDevicesChanged()
+        }
+    }
+
+    internal fun onAudioDevicesChanged() {
+        if (!isCommunicationModeAcquired || arbiter.owner.value != AudioOwner.OFFLINE_MESH) return
+        val preferred = determineInitialRoute()
+        setRoute(preferred)
+    }
 
     fun acquireCommunicationMode() {
         if (arbiter.owner.value != AudioOwner.OFFLINE_MESH) return
@@ -34,6 +50,11 @@ class MeshAudioRouteController @Inject constructor(
 
         port.requestCommunicationFocus()
         port.mode = AudioManager.MODE_IN_COMMUNICATION
+
+        if (!deviceCallbackRegistered) {
+            port.registerAudioDeviceCallback(hotplugCallback, null)
+            deviceCallbackRegistered = true
+        }
 
         val defaultRoute = determineInitialRoute()
         setRoute(defaultRoute)
@@ -49,7 +70,9 @@ class MeshAudioRouteController @Inject constructor(
             }
             val hasWired = devices.any {
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE
             }
             when {
                 hasBt -> AudioRoute.BLUETOOTH
@@ -84,52 +107,40 @@ class MeshAudioRouteController @Inject constructor(
                 val btDevice = devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                     it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                    it.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
                 }
                 if (btDevice != null) {
                     port.setCommunicationDevice(btDevice)
-                    if (btDevice.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                        port.startBluetoothSco()
-                        port.isBluetoothScoOn = true
-                    }
-                } else {
-                    port.startBluetoothSco()
-                    port.isBluetoothScoOn = true
                 }
-                port.isSpeakerphoneOn = false
             }
             AudioRoute.SPEAKER -> {
-                port.stopBluetoothSco()
-                port.isBluetoothScoOn = false
                 port.clearCommunicationDevice()
                 val speakerDevice = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 if (speakerDevice != null) {
                     port.setCommunicationDevice(speakerDevice)
+                } else {
+                    port.isSpeakerphoneOn = true
                 }
-                port.isSpeakerphoneOn = true
             }
             AudioRoute.WIRED -> {
-                port.stopBluetoothSco()
-                port.isBluetoothScoOn = false
                 port.clearCommunicationDevice()
                 val wiredDevice = devices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE
                 }
                 if (wiredDevice != null) {
                     port.setCommunicationDevice(wiredDevice)
                 }
-                port.isSpeakerphoneOn = false
             }
             AudioRoute.EARPIECE -> {
-                port.stopBluetoothSco()
-                port.isBluetoothScoOn = false
                 port.clearCommunicationDevice()
                 val earpieceDevice = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 if (earpieceDevice != null) {
                     port.setCommunicationDevice(earpieceDevice)
                 }
-                port.isSpeakerphoneOn = false
             }
         }
     }
@@ -157,6 +168,11 @@ class MeshAudioRouteController @Inject constructor(
     fun releaseCommunicationMode() {
         if (!isCommunicationModeAcquired) return
         isCommunicationModeAcquired = false
+
+        if (deviceCallbackRegistered) {
+            port.unregisterAudioDeviceCallback(hotplugCallback)
+            deviceCallbackRegistered = false
+        }
 
         if (arbiter.owner.value == AudioOwner.LIVEKIT) {
             // LiveKit already claimed audio ownership; release only communication focus without tearing down SCO/device routing.

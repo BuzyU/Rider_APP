@@ -46,3 +46,6 @@ backend/src/middleware/errorMiddleware.js
 backend/src/middleware/requestLogger.js
 backend/test/security_hardening_wp08.test.js
 mobile-app/app/src/main/java/com/ridervoice/audio/AudioRouteDecisionEngine.kt
+mobile-app/app/src/main/java/com/ridervoice/audio/AudioManagerGateway.kt
+mobile-app/app/src/main/java/com/ridervoice/audio/HardwarePTTManager.kt
+mobile-app/app/src/main/java/com/ridervoice/ui/screens/room/AudioRouteSheet.kt

@@ -22,6 +22,8 @@ interface AudioManagerPort {
     fun stopBluetoothSco()
     fun setCommunicationDevice(device: AudioDeviceInfo): Boolean
     fun clearCommunicationDevice()
+    fun registerAudioDeviceCallback(callback: android.media.AudioDeviceCallback, handler: android.os.Handler? = null) {}
+    fun unregisterAudioDeviceCallback(callback: android.media.AudioDeviceCallback) {}
 }
 
 class AndroidAudioManagerPort(
@@ -117,6 +119,14 @@ class AndroidAudioManagerPort(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching { audioManager?.clearCommunicationDevice() }
         }
+    }
+
+    override fun registerAudioDeviceCallback(callback: android.media.AudioDeviceCallback, handler: android.os.Handler?) {
+        runCatching { audioManager?.registerAudioDeviceCallback(callback, handler) }
+    }
+
+    override fun unregisterAudioDeviceCallback(callback: android.media.AudioDeviceCallback) {
+        runCatching { audioManager?.unregisterAudioDeviceCallback(callback) }
     }
 }
 

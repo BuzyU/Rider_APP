@@ -133,11 +133,11 @@ class AudioDeviceRouter(
         }
     }
 
-    private fun scheduleReEvaluate(isBluetooth: Boolean = false) {
+    private fun scheduleReEvaluate(isBluetooth: Boolean = false, skipBluetooth: Boolean = false) {
         deviceChangeJob?.cancel()
         deviceChangeJob = scope.launch {
             delay(if (isBluetooth) 800 else 400)
-            if (isStarted) reEvaluatePriority()
+            if (isStarted) reEvaluatePriority(skipBluetooth = skipBluetooth)
         }
     }
 
@@ -190,11 +190,11 @@ class AudioDeviceRouter(
                             gateway.startBluetoothSco()
                         }
                     } else {
-                        Log.e(TAG, "Legacy SCO failed after $MAX_SCO_RETRIES retries — fallback to Speaker")
+                        Log.e(TAG, "Legacy SCO failed after $MAX_SCO_RETRIES retries — fallback to non-BT route")
                         isScoStartRequested = false
                         gateway.stopBluetoothSco()
                         gateway.isBluetoothScoOn = false
-                        scheduleReEvaluate(isBluetooth = true)
+                        scheduleReEvaluate(isBluetooth = true, skipBluetooth = true)
                     }
                 }
                 AudioManager.SCO_AUDIO_STATE_ERROR -> {
@@ -202,7 +202,7 @@ class AudioDeviceRouter(
                     isScoStartRequested = false
                     gateway.stopBluetoothSco()
                     gateway.isBluetoothScoOn = false
-                    scheduleReEvaluate(isBluetooth = true)
+                    scheduleReEvaluate(isBluetooth = true, skipBluetooth = true)
                 }
             }
         }
@@ -376,21 +376,24 @@ class AudioDeviceRouter(
         }
 
         if (manualOverrideRoute != "SPEAKER" && manualOverrideRoute != "BLUETOOTH") {
-            availableDevices.filter { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
-                .forEach { candidateDescriptors += it to CandidateDevice.Wired(it.id, it.productName) }
-            availableDevices.filter { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
-                .forEach { candidateDescriptors += it to CandidateDevice.Wired(it.id, it.productName) }
+            availableDevices.filter {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+            }.forEach { candidateDescriptors += it to CandidateDevice.Wired(it.id, it.productName) }
+            availableDevices.filter {
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+            }.forEach { candidateDescriptors += it to CandidateDevice.Wired(it.id, it.productName) }
         }
 
         val speakerDesc = availableDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
 
         if (manualOverrideRoute == "SPEAKER") {
-            gateway.stopBluetoothSco()
-            gateway.isBluetoothScoOn = false
             gateway.clearCommunicationDevice()
-            gateway.isSpeakerphoneOn = true
             if (speakerDesc != null) {
                 gateway.setCommunicationDevice(speakerDesc)
+            } else {
+                gateway.isSpeakerphoneOn = true
             }
             _activeDevice.value = AudioDevice.Speakerphone
             _requestedDevice.value = AudioDevice.Speakerphone
@@ -435,7 +438,6 @@ class AudioDeviceRouter(
                 _routerState.value = RouterState.CONNECTING_BT
 
                 Log.d(TAG, "Requesting communicationDevice: ${desc.productName} (id=${desc.id}, type=${desc.type})")
-                gateway.isSpeakerphoneOn = false
                 val requestAccepted = gateway.setCommunicationDevice(desc)
 
                 if (!requestAccepted) {
@@ -553,6 +555,7 @@ class AudioDeviceRouter(
 
     private fun reEvaluateLegacy(skipBluetooth: Boolean) {
         val btConnected = !skipBluetooth && (hasConnectedBluetoothHeadset() || hasBluetoothA2dpOrHeadset())
+        val wiredConnected = gateway.isWiredHeadsetOn()
         if (btConnected && manualOverrideRoute != "SPEAKER" && manualOverrideRoute != "WIRED") {
             _requestedDevice.value = AudioDevice.BluetoothSco(getConnectedBluetoothName())
             _routerState.value = RouterState.CONNECTING_BT
@@ -560,7 +563,7 @@ class AudioDeviceRouter(
             scoConnectRetries = 0
             Log.d(TAG, "Legacy: requesting Bluetooth SCO carrier")
             gateway.startBluetoothSco()
-        } else if (manualOverrideRoute == "WIRED") {
+        } else if (manualOverrideRoute == "WIRED" || (wiredConnected && manualOverrideRoute != "SPEAKER")) {
             gateway.stopBluetoothSco()
             gateway.isBluetoothScoOn = false
             gateway.isSpeakerphoneOn = false

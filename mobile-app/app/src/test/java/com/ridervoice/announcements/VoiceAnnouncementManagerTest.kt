@@ -115,9 +115,14 @@ class VoiceAnnouncementManagerTest {
         var now = 1_000L
         val mgr = VoiceAnnouncementManager(fake, prefs, clock = { now })
 
-        // Deafened suppresses all announcements
-        assertFalse(mgr.announce(AnnouncementEvent.SosReceived("Aarav"), isDeafened = true))
+        // Deafened suppresses non-SOS announcements, but P0_SOS bypasses deafen for life-safety
+        assertFalse(mgr.announce(AnnouncementEvent.RiderJoined("Aarav"), isDeafened = true))
         assertEquals(0, fake.played.size)
+        assertTrue(mgr.announce(AnnouncementEvent.SosReceived("Aarav"), isDeafened = true))
+        assertEquals(1, fake.played.size)
+        assertEquals(0, fake.played[0].priority)
+        fake.played.clear()
+        mgr.clearCooldowns()
 
         // Disable RIDERS category -> blocks RiderJoined, still allows Navigation & SOS
         prefs.setAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS, false)

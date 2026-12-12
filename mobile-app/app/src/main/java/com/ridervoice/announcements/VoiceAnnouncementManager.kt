@@ -38,7 +38,7 @@ enum class AnnouncementPriority(val level: Int) {
 
 /** User-configurable announcement categories persisted in [SecurePreferences]. */
 enum class AnnouncementCategory(val prefKey: String?) {
-    SAFETY_SOS(null), // Safety SOS is always enabled unless master toggle is off or rider is deafened
+    SAFETY_SOS(null), // Safety SOS is always enabled unless master toggle is off; P0_SOS bypasses deafen
     CONNECTION(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_CONNECTION),
     RIDERS(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS),
     NAVIGATION(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_NAVIGATION),
@@ -380,7 +380,7 @@ class VoiceAnnouncementManager(
      * Returns `true` if dispatched to [cuePlayer], `false` if suppressed/deduped.
      */
     fun announce(event: AnnouncementEvent, isDeafened: Boolean = false): Boolean {
-        if (isDeafened) return false
+        if (isDeafened && event.priority != AnnouncementPriority.P0_SOS) return false
         if (!securePrefs.isAnnouncementsEnabled()) return false
 
         val catKey = event.category.prefKey

@@ -91,8 +91,13 @@ class EmergencyAlertActivity : ComponentActivity() {
             )
         }
 
-        val alertType = intent.getStringExtra("alertType") ?: "CRASH SUSPECTED"
-        val roomName = intent.getStringExtra("roomName") ?: "GLOBAL"
+        val alertType = intent.getStringExtra(EXTRA_ALERT_TYPE) ?: "CRASH SUSPECTED"
+        val roomName = intent.getStringExtra(EXTRA_ROOM_NAME) ?: "GLOBAL"
+        val senderCallsign = intent.getStringExtra(EXTRA_SENDER_CALLSIGN)
+        val alertId = intent.getStringExtra(EXTRA_ALERT_ID)
+        val isIncoming = isIncomingMode(intent)
+        val incomingLat = parseCoordinateExtra(intent, EXTRA_LAT)
+        val incomingLng = parseCoordinateExtra(intent, EXTRA_LNG)
 
         startAlarmVibration()
 
@@ -100,21 +105,48 @@ class EmergencyAlertActivity : ComponentActivity() {
 
         setContent {
             RiderVoiceTheme {
-                EmergencyAlertContent(
-                    alertType = alertType,
-                    roomName = roomName,
-                    emergencyNumber = emergencyNumber,
-                    onCall911 = {
-                        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$emergencyNumber"))
-                        startActivity(dialIntent)
-                    },
-                    onTriggerDispatch = { rName, onResult ->
-                        dispatchAlert(rName, onResult)
-                    },
-                    onCancelEmergency = { rName, alertId ->
-                        cancelAlert(rName, alertId)
-                    }
-                )
+                if (isIncoming) {
+                    val displaySender = senderCallsign?.takeIf { it.isNotBlank() }
+                        ?: getString(R.string.sos_incoming_rider_fallback)
+                    IncomingEmergencyAlertContent(
+                        senderCallsign = displaySender,
+                        alertType = alertType,
+                        roomName = roomName,
+                        lat = incomingLat,
+                        lng = incomingLng,
+                        emergencyNumber = emergencyNumber,
+                        onNavigateToRider = { lat, lng ->
+                            val label = Uri.encode(displaySender)
+                            val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng($label)")
+                            val mapIntent = Intent(Intent.ACTION_VIEW, geoUri)
+                            runCatching { startActivity(mapIntent) }
+                        },
+                        onCallEmergency = {
+                            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$emergencyNumber"))
+                            startActivity(dialIntent)
+                        },
+                        onAcknowledgeDismiss = {
+                            stopAlarmVibration()
+                            finish()
+                        }
+                    )
+                } else {
+                    EmergencyAlertContent(
+                        alertType = alertType,
+                        roomName = roomName,
+                        emergencyNumber = emergencyNumber,
+                        onCall911 = {
+                            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$emergencyNumber"))
+                            startActivity(dialIntent)
+                        },
+                        onTriggerDispatch = { rName, onResult ->
+                            dispatchAlert(rName, onResult)
+                        },
+                        onCancelEmergency = { rName, activeAlertId ->
+                            cancelAlert(rName, activeAlertId ?: alertId)
+                        }
+                    )
+                }
             }
         }
     }
@@ -200,6 +232,231 @@ class EmergencyAlertActivity : ComponentActivity() {
     override fun onDestroy() {
         stopAlarmVibration()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_MODE = "mode"
+        const val MODE_INCOMING = "INCOMING"
+        const val MODE_OUTGOING = "OUTGOING"
+        const val EXTRA_ALERT_TYPE = "alertType"
+        const val EXTRA_ROOM_NAME = "roomName"
+        const val EXTRA_SENDER_CALLSIGN = "senderCallsign"
+        const val EXTRA_ALERT_ID = "alertId"
+        const val EXTRA_LAT = "lat"
+        const val EXTRA_LNG = "lng"
+
+        internal fun isIncomingMode(intent: Intent?): Boolean {
+            if (intent == null) return false
+            return when (intent.getStringExtra(EXTRA_MODE)) {
+                MODE_OUTGOING -> false
+                MODE_INCOMING -> true
+                else -> !intent.getStringExtra(EXTRA_SENDER_CALLSIGN).isNullOrBlank() ||
+                    !intent.getStringExtra(EXTRA_ALERT_ID).isNullOrBlank()
+            }
+        }
+
+        internal fun parseCoordinateExtra(intent: Intent?, key: String): Double? {
+            if (intent == null || !intent.hasExtra(key)) return null
+            val asString = intent.getStringExtra(key)?.toDoubleOrNull()
+            if (asString != null && asString.isFinite()) return asString
+            val asDouble = intent.getDoubleExtra(key, Double.NaN)
+            return asDouble.takeIf { it.isFinite() }
+        }
+    }
+}
+
+@Composable
+fun IncomingEmergencyAlertContent(
+    senderCallsign: String,
+    alertType: String,
+    roomName: String,
+    lat: Double?,
+    lng: Double?,
+    emergencyNumber: String,
+    onNavigateToRider: (Double, Double) -> Unit,
+    onCallEmergency: () -> Unit,
+    onAcknowledgeDismiss: () -> Unit
+) {
+    val bgModifier = Modifier
+        .fillMaxSize()
+        .background(Paper)
+        .border(6.dp, Brick)
+
+    Box(modifier = bgModifier, contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .rvResponsiveContentWidth()
+                .rvTopSafeArea()
+                .rvBottomSafeArea()
+                .padding(20.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    color = BrickContainer,
+                    shape = RoundedCornerShape(RvRadius.pill),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Brick.copy(alpha = 0.5f)),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = RvIcons.Warning,
+                            contentDescription = stringResource(R.string.cd_warning_hazard),
+                            tint = Brick,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.sos_alert_title),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Brick,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Text(
+                    text = stringResource(R.string.sos_needs_help, senderCallsign),
+                    style = MaterialTheme.typography.displayMedium,
+                    color = Brick,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = alertType,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Ink,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = stringResource(R.string.sos_channel_label, roomName),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkSecondary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Surface(
+                color = PaperRaised,
+                shape = RoundedCornerShape(22.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, InkHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = RvIcons.LocationOn,
+                        contentDescription = stringResource(R.string.cd_warning_hazard),
+                        tint = Brick,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (lat != null && lng != null) {
+                            stringResource(R.string.sos_incoming_location, lat, lng)
+                        } else {
+                            stringResource(R.string.sos_incoming_location_unavailable)
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Ink,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (lat != null && lng != null) {
+                    Button(
+                        onClick = { onNavigateToRider(lat, lng) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Brick,
+                            contentColor = PaperOnBrick
+                        ),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Icon(
+                            imageVector = RvIcons.Navigation,
+                            contentDescription = stringResource(R.string.sos_navigate_to_rider, senderCallsign),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.sos_navigate_to_rider, senderCallsign),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onCallEmergency,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Pop,
+                        contentColor = PaperOnPop
+                    ),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Icon(
+                        imageVector = RvIcons.Phone,
+                        contentDescription = stringResource(R.string.cd_call_number, emergencyNumber),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.sos_call_emergency_slash, emergencyNumber),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Button(
+                    onClick = onAcknowledgeDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CharcoalSurface,
+                        contentColor = PaperOnPop
+                    ),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sos_acknowledge_dismiss),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
     }
 }
 

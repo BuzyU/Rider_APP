@@ -214,13 +214,25 @@ class FcmService : FirebaseMessagingService() {
         val roomName = data["roomName"] ?: data["convoyName"] ?: "Ride"
         val sender = data["senderCallsign"] ?: data["senderName"] ?: "A rider"
         val alertId = data["alertId"] ?: ""
+        val lat = data["lat"]
+        val lng = data["lng"]
+
+        if (::voiceAnnouncementManager.isInitialized) {
+            voiceAnnouncementManager.announce(
+                com.ridervoice.announcements.AnnouncementEvent.SosReceived(sender),
+                isDeafened = isEffectivelyDeafened()
+            )
+        }
 
         val fullScreenIntent = Intent(this, EmergencyAlertActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("alertType", alertType)
-            putExtra("roomName", roomName)
-            putExtra("senderCallsign", sender)
-            putExtra("alertId", alertId)
+            putExtra(EmergencyAlertActivity.EXTRA_MODE, EmergencyAlertActivity.MODE_INCOMING)
+            putExtra(EmergencyAlertActivity.EXTRA_ALERT_TYPE, alertType)
+            putExtra(EmergencyAlertActivity.EXTRA_ROOM_NAME, roomName)
+            putExtra(EmergencyAlertActivity.EXTRA_SENDER_CALLSIGN, sender)
+            putExtra(EmergencyAlertActivity.EXTRA_ALERT_ID, alertId)
+            if (!lat.isNullOrBlank()) putExtra(EmergencyAlertActivity.EXTRA_LAT, lat)
+            if (!lng.isNullOrBlank()) putExtra(EmergencyAlertActivity.EXTRA_LNG, lng)
         }
         val pendingIntent = PendingIntent.getActivity(
             this,

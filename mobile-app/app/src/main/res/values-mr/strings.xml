@@ -1058,4 +1058,8 @@
     <string name="settings_ann_cat_navigation">मार्ग आणि टप्पे</string>
     <string name="settings_ann_cat_system">सिस्टम, ब्लूटूथ आणि बॅटरी</string>
     <string name="badge_count_overflow">99+</string>
+    <string name="sos_incoming_location">GPS: %1$.5f, %2$.5f</string>
+    <string name="sos_incoming_location_unavailable">GPS निर्देशांक उपलब्ध नाहीत</string>
+    <string name="sos_acknowledge_dismiss">स्वीकारा / बंद करा</string>
+    <string name="sos_incoming_rider_fallback">एक रायडर</string>
 </resources>

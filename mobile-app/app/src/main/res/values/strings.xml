@@ -1058,5 +1058,9 @@
     <string name="settings_ann_cat_navigation">Route &amp; Legs</string>
     <string name="settings_ann_cat_system">System, Bluetooth &amp; Battery</string>
     <string name="badge_count_overflow">99+</string>
+    <string name="sos_incoming_location">GPS: %1$.5f, %2$.5f</string>
+    <string name="sos_incoming_location_unavailable">GPS coordinates unavailable</string>
+    <string name="sos_acknowledge_dismiss">Acknowledge / Dismiss</string>
+    <string name="sos_incoming_rider_fallback">A rider</string>
 </resources>
 

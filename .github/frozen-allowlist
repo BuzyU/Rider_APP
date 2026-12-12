@@ -32,3 +32,5 @@ backend/test/offline_gate_addendum1.test.js
 backend/test/invite_stream.test.js
 backend/src/services/joinService.js
 backend/test/join_as_member_pg.test.js
+backend/src/routes/friendRoutes.js
+backend/test/friend_routes.test.js

@@ -85,35 +85,36 @@ class OfflineAudioPlayback(
         private set
     @Volatile var trackUnderrunCount: Long = 0L
         private set
+    @Volatile var trackRecreateCount: Long = 0L
+        private set
     val underrunCount: Long get() = concealedMidTalkspurt
 
-    fun setDeafened(deafened: Boolean) {
-        this.deafened = deafened
-    }
-
-    fun setDucking(ducking: Boolean) {
-        this.duckingActive = ducking
-    }
-
-    @Synchronized
-    fun start(): Boolean {
-        if (!gateAllowed()) return false
-        if (playJob?.isActive == true) return true
-
-        val sink: AudioTrackSink = if (audioTrackFactory != null) {
-            audioTrackFactory.invoke() ?: return false
-        } else {
-            val minBuf = try {
-                AudioTrack.getMinBufferSize(
-                    MeshConfig.SAMPLE_RATE,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                )
-            } catch (e: Exception) {
-                -1
+    private fun createAudioTrackSink(): AudioTrackSink? {
+        if (audioTrackFactory != null) {
+            val created = audioTrackFactory.invoke() ?: return null
+            if (created.state != AudioTrack.STATE_INITIALIZED) {
+                try { created.release() } catch (_: Exception) {}
+                return null
             }
-            if (minBuf <= 0) return false
+            return created
+        }
+        val minBuf = try {
+            AudioTrack.getMinBufferSize(
+                MeshConfig.SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+        } catch (_: Exception) {
+            -1
+        }
+        if (minBuf <= 0) return null
 
+        val modesToTry = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            intArrayOf(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY, AudioTrack.PERFORMANCE_MODE_NONE)
+        } else {
+            intArrayOf(0)
+        }
+        for (perfMode in modesToTry) {
             val track = try {
                 val builder = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -133,20 +134,37 @@ class OfflineAudioPlayback(
                     .setTransferMode(AudioTrack.MODE_STREAM)
 
                 if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                    builder.setPerformanceMode(perfMode)
                 }
                 builder.build()
             } catch (e: Exception) {
-                com.ridervoice.mesh.MeshLog.w("OfflineAudioPlayback", "AudioTrack creation failed: ${e.javaClass.simpleName}")
-                return false
+                com.ridervoice.mesh.MeshLog.w("OfflineAudioPlayback", "AudioTrack creation failed (perfMode=$perfMode): ${e.javaClass.simpleName}")
+                null
             }
-            AndroidAudioTrackSink(track)
+            if (track != null) {
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    return AndroidAudioTrackSink(track)
+                }
+                try { track.release() } catch (_: Exception) {}
+            }
         }
+        return null
+    }
 
-        if (sink.state != AudioTrack.STATE_INITIALIZED) {
-            try { sink.release() } catch (_: Exception) {}
-            return false
-        }
+    fun setDeafened(deafened: Boolean) {
+        this.deafened = deafened
+    }
+
+    fun setDucking(ducking: Boolean) {
+        this.duckingActive = ducking
+    }
+
+    @Synchronized
+    fun start(): Boolean {
+        if (!gateAllowed()) return false
+        if (playJob?.isActive == true) return true
+
+        val sink: AudioTrackSink = createAudioTrackSink() ?: return false
 
         audioTrackSink = sink
         val myGen = ++sessionGeneration
@@ -192,9 +210,35 @@ class OfflineAudioPlayback(
             var nextTickNs = nanoClock()
             var lastTrackUnderrunCheckNs = 0L
             var consecutiveSilentTicks = 0
+            var activeSink = sink
+            var consecutiveNegativeWrites = 0
+            var consecutiveRecreateFailures = 0
+            fun tryRecreateSink(): Boolean {
+                try { activeSink.stop() } catch (_: Exception) {}
+                try { activeSink.release() } catch (_: Exception) {}
+                val fresh = createAudioTrackSink() ?: run {
+                    consecutiveRecreateFailures++
+                    return false
+                }
+                return try {
+                    fresh.write(silenceBuf, 0, silenceBuf.size)
+                    fresh.play()
+                    activeSink = fresh
+                    audioTrackSink = fresh
+                    consecutiveNegativeWrites = 0
+                    consecutiveRecreateFailures = 0
+                    trackRecreateCount++
+                    com.ridervoice.mesh.MeshLog.w("OfflineAudioPlayback", "Recreated AudioTrack after dead/error state (recreateCount=$trackRecreateCount)")
+                    true
+                } catch (_: Exception) {
+                    try { fresh.release() } catch (_: Exception) {}
+                    consecutiveRecreateFailures++
+                    false
+                }
+            }
             try {
-                sink.write(silenceBuf, 0, silenceBuf.size)
-                sink.play()
+                activeSink.write(silenceBuf, 0, silenceBuf.size)
+                activeSink.play()
                 while (isActive && gateAllowed()) {
                     val isDeaf = deafened
                     val (mixed, speakers) = if (isDeaf) {
@@ -235,22 +279,37 @@ class OfflineAudioPlayback(
                         silenceBuf
                     }
                     val writeStartNs = nanoClock()
-                    val written = sink.write(toWrite, 0, toWrite.size)
+                    val written = try {
+                        activeSink.write(toWrite, 0, toWrite.size)
+                    } catch (e: IllegalStateException) {
+                        com.ridervoice.mesh.MeshLog.w("OfflineAudioPlayback", "AudioTrack write threw IllegalStateException; attempting recreate")
+                        AudioTrack.ERROR_DEAD_OBJECT
+                    }
                     if (written < 0) {
                         concealedMidTalkspurt++
                         com.ridervoice.utils.RvLog.recordPlayoutCounters(0L, 1L, 0L)
                         onUnderrun(concealedMidTalkspurt)
-                    } else if (!isDeaf && mixed != null && speakers.isEmpty() && hadMidTalkspurt) {
-                        // A primed talker stream had to synthesize a concealed PLC frame mid-talkspurt
-                        concealedMidTalkspurt++
-                        com.ridervoice.utils.RvLog.recordPlayoutCounters(0L, 1L, 0L)
-                        onUnderrun(concealedMidTalkspurt)
+                        consecutiveNegativeWrites++
+                        if (written == AudioTrack.ERROR_DEAD_OBJECT || consecutiveNegativeWrites >= 3) {
+                            if (!tryRecreateSink() && consecutiveRecreateFailures >= 3) {
+                                com.ridervoice.mesh.MeshLog.w("OfflineAudioPlayback", "AudioTrack recreation failed 3 times; exiting play loop")
+                                break
+                            }
+                        }
+                    } else {
+                        consecutiveNegativeWrites = 0
+                        if (!isDeaf && mixed != null && speakers.isEmpty() && hadMidTalkspurt) {
+                            // A primed talker stream had to synthesize a concealed PLC frame mid-talkspurt
+                            concealedMidTalkspurt++
+                            com.ridervoice.utils.RvLog.recordPlayoutCounters(0L, 1L, 0L)
+                            onUnderrun(concealedMidTalkspurt)
+                        }
                     }
 
                     val nowNs = nanoClock()
                     if (nowNs - lastTrackUnderrunCheckNs >= 1_000_000_000L) {
                         lastTrackUnderrunCheckNs = nowNs
-                        val newTrackUnderruns = sink.underrunCount.toLong()
+                        val newTrackUnderruns = activeSink.underrunCount.toLong()
                         val delta = (newTrackUnderruns - trackUnderrunCount).coerceAtLeast(0L)
                         trackUnderrunCount = newTrackUnderruns
                         if (delta > 0L) {
@@ -283,7 +342,7 @@ class OfflineAudioPlayback(
                 com.ridervoice.mesh.MeshLog.w("OfflineAudioPlayback", "AudioTrack released or stopped: ${e.javaClass.simpleName}")
             } finally {
                 previousPriority?.let { p -> runCatching { android.os.Process.setThreadPriority(p) } }
-                releaseInternal(sink, myGen)
+                releaseInternal(activeSink, myGen)
             }
         }
         ownedDedicatedExec?.let { exec ->

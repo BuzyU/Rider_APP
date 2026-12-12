@@ -1163,7 +1163,14 @@ class OfflineMeshVoiceTransport(
             locks.acquire()
             locksHeld = true
         }
-        audioPlayback?.start()
+        val playbackStarted = audioPlayback?.start() ?: true
+        if (!playbackStarted) {
+            MeshLog.w("OfflineMeshVoiceTransport", "audioPlayback.start() failed on resume(); retrying once")
+            val retried = audioPlayback?.start() ?: false
+            if (!retried) {
+                MeshLog.w("OfflineMeshVoiceTransport", "audioPlayback.start() retry failed on resume()")
+            }
+        }
         if (micWanted) {
             val res = audioCapture?.start()
             _micState.value = res.toMicState()

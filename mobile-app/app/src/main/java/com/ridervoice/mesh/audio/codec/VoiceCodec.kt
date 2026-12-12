@@ -105,7 +105,7 @@ class OpusVoiceEncoder(
     @Synchronized
     override fun encode(pcm640: ByteArray): ByteArray {
         if (pcm640.size < MeshConfig.BYTES_PER_FRAME) {
-            return ByteArray(1)
+            return ByteArray(0)
         }
         return try {
             val bb = ByteBuffer.wrap(pcm640).order(ByteOrder.LITTLE_ENDIAN)
@@ -113,13 +113,13 @@ class OpusVoiceEncoder(
                 shortBuf[i] = bb.short
             }
             val encodedLen = encoder.encode(shortBuf, 0, MeshConfig.SAMPLES_PER_FRAME, outBuf, 0, outBuf.size)
-            if (encodedLen > 0) outBuf.copyOf(encodedLen) else ByteArray(1)
+            if (encodedLen > 0) outBuf.copyOf(encodedLen) else ByteArray(0)
         } catch (e: Exception) {
             runCatching { encoder.resetState() }
-            ByteArray(1)
+            ByteArray(0)
         } catch (err: AssertionError) {
             runCatching { encoder.resetState() }
-            ByteArray(1)
+            ByteArray(0)
         }
     }
 
@@ -165,6 +165,17 @@ class OpusVoiceDecoder : VoiceDecoder {
                     return ByteArray(MeshConfig.BYTES_PER_FRAME)
                 }
                 val decodedSamples = decoder.decode(null, 0, 0, outShorts, 0, MeshConfig.SAMPLES_PER_FRAME, true)
+                if (consecutiveConcealed == 2 && decodedSamples > 0) {
+                    // Smooth 5 ms (80-sample @ 16 kHz) linear fade-out ramp at the tail of the final
+                    // PLC frame so transition into comfort silence on frame 3 has zero click/pop.
+                    val fadeSamples = minOf(80, decodedSamples)
+                    val fadeStart = decodedSamples - fadeSamples
+                    for (k in 0 until fadeSamples) {
+                        val idx = fadeStart + k
+                        val gain = (fadeSamples - 1 - k).toFloat() / fadeSamples.toFloat()
+                        outShorts[idx] = (outShorts[idx] * gain).toInt().toShort()
+                    }
+                }
                 return shortsToBytes(outShorts, decodedSamples)
             }
             consecutiveConcealed = 0

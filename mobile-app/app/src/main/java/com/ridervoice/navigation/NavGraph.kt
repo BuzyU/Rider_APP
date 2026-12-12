@@ -278,10 +278,13 @@ fun NavGraph(
                 },
                 onLogoutSuccess      = {
                     meshSettingsVm.clearAllOnSignOut()
-                    authVm.signOut()
-                    navController.navigate(Routes.LOGIN) {
-                        popUpTo(0) { inclusive = true }
-                    }
+                    authVm.signOut(
+                        onSignOutComplete = {
+                            navController.navigate(Routes.LOGIN) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    )
                 }
             )
         }
@@ -497,7 +500,12 @@ fun NavGraph(
             AccountScreen(
                 onBackClick = { navController.popBackStack() },
                 onNavigateToSettings = { navController.navigate(Routes.SETTINGS) },
-                onCheckForUpdates = { navController.navigate(Routes.SETTINGS) }
+                onCheckForUpdates = { navController.navigate(Routes.SETTINGS) },
+                onAccountDeleted = {
+                    navController.navigate(Routes.LOGIN) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                }
             )
         }
         composable(Routes.SETTINGS) {

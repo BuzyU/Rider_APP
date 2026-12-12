@@ -1065,4 +1065,10 @@
     <string name="room_duplicate_identity_notice">दुसऱ्या डिव्हाइसवर साइन इन झाले. या काफिल्यातून डिस्कनेक्ट होत आहे.</string>
     <string name="mesh_api_26_28_notice">Android 8–9 डिव्हाइस केवळ स्थानिक Wi-Fi/हॉटस्पॉट मेश वापरतात. पीअर-टू-पीअर BLE आणि Wi-Fi Aware साठी Android 10+ आवश्यक आहे.</string>
     <string name="notif_convoy_offline_mesh">ताफा सक्रिय (ऑफलाइन मेश)</string>
+    <string name="account_delete_action">खाते हटवा</string>
+    <string name="account_delete_confirm_title">खाते कायमचे हटवायचे का?</string>
+    <string name="account_delete_confirm_body">यामुळे तुमचे प्रोफाइल, स्क्वाड जोडण्या आणि राइड इतिहास कायमचा हटवला जाईल. ही क्रिया परत करता येणार नाही.</string>
+    <string name="account_delete_reauth_title">तुमचा पासवर्ड पुष्टी करा</string>
+    <string name="account_delete_reauth_body">सुरक्षिततेसाठी खाते हटवण्याची पुष्टी करण्यासाठी तुमचा पासवर्ड प्रविष्ट करा.</string>
+    <string name="account_delete_reauth_password_label">पासवर्ड</string>
 </resources>

@@ -54,12 +54,19 @@ import com.ridervoice.ui.components.RvTextField
 fun AccountScreen(
     accountViewModel: AccountViewModel = hiltViewModel(),
     updateViewModel: UpdateViewModel = hiltViewModel(),
+    authViewModel: com.ridervoice.ui.viewmodels.AuthViewModel = hiltViewModel(),
     onBackClick: () -> Unit,
     onNavigateToSettings: () -> Unit = {},
-    onCheckForUpdates: () -> Unit = { updateViewModel.checkForUpdates() }
+    onCheckForUpdates: () -> Unit = { updateViewModel.checkForUpdates() },
+    onAccountDeleted: () -> Unit = {}
 ) {
     val uiState by accountViewModel.uiState.collectAsStateWithLifecycle()
+    val requiresReauth by authViewModel.requiresReauthForDelete.collectAsStateWithLifecycle()
+    val authError by authViewModel.errorMessage.collectAsStateWithLifecycle()
+    val authLoading by authViewModel.isLoading.collectAsStateWithLifecycle()
     var showEditDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var reauthPassword by rememberSaveable { mutableStateOf("") }
 
     val context = LocalContext.current
 
@@ -386,10 +393,105 @@ fun AccountScreen(
                     }
 
                     item {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showDeleteConfirmDialog = true },
+                            enabled = !authLoading,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Brick),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BrickContainer.copy(alpha = 0.25f),
+                                contentColor = Brick
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("account_delete_button")
+                        ) {
+                            Icon(RvIcons.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.account_delete_action),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         Spacer(modifier = Modifier.height(20.dp))
                     }
                 }
             }
+        }
+
+        if (showDeleteConfirmDialog) {
+            com.ridervoice.ui.components.ConfirmDialog(
+                title = stringResource(R.string.account_delete_confirm_title),
+                body = stringResource(R.string.account_delete_confirm_body),
+                confirmLabel = stringResource(R.string.account_delete_action),
+                dismissLabel = stringResource(R.string.action_cancel),
+                destructive = true,
+                onConfirm = {
+                    showDeleteConfirmDialog = false
+                    authViewModel.deleteAccount(
+                        forceHostEnd = true,
+                        onDeleteComplete = { onAccountDeleted() }
+                    )
+                },
+                onDismiss = { showDeleteConfirmDialog = false }
+            )
+        }
+
+        if (requiresReauth) {
+            AlertDialog(
+                onDismissRequest = {
+                    reauthPassword = ""
+                    authViewModel.dismissReauthPrompt()
+                },
+                title = { Text(stringResource(R.string.account_delete_reauth_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = authError ?: stringResource(R.string.account_delete_reauth_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSecondary
+                        )
+                        RvTextField(
+                            value = reauthPassword,
+                            onValueChange = { reauthPassword = it },
+                            label = { Text(stringResource(R.string.account_delete_reauth_password_label)) },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = reauthPassword.isNotBlank() && !authLoading,
+                        colors = ButtonDefaults.buttonColors(containerColor = Brick),
+                        onClick = {
+                            val pw = reauthPassword
+                            reauthPassword = ""
+                            authViewModel.deleteAccount(
+                                forceHostEnd = true,
+                                reauthPassword = pw,
+                                onDeleteComplete = { onAccountDeleted() }
+                            )
+                        }
+                    ) {
+                        Text(stringResource(R.string.account_delete_action), color = PaperOnPop)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            reauthPassword = ""
+                            authViewModel.dismissReauthPrompt()
+                        }
+                    ) {
+                        Text(stringResource(R.string.action_cancel), color = Ink)
+                    }
+                }
+            )
         }
 
         if (showEditDialog) {

@@ -391,8 +391,9 @@ fun SettingsScreen(
                 onConfirm = {
                     showSignOutConfirmDialog = false
                     meshSettingsViewModel.clearAllOnSignOut()
-                    authViewModel.signOut()
-                    onSignOutSuccess()
+                    authViewModel.signOut(
+                        onSignOutComplete = { onSignOutSuccess() }
+                    )
                 },
                 onDismiss = { showSignOutConfirmDialog = false }
             )

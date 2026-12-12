@@ -6,22 +6,77 @@ import com.ridervoice.network.ApiService
 import com.ridervoice.models.ProfileRequest
 import com.ridervoice.security.AuthRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
-class AuthViewModel @Inject constructor(
+class AuthViewModel internal constructor(
     private val authRepository: AuthRepository,
     private val apiService: ApiService,
     private val securePrefs: com.ridervoice.security.SecurePreferences,
     private val activeRideRepository: com.ridervoice.state.ActiveRideRepository,
     private val liveKitManager: com.ridervoice.network.LiveKitManager,
     private val sessionHolder: com.ridervoice.mesh.session.OfflineSessionHolder,
-    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
+    private val context: android.content.Context,
+    private val rideDatabase: com.ridervoice.data.local.RideDatabase? = null,
+    private val diagnosticsDatabase: com.ridervoice.diagnostics.data.DiagnosticsDatabase? = null,
+    private val convoyStateStore: com.ridervoice.mesh.convoy.EncryptedConvoyStateStore? = null,
+    private val squadRepository: com.ridervoice.data.repository.SquadRepository? = null,
+    private val locationService: com.ridervoice.services.LocationService? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        authRepository: AuthRepository,
+        apiService: ApiService,
+        securePrefs: com.ridervoice.security.SecurePreferences,
+        activeRideRepository: com.ridervoice.state.ActiveRideRepository,
+        liveKitManager: com.ridervoice.network.LiveKitManager,
+        sessionHolder: com.ridervoice.mesh.session.OfflineSessionHolder,
+        @dagger.hilt.android.qualifiers.ApplicationContext context: android.content.Context,
+        rideDatabase: com.ridervoice.data.local.RideDatabase,
+        diagnosticsDatabase: com.ridervoice.diagnostics.data.DiagnosticsDatabase,
+        convoyStateStore: com.ridervoice.mesh.convoy.EncryptedConvoyStateStore,
+        squadRepository: com.ridervoice.data.repository.SquadRepository,
+        locationService: com.ridervoice.services.LocationService
+    ) : this(
+        authRepository = authRepository,
+        apiService = apiService,
+        securePrefs = securePrefs,
+        activeRideRepository = activeRideRepository,
+        liveKitManager = liveKitManager,
+        sessionHolder = sessionHolder,
+        context = context,
+        rideDatabase = rideDatabase,
+        diagnosticsDatabase = diagnosticsDatabase,
+        convoyStateStore = convoyStateStore,
+        squadRepository = squadRepository,
+        locationService = locationService,
+        ioDispatcher = Dispatchers.IO
+    )
+
+    companion object {
+        // Application-lifetime teardown scope so navigating away / clearing AuthViewModel
+        // mid-sign-out never aborts backend leaveLobby, DB wipes, or Firebase signOut.
+        private val appTeardownScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    }
+
+    private val _requiresReauthForDelete = MutableStateFlow(false)
+    val requiresReauthForDelete: StateFlow<Boolean> = _requiresReauthForDelete.asStateFlow()
+
+    fun dismissReauthPrompt() {
+        _requiresReauthForDelete.value = false
+    }
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -147,9 +202,15 @@ class AuthViewModel @Inject constructor(
             runCatching { apiService.deleteAccount() }
         }
 
-        // 3. Stop VoiceForegroundService
+        // 3. Stop foreground services and location tracking
         runCatching {
             com.ridervoice.services.VoiceForegroundService.stop(context)
+        }
+        runCatching {
+            com.ridervoice.services.MeshForegroundService.stop(context)
+        }
+        runCatching {
+            locationService?.stopTracking()
         }
 
         // 4. Disconnect LiveKit
@@ -160,11 +221,20 @@ class AuthViewModel @Inject constructor(
         // 5. Clear ActiveRideRepository (SIGNED_OUT)
         activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.SIGNED_OUT)
 
-        // 6. Destroy per-room offline session & backup
+        // 6. Destroy per-room offline session, backup, and encrypted convoy state
         sessionHolder.clearAll()
+        runCatching { convoyStateStore?.clear() }
+        runCatching { squadRepository?.clearCache() }
 
-        // 7. Clear tokens, ride sessions, and all encrypted/mesh/profile/outbox/update prefs
+        // 7. Wipe local Room databases & encrypted/mesh/profile/outbox/update prefs
+        if (rideDatabase != null || diagnosticsDatabase != null) {
+            withContext(NonCancellable + ioDispatcher) {
+                runCatching { rideDatabase?.clearAllTables() }
+                runCatching { diagnosticsDatabase?.clearAllTables() }
+            }
+        }
         com.ridervoice.models.RideSession.clear()
+        com.ridervoice.di.AppModule.AuthTokenCache.clear()
         securePrefs.clearActiveRide()
         securePrefs.clear()
         clearAdditionalLocalStores(wipeIdentity = wipeIdentity)
@@ -176,60 +246,99 @@ class AuthViewModel @Inject constructor(
         onHostConfirmationRequired: (() -> Unit)? = null,
         onSignOutComplete: (() -> Unit)? = null
     ) {
-        viewModelScope.launch {
-            _isLoading.value = true
-            val proceeded = tearDownActiveSessionAndLocalData(
-                forceHostEnd = forceHostEnd,
-                onHostConfirmationRequired = onHostConfirmationRequired,
-                wipeIdentity = false,
-                callDeleteAccountEndpoint = false
-            )
-            if (!proceeded) {
+        appTeardownScope.launch {
+            withContext(NonCancellable) {
+                _isLoading.value = true
+                val proceeded = tearDownActiveSessionAndLocalData(
+                    forceHostEnd = forceHostEnd,
+                    onHostConfirmationRequired = onHostConfirmationRequired,
+                    wipeIdentity = false,
+                    callDeleteAccountEndpoint = false
+                )
+                if (!proceeded) {
+                    _isLoading.value = false
+                    return@withContext
+                }
+
+                // 8. authRepository.signOut() LAST
+                authRepository.signOut()
+
+                // UI state reset
+                _loginSuccess.value = false
+                _otpSent.value = false
+                _verificationId = null
+                _wrongPasswordCount.value = 0
+                _resetEmailSent.value = false
                 _isLoading.value = false
-                return@launch
+                onSignOutComplete?.invoke()
             }
-
-            // 8. authRepository.signOut() LAST
-            authRepository.signOut()
-
-            // UI state reset
-            _loginSuccess.value = false
-            _otpSent.value = false
-            _verificationId = null
-            _wrongPasswordCount.value = 0
-            _resetEmailSent.value = false
-            _isLoading.value = false
-            onSignOutComplete?.invoke()
         }
     }
 
     fun deleteAccount(
         forceHostEnd: Boolean = false,
+        reauthPassword: String? = null,
         onHostConfirmationRequired: (() -> Unit)? = null,
+        onReauthRequired: (() -> Unit)? = null,
         onDeleteComplete: (() -> Unit)? = null
     ) {
-        viewModelScope.launch {
-            _isLoading.value = true
-            val proceeded = tearDownActiveSessionAndLocalData(
-                forceHostEnd = forceHostEnd,
-                onHostConfirmationRequired = onHostConfirmationRequired,
-                wipeIdentity = true,
-                callDeleteAccountEndpoint = true
-            )
-            if (!proceeded) {
-                _isLoading.value = false
-                return@launch
+        appTeardownScope.launch {
+            withContext(NonCancellable) {
+                _isLoading.value = true
+                _errorMessage.value = null
+
+                // WP-26: Verify Firebase recent login / re-auth BEFORE deleting backend user records
+                when (val eligibility = authRepository.verifyDeleteEligibility(reauthPassword)) {
+                    is AuthRepository.DeleteAccountResult.RequiresRecentLogin -> {
+                        _isLoading.value = false
+                        _requiresReauthForDelete.value = true
+                        _errorMessage.value = "Please enter your password to confirm account deletion."
+                        onReauthRequired?.invoke()
+                        return@withContext
+                    }
+                    is AuthRepository.DeleteAccountResult.Failure -> {
+                        _isLoading.value = false
+                        _errorMessage.value = eligibility.message
+                        return@withContext
+                    }
+                    is AuthRepository.DeleteAccountResult.Success -> {
+                        _requiresReauthForDelete.value = false
+                    }
+                }
+
+                val proceeded = tearDownActiveSessionAndLocalData(
+                    forceHostEnd = forceHostEnd,
+                    onHostConfirmationRequired = onHostConfirmationRequired,
+                    wipeIdentity = true,
+                    callDeleteAccountEndpoint = true
+                )
+                if (!proceeded) {
+                    _isLoading.value = false
+                    return@withContext
+                }
+
+                when (val deleteRes = authRepository.deleteFirebaseAccount()) {
+                    is AuthRepository.DeleteAccountResult.Success -> {
+                        _loginSuccess.value = false
+                        _otpSent.value = false
+                        _verificationId = null
+                        _wrongPasswordCount.value = 0
+                        _resetEmailSent.value = false
+                        _isLoading.value = false
+                        onDeleteComplete?.invoke()
+                    }
+                    is AuthRepository.DeleteAccountResult.RequiresRecentLogin -> {
+                        _isLoading.value = false
+                        _requiresReauthForDelete.value = true
+                        _errorMessage.value = "Recent sign-in required. Please sign in again to finish deleting your account."
+                        onReauthRequired?.invoke()
+                    }
+                    is AuthRepository.DeleteAccountResult.Failure -> {
+                        _isLoading.value = false
+                        _errorMessage.value = deleteRes.message
+                    }
+                }
             }
-
-            authRepository.deleteAccount()
-
-            _loginSuccess.value = false
-            _otpSent.value = false
-            _verificationId = null
-            _wrongPasswordCount.value = 0
-            _resetEmailSent.value = false
-            _isLoading.value = false
-            onDeleteComplete?.invoke()
         }
     }
 

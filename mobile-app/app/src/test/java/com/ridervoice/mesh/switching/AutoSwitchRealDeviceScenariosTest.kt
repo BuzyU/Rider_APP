@@ -115,16 +115,19 @@ class AutoSwitchRealDeviceScenariosTest {
 
         val holder = OfflineSessionHolder().apply { setBackup(OfflineSession.create(now)) }
         val healthSignalsProvider = mockk<LocalHealthSignalsProvider>(relaxed = true)
-        // OS cached validated=true AND LiveKit cached CONNECTED, only /health probe fails!
-        coEvery { healthSignalsProvider.sampleSignals() } returns LocalHealthSignals(
-            isValidatedInternet = true,
-            isLiveKitConnected = true,
-            isLiveKitReconnecting = false,
-            liveKitReconnectAttempts = 0,
-            isHealthProbeSuccessful = false,
-            hasValidMeshRoute = false,
-            isMeshTransportAlive = true
-        )
+        var osValidated = true
+        // First: OS validated=true AND LiveKit CONNECTED, only /health probe fails -> MUST NOT false-fallback!
+        coEvery { healthSignalsProvider.sampleSignals() } answers {
+            LocalHealthSignals(
+                isValidatedInternet = osValidated,
+                isLiveKitConnected = true,
+                isLiveKitReconnecting = false,
+                liveKitReconnectAttempts = 0,
+                isHealthProbeSuccessful = false,
+                hasValidMeshRoute = false,
+                isMeshTransportAlive = true
+            )
+        }
 
         val manager = MeshAutoSwitchManager(
             activeRideRepository = rideRepo,
@@ -143,9 +146,20 @@ class AutoSwitchRealDeviceScenariosTest {
             manager.start()
             runCurrent()
 
-            // Emit ride metadata update while timer runs (must NOT cancel collectLatest & reset timer!)
+            // Emit ride metadata update while healthy on LiveKit despite /health failures: 0 false fallbacks
             rideFlow.value = rideFlow.value!!.copy(token = "refreshed-token-1")
+            repeat(30) {
+                now += 200L
+                advanceTimeBy(200L)
+                runCurrent()
+            }
+            coVerify(exactly = 0) { coordinator.fallbackToMesh(any()) }
+            assertEquals(LocalTransportState.ONLINE_ACTIVE, manager.localTransportState.value)
 
+            // Now OS drops validated internet while LiveKit stays stale CONNECTED and /health fails:
+            // switches cleanly to OFFLINE_ACTIVE (and ride metadata updates do NOT reset timer!)
+            osValidated = false
+            rideFlow.value = rideFlow.value!!.copy(token = "refreshed-token-2")
             repeat(25) {
                 now += 200L
                 advanceTimeBy(200L)

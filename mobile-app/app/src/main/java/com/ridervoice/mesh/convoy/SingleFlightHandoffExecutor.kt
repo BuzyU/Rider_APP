@@ -64,6 +64,7 @@ class SingleFlightHandoffExecutor(
         canRecoverToLiveKit: Boolean
     ): Command? {
         if (inFlightDecision != null) return null
+        if (hasExhaustedRetries()) return null
         val desired = desiredDecision ?: return null
         if (nowMs < nextRetryAllowedAtMs) {
             return null

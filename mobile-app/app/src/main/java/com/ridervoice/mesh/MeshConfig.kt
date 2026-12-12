@@ -29,6 +29,7 @@ object MeshConfig {
     const val HEALTH_PROBE_TIMEOUT_MS = 1_500L
     const val STALE_VALIDATED_OVERRIDE_MS = 1_000L
     const val STALE_LIVEKIT_OVERRIDE_MS = 1_500L
+    const val HANDOFF_TIMEOUT_MS = 12_000L
     const val HEALTHY_BACKGROUND_PROBE_INTERVAL_MS = 2_000L
     const val SOLO_OFFLINE_RECOVERY_DWELL_MS = 10_000L
     const val MESH_STATUS_CHANNEL_ID = "rv_mesh_status"

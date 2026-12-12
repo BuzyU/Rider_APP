@@ -469,6 +469,7 @@ class FallbackControlsTest {
         testScheduler.runCurrent()
 
         // User mutes on mesh
+        mesh.micController.setUserMuted(true)
         mesh.micController.setMicToggled(false)
         testScheduler.runCurrent()
         assertEquals(MicState.OFF, mesh.micState.value)

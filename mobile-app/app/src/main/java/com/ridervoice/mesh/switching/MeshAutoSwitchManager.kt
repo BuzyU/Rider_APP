@@ -110,6 +110,36 @@ class MeshAutoSwitchManager(
     companion object {
         const val MAX_DECISION_QUEUE_SIZE = MeshConfig.MAX_DEVICES * 3
         const val MAX_OBSERVATION_QUEUE_SIZE = MeshConfig.MAX_DEVICES * 5
+
+        /**
+         * Derives effective health signals without letting transient REST /health blips override a
+         * healthy, connected LiveKit WebRTC session on a validated network.
+         */
+        internal fun computeEffectiveSignals(
+            signals: LocalHealthSignals,
+            probeFailedSinceMs: Long?,
+            probeFailedWithoutLkSinceMs: Long?,
+            nowMs: Long
+        ): LocalHealthSignals {
+            val probeAndLkDown = !signals.isLiveKitConnected && !signals.isHealthProbeSuccessful
+            val staleValidatedOverride = signals.isValidatedInternet &&
+                probeAndLkDown &&
+                probeFailedWithoutLkSinceMs != null &&
+                (nowMs - probeFailedWithoutLkSinceMs >= MeshConfig.STALE_VALIDATED_OVERRIDE_MS ||
+                    signals.liveKitReconnectAttempts >= 2)
+            val staleLiveKitOverride = !signals.isHealthProbeSuccessful &&
+                (!signals.isValidatedInternet || !signals.isLiveKitConnected) &&
+                probeFailedSinceMs != null &&
+                (nowMs - probeFailedSinceMs) >= MeshConfig.STALE_LIVEKIT_OVERRIDE_MS
+            return when {
+                staleLiveKitOverride -> signals.copy(
+                    isValidatedInternet = false,
+                    isLiveKitConnected = false
+                )
+                staleValidatedOverride -> signals.copy(isValidatedInternet = false)
+                else -> signals
+            }
+        }
     }
 
     private var scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -504,24 +534,14 @@ class MeshAutoSwitchManager(
                     } else {
                         probeFailedWithoutLkSinceMs = null
                     }
-                    // On real Android devices BOTH NET_CAPABILITY_VALIDATED and LiveKit CONNECTED can stay cached
-                    // stale for 10-30s after internet drops (dead Wi-Fi backhaul / ICE timeout).
-                    val staleValidatedOverride = signals.isValidatedInternet &&
-                        probeAndLkDown &&
-                        probeFailedWithoutLkSinceMs != null &&
-                        (nowSample - probeFailedWithoutLkSinceMs >= MeshConfig.STALE_VALIDATED_OVERRIDE_MS ||
-                            signals.liveKitReconnectAttempts >= 2)
-                    val staleLiveKitOverride = !signals.isHealthProbeSuccessful &&
-                        probeFailedSinceMs != null &&
-                        (nowSample - probeFailedSinceMs) >= MeshConfig.STALE_LIVEKIT_OVERRIDE_MS
-                    val effectiveSignals = when {
-                        staleLiveKitOverride -> signals.copy(
-                            isValidatedInternet = false,
-                            isLiveKitConnected = false
-                        )
-                        staleValidatedOverride -> signals.copy(isValidatedInternet = false)
-                        else -> signals
-                    }
+                    // Never allow REST /health blips alone to override isLiveKitConnected while
+                    // LiveKit WebRTC is CONNECTED on a validated network.
+                    val effectiveSignals = computeEffectiveSignals(
+                        signals = signals,
+                        probeFailedSinceMs = probeFailedSinceMs,
+                        probeFailedWithoutLkSinceMs = probeFailedWithoutLkSinceMs,
+                        nowMs = nowSample
+                    )
                     latestSignals = effectiveSignals
 
                     if (!isMeshCapExceeded &&
@@ -675,7 +695,9 @@ class MeshAutoSwitchManager(
                             bgSilentProbeJob = null
                             _localTransportState.value = LocalTransportState.STARTING_ONLINE
                             emitEdgeStatusNotifications()
-                            val ok = coordinator.recoverToLiveKit()
+                            val ok = withTimeoutOrNull(MeshConfig.HANDOFF_TIMEOUT_MS) {
+                                coordinator.recoverToLiveKit()
+                            } == true
                             if (ok) {
                                 convoyCoord.resetToOnlineAfterSoloRecovery(now)
                                 executor.resetAfterSoloRecovery()
@@ -716,7 +738,9 @@ class MeshAutoSwitchManager(
                                 is SingleFlightHandoffExecutor.Command.RunFallback -> {
                                     _localTransportState.value = LocalTransportState.STARTING_OFFLINE
                                     emitEdgeStatusNotifications()
-                                    val ok = coordinator.fallbackToMesh(requireValidRoute = false)
+                                    val ok = withTimeoutOrNull(MeshConfig.HANDOFF_TIMEOUT_MS) {
+                                        coordinator.fallbackToMesh(requireValidRoute = false)
+                                    } == true
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
                                     if (ok) {
                                         val doneMs = clock.nowMs()
@@ -772,7 +796,9 @@ class MeshAutoSwitchManager(
                                             }
                                         }
                                     }
-                                    val ok = coordinator.recoverToLiveKit()
+                                    val ok = withTimeoutOrNull(MeshConfig.HANDOFF_TIMEOUT_MS) {
+                                        coordinator.recoverToLiveKit()
+                                    } == true
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
                                     if (ok) {
                                         convoyCoord.recordActualAudioTransition(clock.nowMs())

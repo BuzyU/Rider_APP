@@ -402,10 +402,7 @@ class LiveKitManager @Inject constructor(
                 val terminalMembershipError = msg.contains("REMOVED", ignoreCase = true) ||
                     msg.contains("NOT_A_MEMBER", ignoreCase = true) ||
                     msg.contains("ENDED", ignoreCase = true)
-                if (silentProbeMode && !terminalMembershipError) {
-                    // Never destroy an active offline ride on a transient silent-probe token failure.
-                    _connectionState.value = ConnectionState.FAILED
-                } else {
+                if (terminalMembershipError) {
                     abortConnection(
                         sessionId = sessionId,
                         fault = com.ridervoice.state.RoomFault.TransientNetwork(
@@ -413,6 +410,13 @@ class LiveKitManager @Inject constructor(
                             cause = e
                         )
                     )
+                } else {
+                    // Never wipe ActiveRideRepository on transient IOException/timeout; keep ride alive
+                    // so MeshAutoSwitchManager can fail over to offline mesh and reconnect later.
+                    _connectionState.value = ConnectionState.FAILED
+                    if (!silentProbeMode) {
+                        scheduleReconnect()
+                    }
                 }
             }
             return
@@ -665,7 +669,14 @@ class LiveKitManager @Inject constructor(
             throw ce
         } catch (e: Exception) {
             if (sessionId == currentSessionId) {
-                com.ridervoice.utils.RvLog.w("LK", "state=FAILED reason=${e.message} attempt=$reconnectAttempts room=$currentRoomId")
+                val errMsg = e.message ?: ""
+                com.ridervoice.utils.RvLog.w("LK", "state=FAILED reason=$errMsg attempt=$reconnectAttempts room=$currentRoomId")
+                // If LiveKit expired the empty room (10m emptyTimeout) while our cached 30m JWT is still valid,
+                // invalidate the cached token so the next reconnect calls backend to re-provision the room/token.
+                if (isRoomNotFoundError(errMsg)) {
+                    activeRideRepository.invalidateCachedToken(currentRoomId)
+                    lastToken = ""
+                }
                 _connectionState.value = ConnectionState.FAILED
                 scheduleReconnect()
             }
@@ -1642,12 +1653,27 @@ class LiveKitManager @Inject constructor(
         // Emit RoomFault for client-side containment and notification
         _roomFault.tryEmit(fault)
 
-        // Clear local active ride state only if the active ride matches this aborted session's room (local teardown only)
-        val activeRide = activeRideRepository.state.value
-        val failedRoom = (fault as? com.ridervoice.state.RoomFault.ConfirmedRoomMismatch)?.intendedRoomId ?: currentRoomId
-        if (activeRide != null && !failedRoom.isNullOrBlank() && activeRide.roomId == failedRoom) {
-            activeRideRepository.clear(ActiveRideRepository.ClearReason.NOT_FOUND)
+        // Clear local active ride state ONLY on confirmed room mismatch or confirmed terminal server errors,
+        // NEVER on transient network/IO failures (preserves ride for offline mesh failover).
+        val isTransientFault = fault is com.ridervoice.state.RoomFault.TransientNetwork &&
+            !fault.message.contains("REMOVED", ignoreCase = true) &&
+            !fault.message.contains("NOT_A_MEMBER", ignoreCase = true) &&
+            !fault.message.contains("ENDED", ignoreCase = true)
+        if (!isTransientFault) {
+            val activeRide = activeRideRepository.state.value
+            val failedRoom = (fault as? com.ridervoice.state.RoomFault.ConfirmedRoomMismatch)?.intendedRoomId ?: currentRoomId
+            if (activeRide != null && !failedRoom.isNullOrBlank() && activeRide.roomId == failedRoom) {
+                activeRideRepository.clear(ActiveRideRepository.ClearReason.NOT_FOUND)
+            }
         }
+    }
+
+    internal fun isRoomNotFoundError(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        return message.contains("room not found", ignoreCase = true) ||
+            message.contains("not_found", ignoreCase = true) ||
+            message.contains("does not exist", ignoreCase = true) ||
+            message.contains("404", ignoreCase = true)
     }
 
     fun broadcastSos(alertId: String, lat: Double?, lng: Double?, callsign: String) {

@@ -189,6 +189,14 @@ class ActiveRideRepository @Inject constructor(
         }
     }
 
+    fun invalidateCachedToken(roomId: String? = null) {
+        _state.update { current ->
+            if (current == null) return@update null
+            if (roomId != null && current.roomId != roomId) return@update current
+            current.copy(token = null, tokenExpEpochSec = null)
+        }
+    }
+
     suspend fun ensureFreshToken(): Result<String> {
         val current = _state.value ?: return Result.failure(IllegalStateException("No active ride"))
         val existingToken = current.token

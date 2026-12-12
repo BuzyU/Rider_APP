@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { sendSmtpMail } from '@/lib/email/smtpClient';
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
 
     const { error: insertError } = await supabaseAdmin
       .from('waitlist')
-      .insert([{ email: normalizedEmail, createdAt: new Date().toISOString() }]);
+      .insert([{ id: crypto.randomUUID(), email: normalizedEmail, createdAt: new Date().toISOString() }]);
 
     if (insertError?.code === '23505') {
       return NextResponse.json({ success: true, message: ALREADY }, { status: 200 });

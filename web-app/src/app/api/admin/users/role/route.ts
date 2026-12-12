@@ -14,6 +14,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
   }
 
+  if (id === authResult.uid && role !== "ADMIN") {
+    return NextResponse.json(
+      { error: "Cannot demote your own admin account" },
+      { status: 400 }
+    );
+  }
+
   const { error } = await supabaseAdmin
     .from("User")
     .update({ role })

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Cormorant_Garamond, IBM_Plex_Sans } from "next/font/google";
 import { requireAdminPage } from "@/lib/auth/requireAdminPage";
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import AdminLogoutButton from "@/components/AdminLogoutButton";
 import "../admin.css";
 
 const adminSerif = Cormorant_Garamond({
@@ -75,9 +76,8 @@ export default async function AdminAppLayout({
         <div className="admin-sidebar__footer">
           <div className="admin-status">
             <span className="admin-status__dot" />
-            Control channel live
+            Admin session active
           </div>
-          LiveKit hub stable, 3 alerts pending
         </div>
       </aside>
       <div className="admin-main">
@@ -87,19 +87,7 @@ export default async function AdminAppLayout({
             <h1>Admin Control</h1>
           </div>
           <div className="admin-topbar__actions">
-            <div className="admin-search">
-              <input
-                type="text"
-                placeholder="Search rides, users, rooms"
-                aria-label="Search rides, users, rooms"
-              />
-            </div>
-            <button className="admin-button admin-button--ghost" type="button">
-              Create alert
-            </button>
-            <button className="admin-button admin-button--primary" type="button">
-              New ride
-            </button>
+            <AdminLogoutButton />
           </div>
         </header>
         <main className="admin-content">{children}</main>

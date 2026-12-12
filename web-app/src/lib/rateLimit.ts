@@ -4,21 +4,37 @@ const buckets = new Map<string, Bucket>();
 const MAX_KEYS = 10_000;
 
 /**
- * Best-effort in-memory fixed-window limiter. Per-instance only: it slows
- * casual abuse but is not a substitute for an edge/CAPTCHA control.
+ * Best-effort in-memory fixed-window limiter with bounded oldest-entry eviction.
+ * Evicts expired entries first, then evicts only the oldest entries when full so
+ * active rate-limit buckets cannot be mass-reset by a flood of unique keys.
  */
 export function rateLimit(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
-  if (buckets.size > MAX_KEYS) {
-    for (const [k, b] of buckets) if (b.resetAt <= now) buckets.delete(k);
-    if (buckets.size > MAX_KEYS) buckets.clear();
+  const existing = buckets.get(key);
+  if (existing && existing.resetAt > now) {
+    existing.count += 1;
+    // Refresh recency for LRU ordering
+    buckets.delete(key);
+    buckets.set(key, existing);
+    return existing.count <= limit;
   }
-  const b = buckets.get(key);
-  if (!b || b.resetAt <= now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
+
+  if (existing) {
+    buckets.delete(key);
   }
-  b.count += 1;
-  return b.count <= limit;
+
+  if (buckets.size >= MAX_KEYS) {
+    for (const [k, b] of buckets) {
+      if (b.resetAt <= now) buckets.delete(k);
+    }
+    while (buckets.size >= MAX_KEYS) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
+    }
+  }
+
+  buckets.set(key, { count: 1, resetAt: now + windowMs });
+  return true;
 }
 
 export function clientIp(request: Request): string {
@@ -29,4 +45,3 @@ export function clientIp(request: Request): string {
 export function resetRateLimits() {
   buckets.clear();
 }
-

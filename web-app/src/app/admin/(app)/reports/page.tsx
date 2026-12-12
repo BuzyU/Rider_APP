@@ -50,7 +50,7 @@ export default async function AdminReportsPage() {
         </div>
       </div>
       <div className="admin-card" style={{ marginTop: "20px" }}>
-        <h2>Recent ride distances</h2>
+        <h2>Recent ride distances (km)</h2>
         {recentRides?.length ? (
           <div className="admin-chart">
             {recentRides.map((ride, index) => {

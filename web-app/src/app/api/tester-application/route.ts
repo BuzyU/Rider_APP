@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/utils/supabase/admin';
 import { sendSmtpMail } from '@/lib/email/smtpClient';
@@ -141,7 +142,7 @@ export async function POST(request: Request) {
     } else {
       const { error: insertErr } = await supabaseAdmin
         .from('tester_applications')
-        .insert([{ ...fields, email: normalizedEmail, status: 'PENDING', download_count: 1, created_at: now }]);
+        .insert([{ id: crypto.randomUUID(), ...fields, email: normalizedEmail, status: 'PENDING', download_count: 1, created_at: now }]);
       if (insertErr?.code === '23505') {
         alreadyApplied = true; // concurrent duplicate: idempotent success, no second email
       } else if (insertErr) {

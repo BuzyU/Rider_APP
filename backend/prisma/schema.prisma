@@ -227,7 +227,7 @@ model admin_settings {
 }
 
 model Waitlist {
-  id        String   @id @default(uuid())
+  id        String   @id @default(dbgenerated("(gen_random_uuid())::text"))
   email     String   @unique
   createdAt DateTime @default(now())
 
@@ -236,9 +236,9 @@ model Waitlist {
 }
 
 model TesterApplication {
-  id              String   @id @default(uuid())
+  id              String   @id @default(dbgenerated("(gen_random_uuid())::text"))
   name            String
-  email           String
+  email           String   @unique
   phone           String?
   deviceModel     String?  @map("device_model")
   motorcycleModel String?  @map("motorcycle_model")

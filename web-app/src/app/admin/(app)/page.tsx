@@ -5,8 +5,7 @@ export const dynamic = "force-dynamic";
 
 export default async function AdminDashboardPage() {
   await requireAdminPage();
-  const [, roomsCount, usersCount, inviteCount, rides] = await Promise.all([
-    supabaseAdmin.from("RideSession").select("id", { count: "exact", head: true }),
+  const [roomsCount, usersCount, inviteCount, rides] = await Promise.all([
     supabaseAdmin.from("Room").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("User").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("RideInvite").select("id", { count: "exact", head: true }),
@@ -106,7 +105,7 @@ export default async function AdminDashboardPage() {
           )}
         </div>
         <div className="admin-card">
-          <h2>Signal health</h2>
+          <h2>Recent ride distances (km)</h2>
           {rides.data?.length ? (
             <div className="admin-chart">
               {rides.data.map((ride, index) => {
@@ -121,7 +120,7 @@ export default async function AdminDashboardPage() {
               })}
             </div>
           ) : (
-            <div className="admin-empty">No telemetry data available yet.</div>
+            <div className="admin-empty">No recent ride distance data yet.</div>
           )}
         </div>
       </section>

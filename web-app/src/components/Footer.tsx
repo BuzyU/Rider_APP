@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { Mail, MessageSquare, ExternalLink } from 'lucide-react';
+import { Mail, ExternalLink } from 'lucide-react';
 import styles from './Footer.module.css';
 
 export default function Footer() {

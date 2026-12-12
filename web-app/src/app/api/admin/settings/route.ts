@@ -17,7 +17,10 @@ export async function POST(request: Request) {
 
   const { error } = await supabaseAdmin
     .from("admin_settings")
-    .upsert({ id: "default", settings: payload }, { onConflict: "id" });
+    .upsert(
+      { id: "default", settings: payload, updated_at: new Date().toISOString() },
+      { onConflict: "id" }
+    );
 
   if (error) {
     console.error("[admin api] db error:", error);

@@ -43,9 +43,9 @@ export default function Hero() {
               <div className={styles.badgeHint}>
                 <span>Closed Beta</span>
                 <span>•</span>
-                <span>Priority Waves Opening</span>
+                <span>Cellular + Offline Mesh</span>
                 <span>•</span>
-                <span>Android Build</span>
+                <span>Android Only</span>
               </div>
             </motion.div>
           </div>

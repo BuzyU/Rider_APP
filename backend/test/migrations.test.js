@@ -83,6 +83,7 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             const offlineMeshGateMigrationPath = path.join(__dirname, '../prisma/migrations/20261113_add_offline_mesh_gate/migration.sql')
             const sosClientAlertIdMigrationPath = path.join(__dirname, '../prisma/migrations/20261113_add_sos_client_alert_id/migration.sql')
             const lastLobbyPollAtMigrationPath = path.join(__dirname, '../prisma/migrations/20261113_add_last_lobby_poll_at/migration.sql')
+            const webDefaultsMigrationPath = path.join(__dirname, '../prisma/migrations/20261213_web_db_defaults_and_unique_tester_email/migration.sql')
 
             async function setupDb(dbName) {
                 await runSqlFile(dbName, baseSchemaPath)
@@ -154,6 +155,7 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             await runSqlFile('ridervoice_fresh', offlineMeshGateMigrationPath)
             await runSqlFile('ridervoice_fresh', sosClientAlertIdMigrationPath)
             await runSqlFile('ridervoice_fresh', lastLobbyPollAtMigrationPath)
+            await runSqlFile('ridervoice_fresh', webDefaultsMigrationPath)
 
             // 3. Diff fresh DB against schema.prisma and assert no drift
             const dbUrl = `postgresql://postgres:password@localhost:${testPort}/ridervoice_fresh`

@@ -218,6 +218,33 @@ fun OfflineMeshLobbyScreen(
                 modifier = Modifier.padding(bottom = 16.dp)
             )
 
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MeshColors.Amber.copy(alpha = 0.16f)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = RvIcons.Info,
+                            contentDescription = null,
+                            tint = MeshColors.AmberYellow
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.mesh_api_26_28_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkPrimary
+                        )
+                    }
+                }
+            }
+
             if (audioFailure != null) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = BrickAlert.copy(alpha = 0.2f)),

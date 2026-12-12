@@ -356,6 +356,7 @@ class UnifiedChainResilienceTest {
         }
         val coordinator = mockk<VoiceSessionCoordinator>(relaxed = true) {
             every { offlineAvailability } returns MutableStateFlow(OfflineAvailability.AVAILABLE)
+            every { activeKind } returns MutableStateFlow(com.ridervoice.mesh.transport.PeerTransportKind.ONLINE_LIVEKIT)
             every { audioOwnershipArbiter } returns arbiter
             coEvery { fallbackToMesh(any()) } returns false // simulate 1st attempt backoff while LiveKit still holds LIVEKIT
         }
@@ -405,7 +406,9 @@ class UnifiedChainResilienceTest {
                 "Once offline decision started, must never flicker back to ONLINE_SUSPECT: $afterStart",
                 afterStart.none { it == LocalTransportState.ONLINE_SUSPECT }
             )
-            assertTrue(manager.isOfflineEngineActive.value)
+            // WP-16: isOfflineEngineActive derives from coordinator.activeKind == OFFLINE_MESH;
+            // while fallbackToMesh is retrying and LiveKit still owns audio, isOfflineEngineActive stays false.
+            org.junit.Assert.assertFalse(manager.isOfflineEngineActive.value)
         } finally {
             job.cancel()
             manager.close()

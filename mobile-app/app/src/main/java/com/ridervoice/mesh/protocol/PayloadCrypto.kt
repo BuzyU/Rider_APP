@@ -88,6 +88,7 @@ object PayloadCrypto {
 
     fun clearKeyCache() {
         synchronized(v4KeyCache) {
+            v4KeyCache.keys.forEach { it.payloadKeyBytes.fill(0) }
             v4KeyCache.clear()
         }
     }

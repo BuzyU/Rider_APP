@@ -161,7 +161,7 @@ class CompositeMeshLink(
         return when {
             bleController.handlesEndpoint(endpoint) || endpoint.host.startsWith(BleChainLinkController.ENDPOINT_HOST_PREFIX) ->
                 bleController.send(endpoint, payload)
-            awareController.handlesEndpoint(endpoint) ->
+            awareController.handlesEndpoint(endpoint) || endpoint.host.contains(':') ->
                 awareController.send(endpoint, payload)
             else -> primaryLink.send(endpoint, payload)
         }

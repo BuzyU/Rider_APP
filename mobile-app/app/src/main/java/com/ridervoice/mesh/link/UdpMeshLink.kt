@@ -64,8 +64,7 @@ class UdpMeshLink(
 
     @Volatile
     private var socket: DatagramSocket? = null
-    @Volatile
-    private var consecutiveSendErrors: Int = 0
+    private val consecutiveSendErrorsByHost = ConcurrentHashMap<String, Int>()
     private var scope: CoroutineScope? = null
     private var receiveJob: Job? = null
 
@@ -153,7 +152,6 @@ class UdpMeshLink(
                     try {
                         val packet = DatagramPacket(buf, buf.size)
                         sock.receive(packet)
-                        consecutiveSendErrors = 0
                         rxCount.incrementAndGet()
                         rxBytes.addAndGet(packet.length.toLong())
                         backoffMs = 100L
@@ -193,6 +191,7 @@ class UdpMeshLink(
         closeSocket()
         endpointTimestamps.clear()
         resolvedAddresses.clear()
+        consecutiveSendErrorsByHost.clear()
     }
 
     override fun send(endpoint: MeshEndpoint, payload: ByteArray): Boolean {
@@ -202,17 +201,24 @@ class UdpMeshLink(
             val addr = resolveEndpointAddress(endpoint.host)
             val pkt = DatagramPacket(payload, payload.size, addr, endpoint.port)
             sock.send(pkt)
-            consecutiveSendErrors = 0
+            consecutiveSendErrorsByHost.remove(endpoint.host)
             txCount.incrementAndGet()
             txBytes.addAndGet(payload.size.toLong())
             true
         } catch (e: Exception) {
-            if (endpoint.host != "255.255.255.255") {
-                val errs = ++consecutiveSendErrors
-                MeshLog.w("UdpMeshLink", "Send datagram failed (#$errs): ${e.javaClass.simpleName}")
-                if (errs >= MAX_CONSECUTIVE_SEND_ERRORS && _state.value == MeshLinkState.RUNNING) {
-                    MeshLog.w("UdpMeshLink", "Marking link FAILED after $errs consecutive send errors for supervisor rebind")
-                    _state.value = MeshLinkState.FAILED
+            if (sock.isClosed && _state.value == MeshLinkState.RUNNING) {
+                MeshLog.w("UdpMeshLink", "Socket closed during send; marking link FAILED")
+                _state.value = MeshLinkState.FAILED
+            } else if (endpoint.host != "255.255.255.255") {
+                val errs = consecutiveSendErrorsByHost.merge(endpoint.host, 1, Int::plus) ?: 1
+                MeshLog.w("UdpMeshLink", "Send datagram failed for ${endpoint.host} (#$errs): ${e.javaClass.simpleName}")
+                if (errs >= MAX_CONSECUTIVE_SEND_ERRORS) {
+                    resolvedAddresses.remove(endpoint.host)
+                    endpointTimestamps.keys.removeIf { it.host == endpoint.host }
+                    if (endpointTimestamps.isEmpty() && _state.value == MeshLinkState.RUNNING) {
+                        MeshLog.w("UdpMeshLink", "No healthy endpoints remain after $errs failures on ${endpoint.host}; marking link FAILED")
+                        _state.value = MeshLinkState.FAILED
+                    }
                 }
             }
             false

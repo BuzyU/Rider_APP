@@ -421,6 +421,9 @@ sealed class AwareSignalingMessage {
         const val TAG_BYTES = 8
         const val CONNECT_MSG_BYTES = 16
         const val SHORT_MSG_BYTES = 10
+        const val AUTH_NONCE_BYTES = 4
+        const val AUTH_MAC_BYTES = 8
+        const val AUTH_TRAILER_BYTES = AUTH_NONCE_BYTES + AUTH_MAC_BYTES
 
         const val TYPE_CONNECT_REQ: Byte = 0x01
         const val TYPE_CONNECT_ACK: Byte = 0x02
@@ -433,6 +436,72 @@ sealed class AwareSignalingMessage {
         const val REASON_UNKNOWN_PEER = 3
         const val REASON_REPLACED = 4
         const val REASON_ZOMBIE = 5
+
+        private fun computeL2Mac8(session: OfflineSession, body: ByteArray, nonce: Int): ByteArray? {
+            if (session.isClosed) return null
+            val authKey = try {
+                session.authKey()
+            } catch (_: IllegalStateException) {
+                return null
+            }
+            val mac = Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(authKey, "HmacSHA256"))
+            }
+            mac.update("RV-AWARE-L2-V2|${session.sessionId}|".toByteArray(Charsets.UTF_8))
+            mac.update(body)
+            val nonceBuf = ByteBuffer.allocate(AUTH_NONCE_BYTES).order(ByteOrder.BIG_ENDIAN).putInt(nonce).array()
+            val full = mac.doFinal(nonceBuf)
+            authKey.fill(0)
+            return full.copyOfRange(0, AUTH_MAC_BYTES)
+        }
+
+        private fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
+            if (a.size != b.size) return false
+            var diff = 0
+            for (i in a.indices) diff = diff or (a[i].toInt() xor b[i].toInt())
+            return diff == 0
+        }
+
+        /** Encodes [message] with a 4-byte nonce and 8-byte HMAC-SHA256 authenticator. */
+        fun encodeAuthenticated(message: AwareSignalingMessage, session: OfflineSession, nonce: Int): ByteArray? {
+            val body = message.encode()
+            val mac8 = computeL2Mac8(session, body, nonce) ?: return null
+            return ByteBuffer.allocate(body.size + AUTH_TRAILER_BYTES)
+                .order(ByteOrder.BIG_ENDIAN)
+                .put(body)
+                .putInt(nonce)
+                .put(mac8)
+                .array()
+        }
+
+        /** Verifies HMAC-SHA256 and nonce anti-replay before returning the decoded signaling message. */
+        fun decodeAuthenticated(
+            session: OfflineSession,
+            bytes: ByteArray,
+            seenNonces: MutableSet<Long>? = null
+        ): AwareSignalingMessage? {
+            if (bytes.size <= AUTH_TRAILER_BYTES) return null
+            val bodyLen = bytes.size - AUTH_TRAILER_BYTES
+            val body = bytes.copyOfRange(0, bodyLen)
+            val trailer = ByteBuffer.wrap(bytes, bodyLen, AUTH_TRAILER_BYTES).order(ByteOrder.BIG_ENDIAN)
+            val nonce = trailer.int
+            val mac8 = ByteArray(AUTH_MAC_BYTES)
+            trailer.get(mac8)
+            val expectedMac8 = computeL2Mac8(session, body, nonce) ?: return null
+            if (!constantTimeEquals(expectedMac8, mac8)) return null
+            val decoded = decode(body) ?: return null
+            if (seenNonces != null) {
+                val senderPrefix = ByteBuffer.wrap(decoded.senderMemberTag, 0, 4).order(ByteOrder.BIG_ENDIAN).int
+                val replayKey = (senderPrefix.toLong() shl 32) or (nonce.toLong() and 0xFFFFFFFFL)
+                synchronized(seenNonces) {
+                    if (!seenNonces.add(replayKey)) return null
+                    if (seenNonces.size > 512) {
+                        seenNonces.iterator().let { it.next(); it.remove() }
+                    }
+                }
+            }
+            return decoded
+        }
 
         fun decode(bytes: ByteArray): AwareSignalingMessage? {
             if (bytes.isEmpty()) return null

@@ -177,6 +177,11 @@ class AndroidWifiAwareLinkController(
     }.getOrNull()
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val l2NonceSeq = AtomicInteger(0)
+    private val seenL2Nonces = LinkedHashSet<Long>()
+
+    private fun encodeSignedL2(session: OfflineSession, msg: AwareSignalingMessage): ByteArray? =
+        AwareSignalingMessage.encodeAuthenticated(msg, session, l2NonceSeq.incrementAndGet())
 
     private val _status = MutableStateFlow(WifiAwareStatus.IDLE)
     override val status: StateFlow<WifiAwareStatus> = _status.asStateFlow()
@@ -874,8 +879,8 @@ class AndroidWifiAwareLinkController(
     }
 
     private fun handleL2Message(peerHandle: PeerHandle, message: ByteArray, viaPublish: Boolean) {
-        val decoded = AwareSignalingMessage.decode(message) ?: return
         val session = activeSession ?: return
+        val decoded = AwareSignalingMessage.decodeAuthenticated(session, message, seenL2Nonces) ?: return
         val ctx = latestContext ?: return
         val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
         if (decoded.senderMemberTag.contentEquals(myTag)) return
@@ -1035,7 +1040,7 @@ class AndroidWifiAwareLinkController(
                 for (ch in connectReqRetries) {
                     val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
                     val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
-                    val reqBytes = AwareSignalingMessage.ConnectReq(myTag, myIdx, ch.localPort, ch.epoch).encode()
+                    val reqBytes = encodeSignedL2(session, AwareSignalingMessage.ConnectReq(myTag, myIdx, ch.localPort, ch.epoch)) ?: continue
                     ch.lastConnectReqSentMs = now
                     sendL2ToPeer(
                         session = subscribeSession,
@@ -1076,7 +1081,9 @@ class AndroidWifiAwareLinkController(
                     val peer = peersByMemberId[nudgeId] ?: continue
                     val idx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
                     val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
-                    sendL2ToPeer(subscribeSession, false, peer.subPeerHandle, AwareSignalingMessage.LinkNudge(myTag, idx).encode())
+                    encodeSignedL2(session, AwareSignalingMessage.LinkNudge(myTag, idx))?.let { nudgeBytes ->
+                        sendL2ToPeer(subscribeSession, false, peer.subPeerHandle, nudgeBytes)
+                    }
                 }
 
                 pruneAndUpdateDiscoveredCount(now)
@@ -1138,8 +1145,8 @@ class AndroidWifiAwareLinkController(
 
         val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
         val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
-        val reqBytes = AwareSignalingMessage.ConnectReq(myTag, myIdx, socket.localPort, epoch).encode()
-        if (!sendL2ToPeer(sub, false, peer.subPeerHandle, reqBytes, peerId = peerId, isConnectReq = true, channelEpoch = epoch)) {
+        val reqBytes = encodeSignedL2(session, AwareSignalingMessage.ConnectReq(myTag, myIdx, socket.localPort, epoch))
+        if (reqBytes == null || !sendL2ToPeer(sub, false, peer.subPeerHandle, reqBytes, peerId = peerId, isConnectReq = true, channelEpoch = epoch)) {
             evictChannel(peerId, sendTeardown = false, reasonCode = AwareSignalingMessage.REASON_ZOMBIE)
         }
     }
@@ -1206,7 +1213,7 @@ class AndroidWifiAwareLinkController(
                 // Initiator retry arrived while responder's requestNetwork is still arming;
                 // re-send CONNECT_ACK for the existing NDP instead of tearing it down mid-flight.
                 val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
-                val ackBytes = AwareSignalingMessage.ConnectAck(myTag, myIdx, existing.localPort, epoch).encode()
+                val ackBytes = encodeSignedL2(session, AwareSignalingMessage.ConnectAck(myTag, myIdx, existing.localPort, epoch)) ?: return
                 sendL2ToPeer(pub, true, peerHandle, ackBytes, peerId = peerId)
                 return
             }
@@ -1276,7 +1283,7 @@ class AndroidWifiAwareLinkController(
         try {
             cm.requestNetwork(req, cb, handler, MeshConfig.AWARE_CONNECT_TIMEOUT_MS.toInt())
             val myIdx = ctx.meshParticipants.indexOf(ctx.localMemberId).let { if (it >= 0) it else 0xFF }
-            val ackBytes = AwareSignalingMessage.ConnectAck(myTag, myIdx, socket.localPort, epoch).encode()
+            val ackBytes = encodeSignedL2(session, AwareSignalingMessage.ConnectAck(myTag, myIdx, socket.localPort, epoch)) ?: return
             // Wait RESPONDER_ARM_YIELD_MS so ConnectivityService finishes arming Responder's pending NDP before Initiator calls requestNetwork
             scope.launch {
                 delay(RESPONDER_ARM_YIELD_MS)
@@ -1565,7 +1572,9 @@ class AndroidWifiAwareLinkController(
             if (session != null && ctx != null) {
                 val myTag = memberTagBytes(session.sessionId, ctx.localMemberId)
                 val discSession: DiscoverySession? = if (ch.isInitiator) subscribeSession else publishSession
-                sendL2ToPeer(discSession, !ch.isInitiator, ch.peerHandle, AwareSignalingMessage.LinkTeardown(myTag, reasonCode).encode())
+                encodeSignedL2(session, AwareSignalingMessage.LinkTeardown(myTag, reasonCode))?.let { tdBytes ->
+                    sendL2ToPeer(discSession, !ch.isInitiator, ch.peerHandle, tdBytes)
+                }
             }
         }
         ch.receiveJob?.cancel()
@@ -1780,7 +1789,8 @@ class AndroidWifiAwareLinkController(
         }
         val compRoot = computeComponentRootTag(uuid, ctx.localMemberId, effectiveReachable)
         var flags = 0
-        if (ctx.hasValidGps) flags = flags or AwareDiscoveryBeacon.FLAG_HAS_GPS
+        // Never leak rider GPS coordinates in cleartext over public NAN discovery beacons;
+        // rider positions are sent encrypted inside V4 CONTROL POSITION_V2 packets over NDP.
         if (ctx.isLiveOfflineVoice) flags = flags or AwareDiscoveryBeacon.FLAG_OFFLINE_VOICE
         if (ctx.p2pFallbackReady) flags = flags or AwareDiscoveryBeacon.FLAG_P2P_FALLBACK_READY
 
@@ -1791,9 +1801,6 @@ class AndroidWifiAwareLinkController(
         }
         if (myIdx in 0..15) reachableMask = reachableMask or (1 shl myIdx)
 
-        val qLat = if (ctx.hasValidGps) WifiAwareCredentials.quantizeCoordE6(ctx.localLatE6, MeshConfig.AWARE_GPS_QUANT_E6) else 0
-        val qLon = if (ctx.hasValidGps) WifiAwareCredentials.quantizeCoordE6(ctx.localLonE6, MeshConfig.AWARE_GPS_QUANT_E6) else 0
-
         return AwareDiscoveryBeacon(
             rosterIdx = myIdx,
             flags = flags,
@@ -1801,8 +1808,8 @@ class AndroidWifiAwareLinkController(
             maxNdpSessions = _maxNdpSessions.value.coerceIn(1, 15),
             memberTag = myTag,
             componentRootTag = compRoot,
-            latE6 = qLat,
-            lonE6 = qLon,
+            latE6 = 0,
+            lonE6 = 0,
             connectedMask = connectedMask,
             reachableMask = reachableMask
         ).encode()
@@ -1874,7 +1881,13 @@ class AndroidWifiAwareLinkController(
 
     private fun buildRejectBytes(sessionId: String, localMemberId: String, reason: Int): ByteArray {
         val tag = memberTagBytes(sessionId, localMemberId)
-        return AwareSignalingMessage.ConnectReject(tag, reason).encode()
+        val msg = AwareSignalingMessage.ConnectReject(tag, reason)
+        val session = activeSession
+        return if (session != null) {
+            encodeSignedL2(session, msg) ?: msg.encode()
+        } else {
+            msg.encode()
+        }
     }
 
     private fun sendL2ToPeer(

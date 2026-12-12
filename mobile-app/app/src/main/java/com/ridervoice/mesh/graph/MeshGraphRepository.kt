@@ -250,7 +250,7 @@ class MeshGraphRepository(
                 version = cur.version,
                 neighbors = updated,
                 edges = updatedEdges,
-                coveredBy = cur.coveredBy
+                coveredBy = java.util.concurrent.ConcurrentHashMap()
             )
         }
         return changed

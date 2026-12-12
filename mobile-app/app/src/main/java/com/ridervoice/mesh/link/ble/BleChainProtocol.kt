@@ -26,8 +26,10 @@ object BleChainProtocol {
     const val ADVERT_SIZE_BYTES = 16
     const val SESSION_TAG_BYTES = 4
     const val MEMBER_TAG_BYTES = 8
+    const val CHALLENGE_BYTES = 8
     const val HANDSHAKE_MAC_BYTES = 6
     const val HANDSHAKE_SIZE_BYTES = SESSION_TAG_BYTES + MEMBER_TAG_BYTES + HANDSHAKE_MAC_BYTES // 18 bytes
+    const val CHALLENGE_HANDSHAKE_SIZE_BYTES = SESSION_TAG_BYTES + MEMBER_TAG_BYTES + CHALLENGE_BYTES + HANDSHAKE_MAC_BYTES // 26 bytes
 
     const val FLAG_AWARE_CAPABLE = 0x01
     const val FLAG_LIVE_VOICE = 0x02
@@ -146,6 +148,82 @@ object BleChainProtocol {
         val sessionTag = computeSessionTag4(session) ?: return null
         val mac6 = computeHandshakeMac(authKey, session.sessionId, sessionTag, localMemberTag)
         return HandshakeFrame(sessionTag, localMemberTag, mac6).encode()
+    }
+
+    fun generateChallenge(random: java.security.SecureRandom = java.security.SecureRandom()): ByteArray =
+        ByteArray(CHALLENGE_BYTES).also { random.nextBytes(it) }
+
+    fun buildChallengeHandshake(
+        session: OfflineSession,
+        localMemberTag: ByteArray,
+        peerChallenge: ByteArray
+    ): ByteArray? {
+        if (session.isClosed || localMemberTag.size != MEMBER_TAG_BYTES || peerChallenge.size != CHALLENGE_BYTES) return null
+        val authKey = try {
+            session.authKey()
+        } catch (_: IllegalStateException) {
+            return null
+        }
+        val sessionTag = computeSessionTag4(session) ?: return null
+        val mac6 = computeChallengeHandshakeMac(authKey, session.sessionId, sessionTag, localMemberTag, peerChallenge)
+        authKey.fill(0)
+        return ByteBuffer.allocate(CHALLENGE_HANDSHAKE_SIZE_BYTES)
+            .order(ByteOrder.BIG_ENDIAN)
+            .put(sessionTag)
+            .put(localMemberTag)
+            .put(peerChallenge)
+            .put(mac6)
+            .array()
+    }
+
+    fun verifyChallengeHandshake(
+        session: OfflineSession,
+        rawBytes: ByteArray,
+        expectedChallenge: ByteArray
+    ): HandshakeFrame? {
+        if (session.isClosed || rawBytes.size != CHALLENGE_HANDSHAKE_SIZE_BYTES || expectedChallenge.size != CHALLENGE_BYTES) return null
+        val authKey = try {
+            session.authKey()
+        } catch (_: IllegalStateException) {
+            return null
+        }
+        return try {
+            val expectedSessionTag = computeSessionTag4(session) ?: return null
+            val sessionTag = rawBytes.copyOfRange(0, SESSION_TAG_BYTES)
+            if (!constantTimeEquals(expectedSessionTag, sessionTag)) return null
+            val memberTag = rawBytes.copyOfRange(SESSION_TAG_BYTES, SESSION_TAG_BYTES + MEMBER_TAG_BYTES)
+            val echoedChallenge = rawBytes.copyOfRange(
+                SESSION_TAG_BYTES + MEMBER_TAG_BYTES,
+                SESSION_TAG_BYTES + MEMBER_TAG_BYTES + CHALLENGE_BYTES
+            )
+            if (!constantTimeEquals(expectedChallenge, echoedChallenge)) return null
+            val mac6 = rawBytes.copyOfRange(
+                SESSION_TAG_BYTES + MEMBER_TAG_BYTES + CHALLENGE_BYTES,
+                CHALLENGE_HANDSHAKE_SIZE_BYTES
+            )
+            val expectedMac6 = computeChallengeHandshakeMac(authKey, session.sessionId, sessionTag, memberTag, expectedChallenge)
+            if (!constantTimeEquals(expectedMac6, mac6)) return null
+            HandshakeFrame(sessionTag, memberTag, mac6)
+        } finally {
+            authKey.fill(0)
+        }
+    }
+
+    private fun computeChallengeHandshakeMac(
+        authKey: ByteArray,
+        sessionId: String,
+        sessionTag: ByteArray,
+        memberTag: ByteArray,
+        peerChallenge: ByteArray
+    ): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(authKey, "HmacSHA256"))
+        }
+        mac.update("RV-BLE-HS-V2|$sessionId|".toByteArray(Charsets.UTF_8))
+        mac.update(sessionTag)
+        mac.update(memberTag)
+        val full = mac.doFinal(peerChallenge)
+        return full.copyOfRange(0, HANDSHAKE_MAC_BYTES)
     }
 
     fun verifyHandshake(session: OfflineSession, rawBytes: ByteArray): HandshakeFrame? {

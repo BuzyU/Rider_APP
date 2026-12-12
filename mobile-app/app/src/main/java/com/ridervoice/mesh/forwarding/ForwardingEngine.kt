@@ -132,16 +132,22 @@ class ForwardingEngine(
 
     private val voiceSeqGen = AtomicInteger(0)
     private val controlSeqGen = AtomicInteger(0)
-    private val authKey: ByteArray = sessionManager.session.authKey()
     private val payloadKey: ByteArray = sessionManager.session.payloadKey()
     private val sessionId: String = sessionManager.session.sessionId
     private val selfShort: Int = shortIdDirectory.registerSelf(selfId)
 
     private val pinnedEpochs = ConcurrentHashMap<Int, Int>()
     private val retiredEpochs = ConcurrentHashMap<Int, LinkedHashSet<Int>>()
+    // Bounded map tracking recently seen relayed HELLO (srcShort, epoch, seq) -> relay endpoint
+    // so a legitimate direct HELLO arriving slightly after a relayed copy from a DIFFERENT endpoint
+    // can still register the direct neighbor, while an attacker flipping hop 1->0 from the same
+    // endpoint or with mismatched prevShort is rejected.
+    private val relayedHelloLock = Any()
+    private val relayedHelloOrigins = object : LinkedHashMap<String, MeshEndpoint>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MeshEndpoint>?): Boolean = size > 128
+    }
 
-    private fun dedupKind(typeCode: Int, hop: Int): Int =
-        if (typeCode == MeshPacketType.HELLO.codeV4 && hop == 0) DIRECT_HELLO_KIND else typeCode
+    private fun dedupKind(typeCode: Int, @Suppress("UNUSED_PARAMETER") hop: Int): Int = typeCode
 
     private val receivedVoice = AtomicLong(0L)
     private val forwardedVoice = AtomicLong(0L)
@@ -647,18 +653,73 @@ class ForwardingEngine(
             }
         }
 
+        // Direct hop-0 packets MUST have prevShort == srcShort; reject spoofed hop-flip attacks immediately
+        if (hop == 0 && prevShort != srcShort) {
+            droppedInvalid.incrementAndGet()
+            return ReceiveOutcome.Dropped(ReceiveOutcome.DropReason.DECODE_FAILED)
+        }
+
         val dedupKind = dedupKind(typeCode, hop)
-        // Non-mutating replay check before expensive operations; for direct hop-0 HELLO arriving
-        // over a secondary link (e.g. Aware UDP right after BLE L2CAP), still verify AEAD tag so
-        // CompositeMeshLink marks the Aware endpoint authenticated before dropping the duplicate.
+        val helloDedupKey = if (type == MeshPacketType.HELLO) "$srcShort:$epoch:$seq" else null
         if (replayWindow.isDuplicateOrOld(srcShort, epoch, dedupKind, seq)) {
-            if (hop == 0 && type == MeshPacketType.HELLO) {
-                val dupCipher = frame.data.copyOfRange(MeshPacketV4.HEADER_LEN, frame.data.size)
-                val dupKey = PayloadCrypto.sourceKeySpecV4(payloadKey, srcShort, epoch)
-                val dupNonce = PayloadCrypto.nonceV4(typeCode, seq, epoch)
-                val dupAad = PayloadCrypto.aadV4(vtf.toByte(), srcShort, epoch, seq)
-                if (PayloadCrypto.openV4(dupKey, dupNonce, dupAad, dupCipher) != null) {
-                    link.noteAuthenticatedEndpoint(frame.from)
+            if (hop == 0 && type == MeshPacketType.HELLO && helloDedupKey != null) {
+                val relayedOrigin = synchronized(relayedHelloLock) { relayedHelloOrigins[helloDedupKey] }
+                val isSecondaryRadioEndpoint = frame.from.host.contains(':') || frame.from.host.startsWith("ble:")
+                if ((relayedOrigin != null && relayedOrigin != frame.from) || isSecondaryRadioEndpoint) {
+                    val dupCipher = frame.data.copyOfRange(MeshPacketV4.HEADER_LEN, frame.data.size)
+                    val dupKey = PayloadCrypto.sourceKeySpecV4(payloadKey, srcShort, epoch)
+                    val dupNonce = PayloadCrypto.nonceV4(typeCode, seq, epoch)
+                    val dupAad = PayloadCrypto.aadV4(vtf.toByte(), srcShort, epoch, seq)
+                    val dupPlain = PayloadCrypto.openV4(dupKey, dupNonce, dupAad, dupCipher)
+                    if (dupPlain != null) {
+                        if (isSecondaryRadioEndpoint) {
+                            link.noteAuthenticatedEndpoint(frame.from)
+                        }
+                        if (relayedOrigin != null && relayedOrigin != frame.from) {
+                            val removed = synchronized(relayedHelloLock) { relayedHelloOrigins.remove(helloDedupKey) != null }
+                            if (removed) {
+                                val helloPayload = HelloCodec.decode(dupPlain)
+                                if (helloPayload != null &&
+                                    helloPayload.deviceId.isNotBlank() &&
+                                    helloPayload.deviceId != selfId &&
+                                    (peerFilterPort?.shouldAccept(helloPayload.deviceId) != false) &&
+                                    runCatching { shortIdDirectory.registerHello(helloPayload.deviceId, srcShort) }.getOrDefault(false)
+                                ) {
+                                    link.noteAuthenticatedEndpoint(frame.from)
+                                    val monoNow = monotonicClock()
+                                    val changed = graphRepository.onHello(
+                                        sourceId = helloPayload.deviceId,
+                                        name = helloPayload.name,
+                                        hopCount = 0,
+                                        endpoint = frame.from,
+                                        neighborIds = helloPayload.neighborIds,
+                                        sequence = seq,
+                                        epoch = epoch,
+                                        onlineIdTag = helloPayload.onlineIdTag,
+                                        supportedFormats = helloPayload.supportedFormats
+                                    )
+                                    if (changed) {
+                                        routingTable.recompute(graphRepository.currentSnapshot(), monoNow)
+                                    }
+                                    val promotedPacket = MeshPacket(
+                                        type = MeshPacketType.HELLO,
+                                        sessionId = sessionId,
+                                        sourceId = helloPayload.deviceId,
+                                        sourceShortId = srcShort,
+                                        sequence = seq,
+                                        ttl = ttl,
+                                        hopCount = 0,
+                                        previousHopId = helloPayload.deviceId,
+                                        previousHopShortId = srcShort,
+                                        audioFormat = fmt,
+                                        epoch = epoch,
+                                        payload = dupPlain
+                                    )
+                                    return ReceiveOutcome.Accepted(promotedPacket, emptyList())
+                                }
+                            }
+                        }
+                    }
                 }
             }
             droppedDup.incrementAndGet()
@@ -797,6 +858,10 @@ class ForwardingEngine(
 
         if (hop == 0) {
             link.noteAuthenticatedEndpoint(frame.from)
+        } else if (type == MeshPacketType.HELLO && helloDedupKey != null) {
+            synchronized(relayedHelloLock) {
+                relayedHelloOrigins[helloDedupKey] = frame.from
+            }
         }
 
         val monoNow = monotonicClock()
@@ -922,13 +987,18 @@ class ForwardingEngine(
     ): Boolean {
         val targets = neighbor.endpoints.filter { it != excludeEndpoint }
         if (targets.isEmpty()) return false
-        var anySent = false
-        for (ep in targets) {
+        // Prefer primary healthy endpoint; only fail over to secondary endpoints if primary send returns false.
+        val ordered = if (neighbor.endpoint != excludeEndpoint && neighbor.endpoint in targets) {
+            listOf(neighbor.endpoint) + targets.filter { it != neighbor.endpoint }
+        } else {
+            targets
+        }
+        for (ep in ordered) {
             if (link.send(ep, wire)) {
-                anySent = true
+                return true
             }
         }
-        return anySent
+        return false
     }
 
     private fun selectForwardNeighbors(
@@ -950,18 +1020,17 @@ class ForwardingEngine(
     }
 
     fun close() {
-        authKey.fill(0)
         payloadKey.fill(0)
         PayloadCrypto.clearKeyCache()
         shortIdDirectory.clear()
         replayWindow.clear()
         pinnedEpochs.clear()
+        synchronized(relayedHelloLock) { relayedHelloOrigins.clear() }
     }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
     fun isZeroized(): Boolean {
-        return authKey.isNotEmpty() && authKey.all { it == 0.toByte() } &&
-            payloadKey.isNotEmpty() && payloadKey.all { it == 0.toByte() }
+        return payloadKey.isNotEmpty() && payloadKey.all { it == 0.toByte() }
     }
 
     companion object {

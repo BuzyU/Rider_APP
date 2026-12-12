@@ -45,6 +45,7 @@ class OfflineSession private constructor(
         key.fill(0)
         pKey.fill(0)
         code.fill('\u0000')
+        com.ridervoice.mesh.protocol.PayloadCrypto.clearKeyCache()
     }
 
     override fun toString(): String =

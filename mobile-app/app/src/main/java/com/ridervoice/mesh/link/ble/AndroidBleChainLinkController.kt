@@ -676,6 +676,20 @@ class AndroidBleChainLinkController(
 
                 // Pure chain connect planner: contiguous daisy-hop chain up to BLE_MAX_LINKS
                 val activeTags = synchronized(channelLock) { channelsByTagHex.keys.toSet() }
+                // Throttle/stop active BLE scanning once BLE_MAX_LINKS are already established to conserve radio & battery
+                synchronized(stateLock) {
+                    val sc = scanner
+                    val cb = scanCallback
+                    val sTag = localSessionTag
+                    if (activeTags.size >= MeshConfig.BLE_MAX_LINKS) {
+                        if (sc != null && cb != null) {
+                            runCatching { sc.stopScan(cb) }
+                            scanCallback = null
+                        }
+                    } else if (cb == null && sTag != null && isBluetoothAdapterEnabled()) {
+                        btManager?.adapter?.let { startScanningLocked(it, sTag) }
+                    }
+                }
                 val plannerPeers = discoveredByTagHex.values.map {
                     BleChainProtocol.BlePlannerPeer(
                         memberTagHex = it.memberTagHex,
@@ -745,17 +759,26 @@ class AndroidBleChainLinkController(
                     withTimeout(timeoutMs) {
                         created.connect()
                     }
-                    val hsOut = localMemberTag?.let { BleChainProtocol.buildHandshake(session, it) }
+                    // 2-way 8-byte random challenge-response handshake (prevents replay of sniffed handshakes)
+                    val myChallenge = BleChainProtocol.generateChallenge()
+                    created.outputStream.write(myChallenge)
+                    created.outputStream.flush()
+
+                    val peerChallenge = ByteArray(BleChainProtocol.CHALLENGE_BYTES)
+                    withTimeout(timeoutMs) {
+                        DataInputStream(created.inputStream).readFully(peerChallenge)
+                    }
+                    val hsOut = localMemberTag?.let { BleChainProtocol.buildChallengeHandshake(session, it, peerChallenge) }
                         ?: throw IOException("Local session unavailable")
                     created.outputStream.write(hsOut)
                     created.outputStream.flush()
 
-                    val hsInBytes = ByteArray(BleChainProtocol.HANDSHAKE_SIZE_BYTES)
+                    val hsInBytes = ByteArray(BleChainProtocol.CHALLENGE_HANDSHAKE_SIZE_BYTES)
                     withTimeout(timeoutMs) {
                         DataInputStream(created.inputStream).readFully(hsInBytes)
                     }
-                    val verified = BleChainProtocol.verifyHandshake(session, hsInBytes)
-                        ?: throw IOException("BLE L2CAP handshake auth failed")
+                    val verified = BleChainProtocol.verifyChallengeHandshake(session, hsInBytes, myChallenge)
+                        ?: throw IOException("BLE L2CAP challenge-response handshake auth failed")
                     connectWatchdog.cancel()
                     admitSocket(session, created, verified.memberTagHex, peer.psm, isOutgoing = true)
                     delay(POST_CONNECT_HCI_SETTLE_MS)
@@ -797,16 +820,24 @@ class AndroidBleChainLinkController(
             runCatching { socket.close() }
         }
         try {
-            val hsInBytes = ByteArray(BleChainProtocol.HANDSHAKE_SIZE_BYTES)
+            val peerChallenge = ByteArray(BleChainProtocol.CHALLENGE_BYTES)
+            withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
+                DataInputStream(socket.inputStream).readFully(peerChallenge)
+            }
+            val myChallenge = BleChainProtocol.generateChallenge()
+            socket.outputStream.write(myChallenge)
+            socket.outputStream.flush()
+
+            val hsInBytes = ByteArray(BleChainProtocol.CHALLENGE_HANDSHAKE_SIZE_BYTES)
             withTimeout(MeshConfig.BLE_CONNECT_TIMEOUT_MS) {
                 DataInputStream(socket.inputStream).readFully(hsInBytes)
             }
-            val verified = BleChainProtocol.verifyHandshake(session, hsInBytes)
+            val verified = BleChainProtocol.verifyChallengeHandshake(session, hsInBytes, myChallenge)
             if (verified == null) {
                 runCatching { socket.close() }
                 return
             }
-            val hsOut = localMemberTag?.let { BleChainProtocol.buildHandshake(session, it) }
+            val hsOut = localMemberTag?.let { BleChainProtocol.buildChallengeHandshake(session, it, peerChallenge) }
             if (hsOut == null) {
                 runCatching { socket.close() }
                 return
@@ -1010,7 +1041,8 @@ class AndroidBleChainLinkController(
         if (sdkInt < Build.VERSION_CODES.Q) return false
         val pm = appContext.packageManager ?: return false
         val adapter = btManager?.adapter ?: return false
-        return pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) && adapter != null
+        if (!pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return false
+        return !adapter.isEnabled || adapter.bluetoothLeAdvertiser != null || adapter.isMultipleAdvertisementSupported
     }
 
     private fun hasRequiredPermissions(): Boolean {

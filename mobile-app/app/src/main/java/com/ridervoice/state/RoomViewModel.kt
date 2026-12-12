@@ -894,7 +894,7 @@ class RoomViewModel private constructor(
 
     fun setDeafened(deafened: Boolean) {
         val port = offlinePort
-        val currentlyDeafened = this.deafened.value
+        val currentlyDeafened = this.deafened.value || (port?.deafened?.value == true) || liveKitManager.deafened.value
         if (isOfflineEngineActive.value && port != null) {
             if (deafened && !currentlyDeafened) {
                 preDeafenUserMuted = _offlineUserMuted.value
@@ -914,6 +914,9 @@ class RoomViewModel private constructor(
                 viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     port.setDeafened(false)
                     port.setUserMuted(preDeafenUserMuted)
+                }
+                if (liveKitManager.deafened.value) {
+                    liveKitManager.setDeafened(false)
                 }
                 if (!port.voxEnabled.value && restoreOfflineHotMic) {
                     port.setMicToggled(true)
@@ -935,6 +938,11 @@ class RoomViewModel private constructor(
                 preDeafenOfflineHotMic = false
                 liveKitManager.setDeafened(false)
                 applyActiveEngineMute(preDeafenUserMuted)
+                if (port?.deafened?.value == true) {
+                    viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        port.setDeafened(false)
+                    }
+                }
                 if (!_onlineVoxEnabled.value && restoreOnlineHotMic) {
                     liveKitManager.onPttPressed(true)
                 }

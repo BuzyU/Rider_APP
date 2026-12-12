@@ -108,10 +108,11 @@ class CompositeMeshLinkTest {
         composite.start()
 
         val otherIpv6 = MeshEndpoint("fe80::9999", 45454)
+        // WP-19: IPv6 endpoints must NEVER fall through to IPv4 primaryLink (UdpMeshLink) after Aware drops
         assertTrue(composite.send(otherIpv6, byteArrayOf(9, 8)))
-        assertEquals(1, primary.sent.size)
-        assertEquals(otherIpv6, primary.sent.single().first)
-        assertTrue(aware.sent.isEmpty())
+        assertTrue(primary.sent.isEmpty())
+        assertEquals(1, aware.sent.size)
+        assertEquals(otherIpv6, aware.sent.single().first)
 
         composite.noteAuthenticatedEndpoint(otherIpv6)
         assertEquals(listOf(otherIpv6), primary.noted)

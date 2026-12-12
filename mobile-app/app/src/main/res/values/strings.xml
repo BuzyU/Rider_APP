@@ -1063,5 +1063,6 @@
     <string name="sos_acknowledge_dismiss">Acknowledge / Dismiss</string>
     <string name="sos_incoming_rider_fallback">A rider</string>
     <string name="room_duplicate_identity_notice">Signed in on another device. Disconnecting from this convoy.</string>
+    <string name="mesh_api_26_28_notice">Android 8–9 devices use local Wi-Fi/hotspot mesh only. Peer-to-peer BLE &amp; Wi-Fi Aware require Android 10+.</string>
 </resources>
 

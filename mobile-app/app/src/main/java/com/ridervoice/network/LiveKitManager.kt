@@ -1029,7 +1029,7 @@ class LiveKitManager @Inject constructor(
                     _remoteLocations.update { it - disconnectedId }
                 }
                 voiceAnnouncementManager?.announce(
-                    com.ridervoice.announcements.AnnouncementEvent.RiderDisconnected(
+                    com.ridervoice.announcements.AnnouncementEvent.RiderLeft(
                         event.participant.name ?: disconnectedId
                     ),
                     isDeafened = _deafened.value
@@ -1442,7 +1442,14 @@ class LiveKitManager @Inject constructor(
         promoteJob = null
         roomIdentityVerified = false
         duckingActive = false
+        val shouldAnnounceRideEnded = announcedRideStarted && !_convoyEnded.value
         announcedRideStarted = false
+        if (shouldAnnounceRideEnded) {
+            voiceAnnouncementManager?.announce(
+                com.ridervoice.announcements.AnnouncementEvent.RideEnded,
+                isDeafened = _deafened.value
+            )
+        }
         reconnectAttempts = MAX_RECONNECT_ATTEMPTS
         lastBroadcastLoc = null
         lastBroadcastTime = 0L
@@ -1519,7 +1526,14 @@ class LiveKitManager @Inject constructor(
         promoteJob = null
         roomIdentityVerified = false
         duckingActive = false
+        val shouldAnnounceRideEnded = announcedRideStarted && !_convoyEnded.value
         announcedRideStarted = false
+        if (shouldAnnounceRideEnded) {
+            voiceAnnouncementManager?.announce(
+                com.ridervoice.announcements.AnnouncementEvent.RideEnded,
+                isDeafened = _deafened.value
+            )
+        }
         reconnectAttempts = MAX_RECONNECT_ATTEMPTS
         lastBroadcastLoc = null
         lastBroadcastTime = 0L
@@ -1619,6 +1633,12 @@ class LiveKitManager @Inject constructor(
             when (type) {
                 "CONVOY_ENDED" -> {
                     if (isServer || isVerifiedHostSender) {
+                        if (!_convoyEnded.value) {
+                            voiceAnnouncementManager?.announce(
+                                com.ridervoice.announcements.AnnouncementEvent.RideEnded,
+                                isDeafened = _deafened.value
+                            )
+                        }
                         _convoyEnded.value = true
                         activeRideRepository.clear(ActiveRideRepository.ClearReason.ENDED_BY_HOST)
                     } else {

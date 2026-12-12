@@ -306,12 +306,16 @@ object MeshModule {
         liveKitTransport: LiveKitVoiceTransport,
         meshTransport: OfflineMeshVoiceTransport,
         arbiter: AudioOwnershipArbiter,
-        secretProvider: OfflineSecretProvider
+        secretProvider: OfflineSecretProvider,
+        voiceAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>
     ): VoiceSessionCoordinator = VoiceSessionCoordinator(
         liveKitTransport = liveKitTransport,
         meshTransport = meshTransport,
         audioOwnershipArbiter = arbiter,
-        secretProvider = secretProvider
+        secretProvider = secretProvider,
+        onAnnouncement = { event, deafened ->
+            runCatching { voiceAnnouncementManager.get().announce(event, isDeafened = deafened) }
+        }
     )
 
     @Provides

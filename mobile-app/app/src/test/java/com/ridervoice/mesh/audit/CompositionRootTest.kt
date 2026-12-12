@@ -48,7 +48,7 @@ class CompositionRootTest {
         val voxEngine = mockk<com.ridervoice.audio.VoxEngine>(relaxed = true)
         val lkTransport = MeshModule.provideLiveKitVoiceTransport(liveKitManager, arbiter, voxEngine, mockk(relaxed = true))
         val secretProvider = MeshModule.provideOfflineSecretProvider(MeshModule.provideOfflineSessionHolder(mockContext))
-        val coordinator = MeshModule.provideVoiceSessionCoordinator(lkTransport, meshTransport, arbiter, secretProvider)
+        val coordinator = MeshModule.provideVoiceSessionCoordinator(lkTransport, meshTransport, arbiter, secretProvider, mockk(relaxed = true))
 
         // Single shared arbiter
         assertSame("LiveKitVoiceTransport must share the singleton arbiter", arbiter, lkTransport.audioOwnershipArbiter)

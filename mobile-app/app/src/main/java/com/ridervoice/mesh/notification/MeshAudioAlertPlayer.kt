@@ -21,6 +21,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -35,6 +38,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 interface MeshAudioCuePlayer : AnnouncementCueSink {
+    val missingTtsLanguageCode: StateFlow<String?>
+        get() = NO_MISSING_TTS_LANGUAGE
+
     fun playCue(event: MeshStatusEvent, spokenText: String, isDeafened: Boolean)
     fun playCue(
         event: MeshStatusEvent,
@@ -61,6 +67,10 @@ interface MeshAudioCuePlayer : AnnouncementCueSink {
     }
     override fun warmUp(phrases: List<String>) {}
     fun release() {}
+
+    companion object {
+        private val NO_MISSING_TTS_LANGUAGE: StateFlow<String?> = MutableStateFlow(null)
+    }
 }
 
 object NoOpMeshAudioCuePlayer : MeshAudioCuePlayer {
@@ -158,6 +168,8 @@ class AndroidMeshAudioCuePlayer(
     @Volatile private var offlineTtsReady: Boolean = false
     @Volatile private var activeTtsLanguage: String = resolvePreferredLocale(preferredLanguageProvider()).language
     @Volatile private var configuredPrefLanguage: String = resolvePreferredLocale(preferredLanguageProvider()).language
+    private val _missingTtsLanguageCode = MutableStateFlow<String?>(null)
+    override val missingTtsLanguageCode: StateFlow<String?> = _missingTtsLanguageCode.asStateFlow()
     @Volatile private var ttsInitDeferred = CompletableDeferred<Boolean>()
     @Volatile private var lastTtsInitMs: Long = 0L
     private val ttsInitLock = Any()
@@ -296,6 +308,15 @@ class AndroidMeshAudioCuePlayer(
         activeTtsLanguage = runCatching {
             selectedVoice?.locale?.language ?: engine.language?.language
         }.getOrNull() ?: targetLocale.language
+        val wantsLocalizedIndianPack = targetLocale.language == "hi" || targetLocale.language == "mr"
+        _missingTtsLanguageCode.value = if (
+            wantsLocalizedIndianPack &&
+            (langRes < TextToSpeech.LANG_AVAILABLE || activeTtsLanguage != targetLocale.language)
+        ) {
+            targetLocale.language
+        } else {
+            null
+        }
         return langRes
     }
 

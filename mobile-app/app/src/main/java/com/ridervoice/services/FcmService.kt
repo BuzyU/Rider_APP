@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import com.ridervoice.MainActivity
 import com.ridervoice.R
 import com.ridervoice.network.ApiService
 import com.ridervoice.ui.screens.EmergencyAlertActivity
@@ -18,6 +19,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -43,7 +45,24 @@ class FcmService : FirebaseMessagingService() {
         }
     }.getOrDefault(false)
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    internal val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    override fun onDestroy() {
+        super.onDestroy()
+        scope.cancel()
+    }
+
+    private fun mainActivityTapIntent(requestCode: Int): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
@@ -97,15 +116,17 @@ class FcmService : FirebaseMessagingService() {
             squadSyncBus.emit(com.ridervoice.data.repository.SquadSyncEvent.IncomingRequestReceived)
         }
         val sender = data["senderHandle"] ?: data["senderName"] ?: data["handle"] ?: "A rider"
-        val notification = NotificationCompat.Builder(this, "CHANNEL_CONVOY")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+        val notifId = ("squad_req_$sender").hashCode()
+        val notification = NotificationCompat.Builder(this, "CHANNEL_SQUAD")
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(getString(R.string.notif_squad_request_title))
             .setContentText(getString(R.string.notif_squad_request_desc, sender.removePrefix("@")))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(mainActivityTapIntent(notifId))
             .setAutoCancel(true)
             .build()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(("squad_req_$sender").hashCode(), notification)
+        nm.notify(notifId, notification)
     }
 
     private fun handleConvoyEnded(data: Map<String, String>) {
@@ -125,15 +146,17 @@ class FcmService : FirebaseMessagingService() {
                 activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.ENDED_BY_HOST)
             }
         }
+        val notifId = ("ended_$endedRoomName").hashCode()
         val notification = NotificationCompat.Builder(this, "CHANNEL_CONVOY")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Ride ended")
             .setContentText("$endedRoomName has ended.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(mainActivityTapIntent(notifId))
             .setAutoCancel(true)
             .build()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(("ended_$endedRoomName").hashCode(), notification)
+        nm.notify(notifId, notification)
     }
 
     private fun handleRideInvite(data: Map<String, String>) {
@@ -164,6 +187,7 @@ class FcmService : FirebaseMessagingService() {
             putExtra("inviterHandle", inviter)
             putExtra("roomName", rideName)
             putExtra("inviteId", inviteId)
+            putExtra("roomId", roomId)
         }
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -173,11 +197,13 @@ class FcmService : FirebaseMessagingService() {
         )
 
         val notification = NotificationCompat.Builder(this, "CHANNEL_CONVOY")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(getString(R.string.notif_ride_invite_title))
             .setContentText(getString(R.string.notif_ride_invite_desc, inviter, rideName))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
             .setAutoCancel(true)
+            .setFullScreenIntent(pendingIntent, true)
             .setContentIntent(pendingIntent)
             .build()
 
@@ -197,16 +223,18 @@ class FcmService : FirebaseMessagingService() {
             )
         }
 
+        val notifId = (riderName + rideName).hashCode()
         val notification = NotificationCompat.Builder(this, "CHANNEL_CONVOY")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(getString(R.string.notif_rider_joined_title))
             .setContentText(getString(R.string.notif_rider_joined_desc, riderName, rideName))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(mainActivityTapIntent(notifId))
             .setAutoCancel(true)
             .build()
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify((riderName + rideName).hashCode(), notification)
+        nm.notify(notifId, notification)
     }
 
     private fun handleEmergency(data: Map<String, String>) {

@@ -58,6 +58,9 @@ open class VoiceForegroundService : Service() {
     @Inject
     lateinit var serviceWatchdog: ServiceWatchdog
 
+    @Inject
+    lateinit var offlineRoomEnginePort: dagger.Lazy<com.ridervoice.engine.OfflineRoomEnginePort>
+
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val channelId = "tactical_voice_channel"
     private val notificationId = 1
@@ -67,6 +70,15 @@ open class VoiceForegroundService : Service() {
     private var currentConvoyState: String = "Connecting..."
     private var currentActiveSpeaker: String = "Nobody"
     private var isMuted: Boolean = false
+    private var isOfflineActive: Boolean = false
+
+    private fun isOfflineEngineCurrentlyActive(): Boolean = runCatching {
+        if (::offlineRoomEnginePort.isInitialized) {
+            offlineRoomEnginePort.get().isOfflineEngineActive.value
+        } else {
+            false
+        }
+    }.getOrDefault(false)
 
     private var updateJob: Job? = null
 
@@ -126,18 +138,51 @@ open class VoiceForegroundService : Service() {
             return
         }
 
-        // Manage connection state updates and wake lock
+        // Manage connection state updates and wake lock (online + offline mesh)
         serviceScope.launch {
-            liveKitManager.connectionState.collectLatest { state ->
-                currentConvoyState = when (state) {
-                    ConnectionState.CONNECTED -> getString(R.string.notif_convoy_live)
-                    ConnectionState.CONNECTING -> getString(R.string.notif_convoy_connecting)
-                    ConnectionState.RECONNECTING -> getString(R.string.notif_convoy_reconnecting)
-                    ConnectionState.FAILED -> getString(R.string.notif_convoy_failed)
-                    ConnectionState.DISCONNECTED -> getString(R.string.notif_convoy_disconnected)
+            val offlineFlow = if (::offlineRoomEnginePort.isInitialized) {
+                offlineRoomEnginePort.get().isOfflineEngineActive
+            } else {
+                kotlinx.coroutines.flow.MutableStateFlow(false)
+            }
+            combine(liveKitManager.connectionState, offlineFlow) { state, offlineActive ->
+                Pair(state, offlineActive)
+            }.collectLatest { (state, offlineActive) ->
+                isOfflineActive = offlineActive
+                currentConvoyState = if (offlineActive) {
+                    getString(R.string.notif_convoy_offline_mesh)
+                } else {
+                    when (state) {
+                        ConnectionState.CONNECTED -> getString(R.string.notif_convoy_live)
+                        ConnectionState.CONNECTING -> getString(R.string.notif_convoy_connecting)
+                        ConnectionState.RECONNECTING -> getString(R.string.notif_convoy_reconnecting)
+                        ConnectionState.FAILED -> getString(R.string.notif_convoy_failed)
+                        ConnectionState.DISCONNECTED -> getString(R.string.notif_convoy_disconnected)
+                    }
                 }
-                updateWakeLock(state)
+                updateWakeLock(state, offlineActive)
                 debouncedUpdateNotification()
+            }
+        }
+
+        serviceScope.launch {
+            val offlineFlow = if (::offlineRoomEnginePort.isInitialized) {
+                offlineRoomEnginePort.get().isOfflineEngineActive
+            } else {
+                kotlinx.coroutines.flow.MutableStateFlow(false)
+            }
+            val offlineMutedFlow = if (::offlineRoomEnginePort.isInitialized) {
+                offlineRoomEnginePort.get().userMuted
+            } else {
+                kotlinx.coroutines.flow.MutableStateFlow(false)
+            }
+            combine(liveKitManager.isUserMuted, offlineMutedFlow, offlineFlow) { onlineMuted, offlineMuted, offlineActive ->
+                if (offlineActive) offlineMuted else onlineMuted
+            }.collectLatest { muted ->
+                if (isMuted != muted) {
+                    isMuted = muted
+                    debouncedUpdateNotification()
+                }
             }
         }
 
@@ -208,8 +253,14 @@ open class VoiceForegroundService : Service() {
                 return START_NOT_STICKY
             }
             "ACTION_MUTE" -> {
-                isMuted = !liveKitManager.isUserMuted.value
-                liveKitManager.setUserMuted(isMuted)
+                if (isOfflineEngineCurrentlyActive()) {
+                    val port = offlineRoomEnginePort.get()
+                    isMuted = !port.userMuted.value
+                    port.setUserMuted(isMuted)
+                } else {
+                    isMuted = !liveKitManager.isUserMuted.value
+                    liveKitManager.setUserMuted(isMuted)
+                }
                 updateNotificationImmediate()
             }
             "ACTION_REFRESH_TYPES" -> {
@@ -227,7 +278,20 @@ open class VoiceForegroundService : Service() {
                 }
             } else {
                 serviceScope.launch {
-                    activeRideRepository.ensureFreshToken()
+                    val tokenResult = activeRideRepository.ensureFreshToken()
+                    if (tokenResult.isSuccess) {
+                        val currentRide = activeRideRepository.state.value ?: active
+                        val effectiveUrl = currentRide.livekitUrl?.takeIf { it.isNotBlank() }
+                            ?: com.ridervoice.utils.Constants.LIVEKIT_URL
+                        runCatching {
+                            liveKitManager.connect(
+                                url = effectiveUrl,
+                                roomId = currentRide.roomId,
+                                tokenProvider = { activeRideRepository.ensureFreshToken().getOrThrow() },
+                                expectedLkRoomName = currentRide.lkRoomName
+                            )
+                        }
+                    }
                 }
             }
         } else if (intent.action != "ACTION_STOP_SERVICE") {
@@ -263,8 +327,8 @@ open class VoiceForegroundService : Service() {
         }
     }
 
-    private fun updateWakeLock(state: ConnectionState) {
-        val shouldHold = state == ConnectionState.CONNECTED || state == ConnectionState.RECONNECTING
+    private fun updateWakeLock(state: ConnectionState, offlineActive: Boolean = isOfflineActive) {
+        val shouldHold = offlineActive || state == ConnectionState.CONNECTED || state == ConnectionState.RECONNECTING
         if (shouldHold) {
             if (wakeLock == null) {
                 try {
@@ -370,14 +434,9 @@ open class VoiceForegroundService : Service() {
         expandedViews.setImageViewResource(R.id.btn_mute_expanded, muteIcon)
 
         val muteIntent = PendingIntent.getService(this, 1, Intent(this, VoiceForegroundService::class.java).apply { action = "ACTION_MUTE" }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val pingIntent = PendingIntent.getService(this, 2, Intent(this, VoiceForegroundService::class.java).apply { action = "ACTION_PING" }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val hazardIntent = PendingIntent.getService(this, 3, Intent(this, VoiceForegroundService::class.java).apply { action = "ACTION_HAZARD" }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
         collapsedViews.setOnClickPendingIntent(R.id.btn_mute, muteIntent)
-
         expandedViews.setOnClickPendingIntent(R.id.btn_mute_expanded, muteIntent)
-        expandedViews.setOnClickPendingIntent(R.id.btn_ping, pingIntent)
-        expandedViews.setOnClickPendingIntent(R.id.btn_hazard, hazardIntent)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)

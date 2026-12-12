@@ -111,15 +111,17 @@ class NotificationService {
         await Promise.allSettled(userIds.map(uid => this.sendToUser(uid, payload)))
     }
 
-    async sendInviteAccepted(riderName, inviterId, roomName, riderCallsign = null) {
+    async sendInviteAccepted(riderName, inviterId, roomName, riderCallsign = null, extra = {}) {
         const displayName = riderCallsign || riderName
+        // Data-only high-priority FCM so FcmService.onMessageReceived() always updates live
+        // lobby state even when the app is backgrounded/killed (WP-20).
         await this.sendToUser(inviterId, {
-            notification: {
-                title: 'Invite accepted',
-                body: `${displayName} joined ${roomName}`
-            },
             data: {
                 type: 'INVITE_ACCEPTED',
+                title: 'Invite accepted',
+                body: `${displayName} joined ${roomName}`,
+                inviteId: String(extra.inviteId || ''),
+                roomId: String(extra.roomId || ''),
                 riderName: String(displayName),
                 callsign: String(displayName),
                 roomName: String(roomName),

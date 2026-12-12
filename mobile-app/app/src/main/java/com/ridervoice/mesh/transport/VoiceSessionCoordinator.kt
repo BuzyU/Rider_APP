@@ -46,7 +46,8 @@ class VoiceSessionCoordinator(
     val secretProvider: OfflineSecretProvider = NullOfflineSecretProvider(),
     private val clock: () -> Long = { System.currentTimeMillis() },
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val verifyLiveKitQuietTimeoutMs: Long = 2_000L
+    private val verifyLiveKitQuietTimeoutMs: Long = 2_000L,
+    private val onAnnouncement: ((com.ridervoice.announcements.AnnouncementEvent, Boolean) -> Unit)? = null
 ) {
     private val exceptionHandler = CoroutineExceptionHandler { _, exception ->
         if (exception is CancellationException) throw exception
@@ -197,6 +198,10 @@ class VoiceSessionCoordinator(
                 runCatchingCancellable { meshTransport.setMicrophoneEnabled(true) }
             }
             committed = true
+            onAnnouncement?.invoke(
+                com.ridervoice.announcements.AnnouncementEvent.SwitchedToOffline,
+                priorDeafened
+            )
             true
         } finally {
             if (!committed) withContext(NonCancellable) { rollbackToLiveKit() }
@@ -300,6 +305,10 @@ class VoiceSessionCoordinator(
             _activeKind.value = PeerTransportKind.ONLINE_LIVEKIT
             _activeTransport.value = liveKitTransport
             committed = true
+            onAnnouncement?.invoke(
+                com.ridervoice.announcements.AnnouncementEvent.SwitchedToOnline,
+                meshDeafened == true
+            )
             true
         } finally {
             if (!committed) withContext(NonCancellable) { rollbackToMesh() }

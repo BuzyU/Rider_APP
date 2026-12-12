@@ -264,7 +264,9 @@ router.post('/respond', async (req, res, next) => {
                     inviterId: invite.inviterId,
                     roomName,
                     inviteeEmail: req.user.email,
-                    inviteeName: invitee?.displayName || req.user.name
+                    inviteeName: invitee?.displayName || req.user.name,
+                    inviteId: invite.id,
+                    roomId: roomId || invite.roomId
                 })
                 inviteEventHub.publish(inviteeId, 'INVITE_ACCEPTED', {
                     inviteId: invite.id,
@@ -292,7 +294,7 @@ router.post('/respond', async (req, res, next) => {
         // DECLINED
         const invite = typeof prisma.rideInvite?.findUnique === 'function' ? await prisma.rideInvite.findUnique({
             where: { id: inviteId },
-            select: { id: true, inviteeId: true, status: true, roomId: true, room: { select: { name: true, status: true } } }
+            select: { id: true, inviterId: true, inviteeId: true, status: true, roomId: true, room: { select: { name: true, status: true } } }
         }).catch(() => null) : null
 
         if (!invite || invite.inviteeId !== inviteeId) {
@@ -318,6 +320,14 @@ router.post('/respond', async (req, res, next) => {
             roomId: invite.roomId,
             roomName: invite.room?.name || null
         })
+        if (invite.inviterId && invite.inviterId !== inviteeId) {
+            inviteEventHub.publish(invite.inviterId, 'INVITE_DECLINED', {
+                inviteId: invite.id,
+                roomId: invite.roomId,
+                roomName: invite.room?.name || null,
+                inviteeId
+            })
+        }
 
         res.json(updated)
     } catch (error) {

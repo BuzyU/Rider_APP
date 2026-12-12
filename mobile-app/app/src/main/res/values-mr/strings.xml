@@ -1064,4 +1064,5 @@
     <string name="sos_incoming_rider_fallback">एक रायडर</string>
     <string name="room_duplicate_identity_notice">दुसऱ्या डिव्हाइसवर साइन इन झाले. या काफिल्यातून डिस्कनेक्ट होत आहे.</string>
     <string name="mesh_api_26_28_notice">Android 8–9 डिव्हाइस केवळ स्थानिक Wi-Fi/हॉटस्पॉट मेश वापरतात. पीअर-टू-पीअर BLE आणि Wi-Fi Aware साठी Android 10+ आवश्यक आहे.</string>
+    <string name="notif_convoy_offline_mesh">ताफा सक्रिय (ऑफलाइन मेश)</string>
 </resources>

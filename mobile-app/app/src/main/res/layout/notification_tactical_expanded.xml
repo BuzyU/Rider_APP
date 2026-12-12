@@ -53,25 +53,6 @@
         android:gravity="center"
         android:layout_marginTop="8dp">
 
-        <Button
-            android:id="@+id/btn_ping"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:layout_marginEnd="4dp"
-            android:text="Ping"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btn_hazard"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:layout_marginEnd="4dp"
-            android:text="Hazard"
-            android:textSize="12sp"
-            android:textColor="#FF5252" />
-
         <ImageButton
             android:id="@+id/btn_mute_expanded"
             android:layout_width="0dp"

@@ -887,12 +887,18 @@ router.post('/join-code', joinLimiter, async (req, res, next) => {
         const tokenResult = await joinWithCode(joinCode, req.user)
         res.json(tokenResult)
     } catch (error) {
-        recordFailedJoinCode(ip)
-        recordFailedJoinCode(`${ip}:${uid}`)
         if (error instanceof ResolverError) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         if (error.status) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         next(error)
@@ -927,12 +933,18 @@ router.post('/join', joinLimiter, async (req, res, next) => {
         }
         res.json(result)
     } catch (error) {
-        recordFailedJoinCode(ip)
-        recordFailedJoinCode(`${ip}:${uid}`)
         if (error instanceof ResolverError) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         if (error.status) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         next(error)

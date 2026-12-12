@@ -14,8 +14,8 @@
 'use strict'
 
 const prisma = require('../db')
-const { resolveRoom, resolverError, invalidateRoom } = require('./roomResolver')
-const { selfJoin, isMember, notifyJoined } = require('./membershipService')
+const { resolveRoom, resolverError, invalidateRoom, isMember } = require('./roomResolver')
+const { selfJoin, notifyJoined } = require('./membershipService')
 const { issueRoomToken } = require('./tokenService')
 
 function extractCleanToken(input) {

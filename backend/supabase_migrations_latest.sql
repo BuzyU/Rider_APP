@@ -1,4 +1,6 @@
 -- ==============================================================================
+-- DEPRECATED (NON-CANONICAL): Prisma migrations under backend/prisma/migrations/
+-- are now the single authoritative source of truth (`npx prisma migrate deploy`).
 -- RIDER VOICE DATABASE UPDATE SCRIPT FOR SUPABASE (IDEMPOTENT / SAFE TO RE-RUN)
 -- ==============================================================================
 -- Run this entire script in the Supabase SQL Editor:

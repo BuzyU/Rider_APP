@@ -173,11 +173,74 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
                     new Promise(resolve => setTimeout(resolve, 2000))
                 ])
             } catch (e) {}
-            if (process.platform === 'win32') {
-                try {
-                    require('child_process').execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' })
-                } catch (_) {}
+            try {
+                if (fs.existsSync(testDataDir)) {
+                    fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+                }
+            } catch (_) {}
+        }
+    })
+
+    it('WP-23: npx prisma migrate deploy succeeds on a completely blank DB and is idempotent with zero drift', { timeout: 120000 }, async () => {
+        const testPort = 5445
+        const testDataDir = path.join(__dirname, '../.pg_data_blank_deploy_test')
+        const pg = new EmbeddedPostgres({
+            databaseDir: testDataDir,
+            user: 'postgres',
+            password: 'password',
+            port: testPort,
+            persistent: false
+        })
+
+        try {
+            if (fs.existsSync(testDataDir)) {
+                fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
             }
+            await pg.initialise()
+            await pg.start()
+            await pg.createDatabase('ridervoice_blank')
+
+            const blankUrl = `postgresql://postgres:password@localhost:${testPort}/ridervoice_blank`
+            const env = { ...process.env, DATABASE_URL: blankUrl, DIRECT_URL: blankUrl }
+
+            // 1. Deploy all migrations from scratch on a completely empty database (no manual SQL replay)
+            const firstDeploy = execSync('npx prisma migrate deploy', {
+                cwd: path.join(__dirname, '..'),
+                encoding: 'utf8',
+                env
+            })
+            assert.match(firstDeploy, /migrations have been successfully applied|All migrations have been successfully applied/i)
+
+            // 2. Re-running migrate deploy must be cleanly idempotent
+            const secondDeploy = execSync('npx prisma migrate deploy', {
+                cwd: path.join(__dirname, '..'),
+                encoding: 'utf8',
+                env
+            })
+            assert.match(secondDeploy, /No pending migrations to apply/i)
+
+            // 3. Diff blank-deployed DB against schema.prisma -> zero drift
+            const diffOutput = execSync(`npx prisma migrate diff --from-url "${blankUrl}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
+                cwd: path.join(__dirname, '..'),
+                encoding: 'utf8',
+                env
+            })
+            assert.ok(
+                diffOutput.includes('No difference detected') || diffOutput.trim() === '',
+                `Blank migrate deploy must produce zero schema drift. Diff: ${diffOutput}`
+            )
+        } finally {
+            try {
+                await Promise.race([
+                    pg.stop(),
+                    new Promise(resolve => setTimeout(resolve, 2000))
+                ])
+            } catch (_) {}
+            try {
+                if (fs.existsSync(testDataDir)) {
+                    fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+                }
+            } catch (_) {}
         }
     })
 })

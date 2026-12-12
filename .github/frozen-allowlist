@@ -63,3 +63,17 @@ backend/test/diagnostics_wp22.test.js
 mobile-app/app/src/main/java/com/ridervoice/diagnostics/upload/DiagnosticUploadManager.kt
 mobile-app/app/src/main/java/com/ridervoice/diagnostics/collector/NetworkDiagnosticsCollector.kt
 mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/dao/DiagOutboxDao.kt
+backend/scripts/preflight.js
+backend/src/config/firebaseAdmin.js
+backend/Dockerfile
+backend/supabase_schema.sql
+backend/test/migrations.test.js
+backend/prisma/migrations/00000000_init_baseline/migration.sql
+backend/prisma/migrations/20260906_add_emergency_alert/migration.sql
+backend/prisma/migrations/20260906_add_room_name_to_ride_session/migration.sql
+backend/prisma/migrations/20261025_add_lk_room_name/migration.sql
+backend/prisma/migrations/20261111_add_offline_backup_code/migration.sql
+backend/prisma/migrations/20261113_add_last_lobby_poll_at/migration.sql
+backend/prisma/migrations/20261113_add_offline_mesh_gate/migration.sql
+backend/prisma/migrations/20261113_add_sos_client_alert_id/migration.sql
+backend/prisma/migrations/20260908_add_room_join_tokens_and_removed_status/migration.sql

@@ -1,3 +1,2 @@
 -- AlterTable
-ALTER TABLE "RideInvite" ADD COLUMN "lastLobbyPollAt" TIMESTAMP(3);
-
+ALTER TABLE "RideInvite" ADD COLUMN IF NOT EXISTS "lastLobbyPollAt" TIMESTAMP(3);

@@ -716,7 +716,9 @@ describe('WP-142: Schema Drift, Re-validation, Sticky Flag & Authoritative SQL',
         const origUserUpsert = prisma.user.upsert
         process.env.NODE_ENV = 'production'
         cacheService.clear()
-        cacheService.set('auth_token:prod_sos_token', { uid: 'sos_u1', email: 'sos@test.com', name: 'SOS Rider' }, 60_000)
+        const crypto = require('crypto')
+        const hashedSosTokenKey = `auth_token:${crypto.createHash('sha256').update('prod_sos_token').digest('hex')}`
+        cacheService.set(hashedSosTokenKey, { uid: 'sos_u1', email: 'sos@test.com', name: 'SOS Rider' }, 60_000)
         prisma.user.upsert = async () => ({ id: 'sos_u1', email: 'sos@test.com', displayName: 'SOS Rider' })
         healthRoute.setSchemaHealth(false, { structuralOk: false, missing: ['Room.offlineBackupCode'] })
 

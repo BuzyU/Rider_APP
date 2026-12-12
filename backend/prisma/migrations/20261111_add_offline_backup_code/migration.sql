@@ -1,3 +1,2 @@
 -- AlterTable
-ALTER TABLE "Room" ADD COLUMN "offlineBackupCode" TEXT;
-
+ALTER TABLE "Room" ADD COLUMN IF NOT EXISTS "offlineBackupCode" TEXT;

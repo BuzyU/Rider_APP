@@ -714,7 +714,7 @@ class RoomViewModel private constructor(
         is AudioDevice.BluetoothSco -> OfflineAudioRouteChoice.BLUETOOTH
         is AudioDevice.WiredHeadset, is AudioDevice.UsbAudio -> OfflineAudioRouteChoice.WIRED
         is AudioDevice.Earpiece -> OfflineAudioRouteChoice.EARPIECE
-        is AudioDevice.Speakerphone -> OfflineAudioRouteChoice.SPEAKER
+        is AudioDevice.Speakerphone, is AudioDevice.Unknown -> OfflineAudioRouteChoice.SPEAKER
     }
 
     private fun mapRouteStringToMeshRoute(routeType: String): OfflineAudioRouteChoice = when (routeType.uppercase()) {

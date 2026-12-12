@@ -17,7 +17,8 @@ data class RoutingDecision(
     val state: RoutingState,
     val activeDevice: CandidateDevice,
     val requiresRepublish: Boolean = false,
-    val note: String = ""
+    val note: String = "",
+    val ignored: Boolean = false
 )
 
 /**
@@ -116,7 +117,8 @@ class AudioRouteDecisionEngine(
             state = currentState,
             activeDevice = currentActiveDevice,
             requiresRepublish = false,
-            note = "Ignored confirmation for id=$activeDeviceId in state $currentState"
+            note = "Ignored confirmation for id=$activeDeviceId in state $currentState",
+            ignored = true
         )
     }
 

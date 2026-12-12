@@ -518,6 +518,7 @@ class AudioDeviceRouter(
     }
 
     fun onCommunicationDeviceChanged(device: AudioDeviceDescriptor?) {
+        if (!isStarted) return
         Log.d(TAG, "Communication device changed event: ${device?.productName} (id=${device?.id}, type=${device?.type})")
         if (device != null) {
             _routedOutput.value = RoutedDeviceInfo(
@@ -526,6 +527,13 @@ class AudioDeviceRouter(
                 productName = device.productName
             )
             val decision = decisionEngine.confirm(device.id)
+            if (decision.ignored) {
+                if (decision.state == RoutingState.CONFIRMED && device.id != decision.activeDevice.id) {
+                    Log.w(TAG, "OS switched away from confirmed route (id=${decision.activeDevice.id}) to stray device ${device.productName} (type=${device.type}); re-evaluating")
+                    scheduleReEvaluate(isBluetooth = isBluetoothDeviceType(device.type))
+                }
+                return
+            }
             if (decision.state == RoutingState.CONFIRMED) {
                 handleConfirmedDecision(decision, device)
             }
@@ -593,7 +601,10 @@ class AudioDeviceRouter(
         }
     }
 
-    private fun mapDescriptorToAudioDevice(desc: AudioDeviceDescriptor): AudioDevice {
+    internal fun mapDescriptorToAudioDevice(desc: AudioDeviceDescriptor): AudioDevice {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && desc.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+            return AudioDevice.BluetoothSco(desc.productName)
+        }
         return when (desc.type) {
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
             AudioDeviceInfo.TYPE_BLE_HEADSET,
@@ -603,7 +614,8 @@ class AudioDeviceRouter(
             AudioDeviceInfo.TYPE_USB_HEADSET,
             AudioDeviceInfo.TYPE_USB_DEVICE -> AudioDevice.UsbAudio
             AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioDevice.Speakerphone
-            else -> AudioDevice.BluetoothSco(desc.productName)
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> AudioDevice.Earpiece
+            else -> AudioDevice.Unknown(desc.productName)
         }
     }
 
@@ -679,6 +691,7 @@ sealed class AudioDevice {
     object UsbAudio : AudioDevice()
     object Earpiece : AudioDevice()
     object Speakerphone : AudioDevice()
+    data class Unknown(val deviceName: String = "Unknown audio") : AudioDevice()
 
     fun displayName(): String = when (this) {
         is BluetoothSco -> deviceName
@@ -686,6 +699,7 @@ sealed class AudioDevice {
         is UsbAudio     -> "USB audio"
         is Earpiece     -> "Built-in earpiece"
         is Speakerphone -> "Phone speaker"
+        is Unknown      -> deviceName
     }
 
     fun isHandsFree(): Boolean = this is BluetoothSco || this is WiredHeadset || this is UsbAudio

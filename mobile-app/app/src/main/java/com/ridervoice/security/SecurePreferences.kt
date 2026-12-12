@@ -11,15 +11,47 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-open class SecurePreferences(private val context: Context? = null) {
+open class SecurePreferences internal constructor(
+    private val context: Context? = null,
+    encryptedPrefsFactory: ((Context) -> SharedPreferences)? = null
+) {
+
+    constructor(context: Context? = null) : this(context, null)
 
     private val memoryStore = mutableMapOf<String, Any?>()
-    private val prefs: SharedPreferences? = context?.let { createSafePreferences(it) }
+    private val displayPrefs: SharedPreferences? = context?.let {
+        runCatching { it.getSharedPreferences(DISPLAY_PREFS_FILE, Context.MODE_PRIVATE) }.getOrNull()
+    }
+    private val _keystoreRecoveryRequired: Boolean
+    private val prefs: SharedPreferences?
+
+    val keystoreRecoveryRequired: Boolean
+        get() = _keystoreRecoveryRequired
+
+    init {
+        if (context == null) {
+            prefs = null
+            _keystoreRecoveryRequired = false
+        } else {
+            val resolved = createSafePreferences(
+                context = context,
+                factory = encryptedPrefsFactory ?: ::createEncryptedPrefs
+            )
+            prefs = resolved
+            _keystoreRecoveryRequired = (resolved == null)
+            // Seed non-sensitive display prefs for fast attachBaseContext() reads on upgrade
+            syncDisplayPrefsFromPrimary()
+            // Keep EmergencyNumbers cached country in sync with singleton SecurePreferences
+            com.ridervoice.utils.EmergencyNumbers.updateCachedCountry(getEmergencyCountry())
+        }
+    }
 
     companion object {
         private const val TAG = "SecurePreferences"
         private const val PREFS_FILE = "secure_prefs"
-        private const val FALLBACK_PREFS_FILE = "secure_prefs_unencrypted_fallback"
+        private const val LEGACY_PLAINTEXT_FALLBACK_FILE = "secure_prefs_unencrypted_fallback"
+        const val DISPLAY_PREFS_FILE = "rv_display_prefs"
+        const val KEY_DARK_THEME_ENABLED = "dark_theme_enabled"
         const val KEY_NETWORK_DIAGNOSTICS = "network_diagnostics_enabled"
         const val KEY_SHARE_DIAGNOSTICS_HOST_ENABLED = "share_diagnostics_host_enabled"
         const val KEY_DIAGNOSTICS_CONSENT_SHOWN = "diagnostics_consent_shown"
@@ -34,16 +66,42 @@ open class SecurePreferences(private val context: Context? = null) {
         const val KEY_ANNOUNCEMENTS_CAT_NAVIGATION = "announcements_cat_navigation"
         const val KEY_ANNOUNCEMENTS_CAT_SYSTEM = "announcements_cat_system"
 
-        private fun createSafePreferences(context: Context): SharedPreferences {
+        /**
+         * Fast, non-sensitive display preference reads safe to call in Activity.attachBaseContext()
+         * and Activity.onCreate() without touching AndroidKeyStore or EncryptedSharedPreferences.
+         */
+        fun readAppLanguageFast(context: Context): String {
+            return runCatching {
+                context.getSharedPreferences(DISPLAY_PREFS_FILE, Context.MODE_PRIVATE)
+                    .getString(KEY_APP_LANGUAGE, "system") ?: "system"
+            }.getOrDefault("system")
+        }
+
+        fun readDarkThemeFast(context: Context): Boolean {
+            return runCatching {
+                context.getSharedPreferences(DISPLAY_PREFS_FILE, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_DARK_THEME_ENABLED, false)
+            }.getOrDefault(false)
+        }
+
+        private fun createSafePreferences(
+            context: Context,
+            factory: (Context) -> SharedPreferences
+        ): SharedPreferences? {
+            // Proactively purge any legacy plaintext fallback file created by older app versions.
+            purgeLegacyPlaintextFallback(context)
             return try {
-                createEncryptedPrefs(context)
+                factory(context)
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to initialize EncryptedSharedPreferences. Attempting self-healing recovery: ${e.message}", e)
                 try {
                     // Self-healing step 1: Delete corrupted preferences file
-                    val prefsFile = File(context.filesDir.parent, "shared_prefs/${PREFS_FILE}.xml")
-                    if (prefsFile.exists()) {
-                        prefsFile.delete()
+                    val parentDir = context.filesDir?.parentFile
+                    if (parentDir != null) {
+                        val prefsFile = File(parentDir, "shared_prefs/${PREFS_FILE}.xml")
+                        if (prefsFile.exists()) {
+                            prefsFile.delete()
+                        }
                     }
 
                     // Self-healing step 2: Clear AndroidKeyStore master key entry if accessible
@@ -55,10 +113,26 @@ open class SecurePreferences(private val context: Context? = null) {
                         Log.w(TAG, "Could not delete MasterKey from KeyStore: ${keystoreEx.message}")
                     }
 
-                    createEncryptedPrefs(context)
+                    factory(context)
                 } catch (recoveryEx: Throwable) {
-                    Log.e(TAG, "Self-healing recovery failed. Falling back to standard SharedPreferences: ${recoveryEx.message}", recoveryEx)
-                    context.getSharedPreferences(FALLBACK_PREFS_FILE, Context.MODE_PRIVATE)
+                    // Fail closed: NEVER write tokens/secrets to plaintext SharedPreferences.
+                    // Keep session ephemeral in memoryStore and flag re-login/recovery.
+                    Log.e(
+                        TAG,
+                        "EncryptedSharedPreferences recovery failed; failing closed to ephemeral in-memory session (re-login required): ${recoveryEx.message}",
+                        recoveryEx
+                    )
+                    null
+                }
+            }
+        }
+
+        private fun purgeLegacyPlaintextFallback(context: Context) {
+            runCatching {
+                val parentDir = context.filesDir?.parentFile ?: return
+                val legacyFile = File(parentDir, "shared_prefs/${LEGACY_PLAINTEXT_FALLBACK_FILE}.xml")
+                if (legacyFile.exists()) {
+                    legacyFile.delete()
                 }
             }
         }
@@ -75,6 +149,32 @@ open class SecurePreferences(private val context: Context? = null) {
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
+        }
+    }
+
+    private fun syncDisplayPrefsFromPrimary() {
+        val dp = displayPrefs ?: return
+        runCatching {
+            val editor = dp.edit()
+            if (!dp.contains(KEY_APP_LANGUAGE)) {
+                editor.putString(KEY_APP_LANGUAGE, getAppLanguage())
+            }
+            if (!dp.contains(KEY_DARK_THEME_ENABLED)) {
+                editor.putBoolean(KEY_DARK_THEME_ENABLED, getBoolean(KEY_DARK_THEME_ENABLED, false))
+            }
+            editor.apply()
+        }
+    }
+
+    private fun mirrorDisplayPreference(key: String, value: Any?) {
+        val dp = displayPrefs ?: return
+        when (key) {
+            KEY_APP_LANGUAGE -> if (value is String) {
+                runCatching { dp.edit().putString(KEY_APP_LANGUAGE, value).apply() }
+            }
+            KEY_DARK_THEME_ENABLED -> if (value is Boolean) {
+                runCatching { dp.edit().putBoolean(KEY_DARK_THEME_ENABLED, value).apply() }
+            }
         }
     }
 
@@ -130,6 +230,9 @@ open class SecurePreferences(private val context: Context? = null) {
             _networkDiagnosticsEnabled.value = isNetworkDiagnosticsEnabled()
             _shareDiagnosticsWhenHostEnabled.value = isShareDiagnosticsWhenHostEnabled()
             _appLanguage.value = getAppLanguage()
+            com.ridervoice.utils.EmergencyNumbers.updateCachedCountry(emergencyCountry)
+            mirrorDisplayPreference(KEY_APP_LANGUAGE, lang)
+            mirrorDisplayPreference(KEY_DARK_THEME_ENABLED, darkTheme)
             return
         }
         runCatching {
@@ -152,10 +255,14 @@ open class SecurePreferences(private val context: Context? = null) {
         _networkDiagnosticsEnabled.value = isNetworkDiagnosticsEnabled()
         _shareDiagnosticsWhenHostEnabled.value = isShareDiagnosticsWhenHostEnabled()
         _appLanguage.value = getAppLanguage()
+        com.ridervoice.utils.EmergencyNumbers.updateCachedCountry(emergencyCountry)
+        mirrorDisplayPreference(KEY_APP_LANGUAGE, lang)
+        mirrorDisplayPreference(KEY_DARK_THEME_ENABLED, darkTheme)
     }
 
     open fun saveEmergencyCountry(countryIso: String?) {
         val sanitized = countryIso?.takeIf { it.isNotBlank() }?.trim()?.uppercase()
+        com.ridervoice.utils.EmergencyNumbers.updateCachedCountry(sanitized)
         val p = prefs ?: run {
             if (sanitized == null) memoryStore.remove(KEY_EMERGENCY_COUNTRY)
             else memoryStore[KEY_EMERGENCY_COUNTRY] = sanitized
@@ -206,6 +313,7 @@ open class SecurePreferences(private val context: Context? = null) {
     }
 
     open fun saveString(key: String, value: String) {
+        mirrorDisplayPreference(key, value)
         val p = prefs ?: run { memoryStore[key] = value; return }
         runCatching { p.edit().putString(key, value).apply() }
     }
@@ -216,6 +324,7 @@ open class SecurePreferences(private val context: Context? = null) {
     }
 
     open fun saveBoolean(key: String, value: Boolean) {
+        mirrorDisplayPreference(key, value)
         val p = prefs ?: run { memoryStore[key] = value; return }
         runCatching { p.edit().putBoolean(key, value).apply() }
     }

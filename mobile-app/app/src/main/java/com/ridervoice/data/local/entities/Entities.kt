@@ -1,10 +1,15 @@
 package com.ridervoice.data.local.entities
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.util.UUID
 
-@Entity(tableName = "ride_sessions")
+@Entity(
+    tableName = "ride_sessions",
+    indices = [Index("startTime"), Index("isSynced")]
+)
 data class RideSessionEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     val roomName: String,
@@ -18,7 +23,7 @@ data class RideSessionEntity(
 
 @Entity(
     tableName = "raw_waypoints",
-    indices = [androidx.room.Index("sessionId"), androidx.room.Index("timestamp")]
+    indices = [Index("sessionId"), Index("timestamp")]
 )
 data class RawWaypointEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
@@ -32,7 +37,15 @@ data class RawWaypointEntity(
 
 @Entity(
     tableName = "convoy_events",
-    indices = [androidx.room.Index("sessionId"), androidx.room.Index("timestamp")]
+    foreignKeys = [
+        ForeignKey(
+            entity = RideSessionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sessionId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("sessionId"), Index("timestamp")]
 )
 data class ConvoyEventEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),

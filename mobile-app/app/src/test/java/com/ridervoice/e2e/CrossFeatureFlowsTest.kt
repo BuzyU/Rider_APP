@@ -98,6 +98,7 @@ class CrossFeatureFlowsTest {
             sessions.remove(sessionId)
             sessionsFlow.value = sessions.values.sortedByDescending { it.startTime }
         }
+        override suspend fun pruneOldSyncedSessions(cutoffTimestamp: Long): Int = 0
     }
 
     private class FakeEndToEndApi : ApiService {

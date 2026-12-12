@@ -106,3 +106,10 @@ web-app/src/components/HowItWorks.tsx
 web-app/src/components/WaitlistForm.tsx
 backend/src/routes/rideRoutes.js
 backend/test/ride_routes_wp25.test.js
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/DiagnosticsDatabase.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/di/DiagnosticsModule.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/entities/DiagOutboxEntity.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/entities/DiagSampleEntity.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/entities/DiagSessionEntity.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/dao/DiagSampleDao.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/dao/DiagSessionDao.kt

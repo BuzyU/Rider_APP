@@ -56,6 +56,7 @@ class RideRecorderTitleTest {
             sessions.remove(sessionId)
             flow.value = sessions.values.toList()
         }
+        override suspend fun pruneOldSyncedSessions(cutoffTimestamp: Long): Int = 0
     }
 
     private val testRoomUuid = "9fb15f96-ba3e-4e30-ac23-5a1234567890"

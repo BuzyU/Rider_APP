@@ -125,7 +125,8 @@ object AppModule {
     @Singleton
     fun provideOkHttpClient(
         @dagger.hilt.android.qualifiers.ApplicationContext context: android.content.Context,
-        appEvents: com.ridervoice.state.AppEvents
+        appEvents: com.ridervoice.state.AppEvents,
+        securePreferences: com.ridervoice.security.SecurePreferences
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
@@ -202,8 +203,11 @@ object AppModule {
                 val requestId = if (!existingReqId.isNullOrBlank()) existingReqId else java.util.UUID.randomUUID().toString()
                 requestBuilder.header("X-Request-Id", requestId)
 
-                // Part I3: X-Country header from EmergencyNumbers
-                val country = com.ridervoice.utils.EmergencyNumbers.resolve(context).countryIso ?: "IN"
+                // Part I3: X-Country header from EmergencyNumbers using injected singleton SecurePreferences
+                val country = com.ridervoice.utils.EmergencyNumbers.resolve(
+                    context = context,
+                    overrideIso = securePreferences.getEmergencyCountry()
+                ).countryIso ?: "IN"
                 requestBuilder.addHeader("X-Country", country)
 
                 val response = chain.proceed(requestBuilder.build())
@@ -243,9 +247,9 @@ object AppModule {
             "ridervoice_flight_recorder.db"
         ).addMigrations(
             com.ridervoice.data.local.RideDatabase.MIGRATION_1_2,
-            com.ridervoice.data.local.RideDatabase.MIGRATION_2_3
+            com.ridervoice.data.local.RideDatabase.MIGRATION_2_3,
+            com.ridervoice.data.local.RideDatabase.MIGRATION_3_4
         )
-            .fallbackToDestructiveMigration()
             .build()
     }
 

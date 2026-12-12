@@ -53,12 +53,15 @@ interface RideDao {
 
     @Query("DELETE FROM ride_sessions WHERE id = :sessionId")
     suspend fun deleteSession(sessionId: String)
+
+    @Query("DELETE FROM ride_sessions WHERE isSynced = 1 AND startTime < :cutoffTimestamp")
+    suspend fun pruneOldSyncedSessions(cutoffTimestamp: Long): Int
 }
 
 @Database(
     entities  = [RideSessionEntity::class, RawWaypointEntity::class, ConvoyEventEntity::class],
-    version   = 3,
-    exportSchema = false
+    version   = 4,
+    exportSchema = true
 )
 abstract class RideDatabase : RoomDatabase() {
     abstract fun rideDao(): RideDao
@@ -88,6 +91,32 @@ abstract class RideDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `notes` TEXT")
                 db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `privacyState` TEXT NOT NULL DEFAULT 'PRIVATE'")
+            }
+        }
+
+        /**
+         * Non-destructive migration from v3 to v4 adding CASCADE FK on `convoy_events(sessionId)`
+         * and secondary indexes on `ride_sessions(startTime, isSynced)`.
+         */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ride_sessions_startTime` ON `ride_sessions` (`startTime`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ride_sessions_isSynced` ON `ride_sessions` (`isSynced`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_raw_waypoints_sessionId` ON `raw_waypoints` (`sessionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_raw_waypoints_timestamp` ON `raw_waypoints` (`timestamp`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `convoy_events_new` (`id` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `eventType` TEXT NOT NULL, `lat` REAL NOT NULL, `lng` REAL NOT NULL, `timestamp` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`sessionId`) REFERENCES `ride_sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL(
+                    "INSERT INTO `convoy_events_new` (`id`, `sessionId`, `eventType`, `lat`, `lng`, `timestamp`) " +
+                        "SELECT `id`, `sessionId`, `eventType`, `lat`, `lng`, `timestamp` FROM `convoy_events` " +
+                        "WHERE `sessionId` IN (SELECT `id` FROM `ride_sessions`)"
+                )
+                db.execSQL("DROP TABLE `convoy_events`")
+                db.execSQL("ALTER TABLE `convoy_events_new` RENAME TO `convoy_events`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_convoy_events_sessionId` ON `convoy_events` (`sessionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_convoy_events_timestamp` ON `convoy_events` (`timestamp`)")
             }
         }
     }

@@ -33,4 +33,7 @@ interface DiagSessionDao {
 
     @Query("UPDATE diag_session SET state = :state WHERE localSessionId = :localSessionId")
     suspend fun updateState(localSessionId: String, state: String)
+
+    @Query("DELETE FROM diag_session WHERE state != 'ACTIVE' AND startedAt < :cutoffTimestamp")
+    suspend fun deleteOldSessions(cutoffTimestamp: Long): Int
 }

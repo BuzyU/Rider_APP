@@ -974,11 +974,15 @@ class MeshAutoSwitchManager(
         awareDiscoveryStartedMs = 0L
         wifiAwareLinkController.stop()
         bleChainLinkController.stop()
+        val endingSessionId = activeConvoyMembership?.sessionId
         val wasOffline = stateMachine.state.value != AutoSwitchState.ONLINE ||
             _localTransportState.value != LocalTransportState.ONLINE_ACTIVE ||
             coordinator.activeKind.value == PeerTransportKind.OFFLINE_MESH
         clearConvoySessionState()
         val keepStandalone = isStandaloneSessionActive()
+        if (!keepStandalone && endingSessionId != null) {
+            runCatching { convoyPersistence?.clear(endingSessionId) }
+        }
         val cleanupScope = if (scope.isActive) scope else CoroutineScope(SupervisorJob() + dispatcher)
         cleanupScope.launch(kotlinx.coroutines.NonCancellable) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {

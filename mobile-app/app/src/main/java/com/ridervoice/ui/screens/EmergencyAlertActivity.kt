@@ -65,16 +65,14 @@ class EmergencyAlertActivity : ComponentActivity() {
     }
 
     override fun attachBaseContext(newBase: Context) {
-        val prefs = com.ridervoice.security.SecurePreferences(newBase)
-        val lang = prefs.getAppLanguage()
+        val lang = com.ridervoice.security.SecurePreferences.readAppLanguageFast(newBase)
         val localized = com.ridervoice.utils.LocaleHelper.getLocalizedContext(newBase, lang)
         super.attachBaseContext(localized)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val initialDarkTheme = com.ridervoice.security.SecurePreferences(this)
-            .getBoolean("dark_theme_enabled", false)
+        val initialDarkTheme = com.ridervoice.security.SecurePreferences.readDarkThemeFast(this)
         applyRiderVoiceWindowChrome(initialDarkTheme)
         incidentClientAlertId = savedInstanceState?.getString("incident_client_alert_id")
             ?: java.util.UUID.randomUUID().toString()

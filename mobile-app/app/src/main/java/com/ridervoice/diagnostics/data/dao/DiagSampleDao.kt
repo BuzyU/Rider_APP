@@ -26,4 +26,7 @@ interface DiagSampleDao {
 
     @Query("DELETE FROM diag_sample WHERE localSessionId = :localSessionId")
     suspend fun deleteAllForSession(localSessionId: String)
+
+    @Query("DELETE FROM diag_sample WHERE createdAt < :cutoffTimestamp")
+    suspend fun deleteOld(cutoffTimestamp: Long): Int
 }

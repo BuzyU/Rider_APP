@@ -50,8 +50,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
-        val prefs = com.ridervoice.security.SecurePreferences(newBase)
-        val lang = prefs.getAppLanguage()
+        val lang = com.ridervoice.security.SecurePreferences.readAppLanguageFast(newBase)
         val localized = com.ridervoice.utils.LocaleHelper.getLocalizedContext(newBase, lang)
         super.attachBaseContext(localized)
     }

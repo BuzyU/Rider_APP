@@ -38,16 +38,14 @@ class RideInviteActivity : ComponentActivity() {
     @Inject lateinit var activeRideRepository: com.ridervoice.state.ActiveRideRepository
 
     override fun attachBaseContext(newBase: android.content.Context) {
-        val prefs = com.ridervoice.security.SecurePreferences(newBase)
-        val lang = prefs.getAppLanguage()
+        val lang = com.ridervoice.security.SecurePreferences.readAppLanguageFast(newBase)
         val localized = com.ridervoice.utils.LocaleHelper.getLocalizedContext(newBase, lang)
         super.attachBaseContext(localized)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val initialDarkTheme = com.ridervoice.security.SecurePreferences(this)
-            .getBoolean("dark_theme_enabled", false)
+        val initialDarkTheme = com.ridervoice.security.SecurePreferences.readDarkThemeFast(this)
         applyRiderVoiceWindowChrome(initialDarkTheme)
 
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {

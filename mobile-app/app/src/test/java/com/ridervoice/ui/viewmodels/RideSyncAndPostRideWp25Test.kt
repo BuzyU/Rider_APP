@@ -80,6 +80,7 @@ class RideSyncAndPostRideWp25Test {
             sessions.remove(sessionId)
             publish()
         }
+        override suspend fun pruneOldSyncedSessions(cutoffTimestamp: Long): Int = 0
     }
 
     @Test

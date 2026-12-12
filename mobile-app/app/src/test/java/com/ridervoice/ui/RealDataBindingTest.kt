@@ -59,6 +59,7 @@ class RealDataBindingTest {
         override suspend fun getMaxSpeed(sessionId: String): Float? = null
         override suspend fun getAllTimeMaxSpeed(): Float? = 20f
         override suspend fun deleteSession(sessionId: String) {}
+        override suspend fun pruneOldSyncedSessions(cutoffTimestamp: Long): Int = 0
     }
 
     @Test

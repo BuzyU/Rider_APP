@@ -19,14 +19,29 @@ import java.util.zip.CRC32
  * alongside Android [EncryptedSharedPreferences].
  */
 interface ConvoyKeyValueBackend {
+    val isUnavailable: Boolean get() = false
     fun getString(key: String): String?
     fun putStringSync(key: String, value: String): Boolean
+    fun putStringsSync(entries: Map<String, String>): Boolean {
+        for ((k, v) in entries) {
+            if (!putStringSync(k, v)) return false
+        }
+        return true
+    }
     fun removeSync(key: String): Boolean
     fun clearSync(): Boolean
 }
 
-class EncryptedPrefsConvoyBackend(context: Context) : ConvoyKeyValueBackend {
-    private val prefs: SharedPreferences? = createSafePrefs(context.applicationContext ?: context)
+class EncryptedPrefsConvoyBackend internal constructor(
+    context: Context,
+    prefsFactory: (Context) -> SharedPreferences = ::createPrefs
+) : ConvoyKeyValueBackend {
+    constructor(context: Context) : this(context, ::createPrefs)
+
+    private val prefs: SharedPreferences? = createSafePrefs(context.applicationContext ?: context, prefsFactory)
+
+    override val isUnavailable: Boolean
+        get() = prefs == null
 
     companion object {
         const val PREFS_NAME = "rvmesh_convoy_state"
@@ -45,10 +60,13 @@ class EncryptedPrefsConvoyBackend(context: Context) : ConvoyKeyValueBackend {
             )
         }
 
-        private fun createSafePrefs(context: Context): SharedPreferences? {
+        private fun createSafePrefs(
+            context: Context,
+            prefsFactory: (Context) -> SharedPreferences
+        ): SharedPreferences? {
             return try {
-                createPrefs(context)
-            } catch (_: Exception) {
+                prefsFactory(context)
+            } catch (_: Throwable) {
                 try {
                     val parent = context.filesDir?.parentFile
                     if (parent != null) {
@@ -60,8 +78,8 @@ class EncryptedPrefsConvoyBackend(context: Context) : ConvoyKeyValueBackend {
                         ks.load(null)
                         ks.deleteEntry(CONVOY_MASTER_KEY_ALIAS)
                     }
-                    createPrefs(context)
-                } catch (_: Exception) {
+                    prefsFactory(context)
+                } catch (_: Throwable) {
                     null
                 }
             }
@@ -78,6 +96,19 @@ class EncryptedPrefsConvoyBackend(context: Context) : ConvoyKeyValueBackend {
         prefs?.edit()?.putString(key, value)?.commit() ?: false
     } catch (_: Exception) {
         false
+    }
+
+    override fun putStringsSync(entries: Map<String, String>): Boolean {
+        return try {
+            val p = prefs ?: return false
+            val editor = p.edit()
+            for ((k, v) in entries) {
+                editor.putString(k, v)
+            }
+            editor.commit()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun removeSync(key: String): Boolean = try {
@@ -132,6 +163,19 @@ class EncryptedConvoyStateStore(
     private val lock = Any()
 
     override fun load(sessionId: UUID): PersistedConvoyState? = synchronized(lock) {
+        if (backend.isUnavailable) {
+            // KeyStore wipe / encrypted backend unavailable -> fail closed with generationUnknown = true
+            return PersistedConvoyState(
+                sessionId = sessionId,
+                membership = null,
+                acceptedDecision = null,
+                generationHighWater = 0L,
+                generationUnknown = true,
+                transitionTimestampsMs = emptyList(),
+                expiresAtMs = nowMs() + MeshConfig.SESSION_LIFETIME_MS,
+                lastLocalExecutionState = null
+            )
+        }
         val rawState = backend.getString(keyForState(sessionId))
         val rawMem = backend.getString(keyForMembership(sessionId))
         val membership = rawMem?.let { decodeMembership(sessionId, it) }
@@ -200,11 +244,13 @@ class EncryptedConvoyStateStore(
     }
 
     override fun saveSnapshot(state: PersistedConvoyState): Boolean = synchronized(lock) {
-        val okMem = state.membership?.let { mem ->
-            backend.putStringSync(keyForMembership(state.sessionId), encodeMembership(mem))
-        } ?: true
-        val okState = backend.putStringSync(keyForState(state.sessionId), encodeState(state))
-        okMem && okState
+        if (backend.isUnavailable) return false
+        val entries = LinkedHashMap<String, String>(2)
+        state.membership?.let { mem ->
+            entries[keyForMembership(state.sessionId)] = encodeMembership(mem)
+        }
+        entries[keyForState(state.sessionId)] = encodeState(state)
+        backend.putStringsSync(entries)
     }
 
     fun saveMembership(snapshot: ConvoyMembershipSnapshot): Boolean = synchronized(lock) {

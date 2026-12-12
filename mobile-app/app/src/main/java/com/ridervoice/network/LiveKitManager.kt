@@ -127,6 +127,7 @@ class LiveKitManager @Inject constructor(
 
     private val _removedFromConvoy = MutableStateFlow(false)
     val removedFromConvoy: StateFlow<Boolean> = _removedFromConvoy.asStateFlow()
+    val duplicateIdentity: kotlinx.coroutines.flow.SharedFlow<String> get() = appEvents.duplicateIdentity
 
     private val _roomFault = kotlinx.coroutines.flow.MutableSharedFlow<com.ridervoice.state.RoomFault>(replay = 0, extraBufferCapacity = 1)
     val roomFault: kotlinx.coroutines.flow.SharedFlow<com.ridervoice.state.RoomFault> = _roomFault.asSharedFlow()
@@ -1167,91 +1168,11 @@ class LiveKitManager @Inject constructor(
                 }
             }
             is RoomEvent.DataReceived -> {
-                try {
-                    val json = String(event.data, Charsets.UTF_8).trim()
-                    if (!json.startsWith("{")) return
-                    val obj = JSONObject(json)
-                    val type = obj.optString("type")
-
-                    when (type) {
-                        "CONVOY_ENDED" -> {
-                            val sender = event.participant
-                            val senderIdentity = sender?.identity?.value
-                            // Verify CONVOY_ENDED sender: server (sender == null) or room host
-                            val isServer = sender == null
-                            val currentRide = activeRideRepository.state.value
-                            val isHostSender = senderIdentity != null && (
-                                (room?.metadata?.contains(senderIdentity) == true) ||
-                                (currentRide?.isHost == true)
-                            )
-                            if (isServer || isHostSender) {
-                                _convoyEnded.value = true
-                                activeRideRepository.clear(ActiveRideRepository.ClearReason.ENDED_BY_HOST)
-                            } else {
-                                Log.w(TAG, "Dropping unauthorized CONVOY_ENDED from $senderIdentity")
-                            }
-                        }
-                        "HOST_TRANSFERRED" -> {
-                            val newHostId = obj.optString("newHostId")
-                            val currentUserId = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-                            val isHostNow = !newHostId.isNullOrBlank() && newHostId == currentUserId
-                            activeRideRepository.updateHost(isHostNow)
-                        }
-                        "SOS" -> {
-                            val alertId = obj.optString("alertId")
-                            if (alertId.isNotBlank() && processedAlertIds.add(alertId)) {
-                                val callsign = obj.optString("callsign", "A rider")
-                                val lat = if (obj.has("lat") && !obj.isNull("lat")) obj.optDouble("lat") else null
-                                val lng = if (obj.has("lng") && !obj.isNull("lng")) obj.optDouble("lng") else null
-                                _inRideSosAlert.value = InRideSosAlert(alertId, callsign, lat, lng, System.currentTimeMillis())
-                                voiceAnnouncementManager?.announce(
-                                    com.ridervoice.announcements.AnnouncementEvent.SosReceived(callsign),
-                                    isDeafened = _deafened.value
-                                )
-                            }
-                        }
-                        "SOS_CANCELLED" -> {
-                            val alertId = obj.optString("alertId")
-                            if (_inRideSosAlert.value?.alertId == alertId) {
-                                _inRideSosAlert.value = null
-                            }
-                        }
-                        "PING", "PONG" -> {
-                            handlePingPong(json, event.participant?.identity?.value)
-                        }
-                        "LOCATION", "RIDER_LOCATION" -> {
-                            val loc = gson.fromJson(json, RiderLocation::class.java)
-                            val peerId = event.participant?.identity?.value?.takeIf { it.isNotBlank() }
-                                ?: loc.riderId?.takeIf { it.isNotBlank() }
-                            if (peerId != null) {
-                                _remoteLocations.update { it + (peerId to loc.copy(riderId = peerId)) }
-                            }
-                        }
-                        "CONVOY_ROUTE" -> {
-                            val parsedRoute = parseConvoyRouteJson(obj)
-                            if (parsedRoute != null && parsedRoute.hasAnyRouteInfo) {
-                                _convoyRoute.update { existing -> existing?.mergeWith(parsedRoute) ?: parsedRoute }
-                                activeRideRepository.updateRoute(parsedRoute)
-                            }
-                        }
-                        else -> {
-                            if (event.topic == "rv-ping") {
-                                handlePingPong(json, event.participant?.identity?.value)
-                            } else if (event.topic == "location" || (obj.has("lat") && obj.has("lng")) || (obj.has("latitude") && obj.has("longitude"))) {
-                                val loc = gson.fromJson(json, RiderLocation::class.java)
-                                val peerId = event.participant?.identity?.value?.takeIf { it.isNotBlank() }
-                                    ?: loc.riderId?.takeIf { it.isNotBlank() }
-                                if (peerId != null) {
-                                    _remoteLocations.update { it + (peerId to loc.copy(riderId = peerId)) }
-                                }
-                            } else {
-                                Log.d(TAG, "Unhandled data message type: $type")
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Data parse error: ${e.message}")
-                }
+                handleDataReceivedPayload(
+                    data = event.data,
+                    senderIdentity = event.participant?.identity?.value,
+                    topic = event.topic
+                )
             }
             is RoomEvent.ActiveSpeakersChanged -> {
                 val speaker = event.speakers.firstOrNull()?.identity?.value
@@ -1674,6 +1595,108 @@ class LiveKitManager @Inject constructor(
             message.contains("not_found", ignoreCase = true) ||
             message.contains("does not exist", ignoreCase = true) ||
             message.contains("404", ignoreCase = true)
+    }
+
+    internal fun handleDataReceivedPayload(
+        data: ByteArray,
+        senderIdentity: String?,
+        topic: String? = null,
+        currentUserIdProvider: () -> String? = {
+            runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+        }
+    ) {
+        try {
+            val json = String(data, Charsets.UTF_8).trim()
+            if (!json.startsWith("{")) return
+            val obj = JSONObject(json)
+            val type = obj.optString("type")
+            val isServer = senderIdentity == null
+            val currentRide = activeRideRepository.state.value
+            val isVerifiedHostSender = !senderIdentity.isNullOrBlank() &&
+                !currentRide?.hostUserId.isNullOrBlank() &&
+                senderIdentity == currentRide?.hostUserId
+
+            when (type) {
+                "CONVOY_ENDED" -> {
+                    if (isServer || isVerifiedHostSender) {
+                        _convoyEnded.value = true
+                        activeRideRepository.clear(ActiveRideRepository.ClearReason.ENDED_BY_HOST)
+                    } else {
+                        Log.w(TAG, "Dropping unauthorized CONVOY_ENDED from $senderIdentity")
+                    }
+                }
+                "HOST_TRANSFERRED" -> {
+                    if (!isServer) {
+                        Log.w(TAG, "Dropping client-spoofed HOST_TRANSFERRED from $senderIdentity")
+                        return
+                    }
+                    val newHostId = obj.optString("newHostId")
+                    if (newHostId.isNotBlank()) {
+                        val currentUserId = currentUserIdProvider()
+                        val isHostNow = newHostId == currentUserId
+                        activeRideRepository.updateHost(isHostNow)
+                        activeRideRepository.updateHostUserId(newHostId)
+                    }
+                }
+                "SOS" -> {
+                    val alertId = obj.optString("alertId")
+                    if (alertId.isNotBlank() && processedAlertIds.add(alertId)) {
+                        val callsign = obj.optString("callsign", "A rider")
+                        val lat = if (obj.has("lat") && !obj.isNull("lat")) obj.optDouble("lat") else null
+                        val lng = if (obj.has("lng") && !obj.isNull("lng")) obj.optDouble("lng") else null
+                        _inRideSosAlert.value = InRideSosAlert(alertId, callsign, lat, lng, System.currentTimeMillis())
+                        voiceAnnouncementManager?.announce(
+                            com.ridervoice.announcements.AnnouncementEvent.SosReceived(callsign),
+                            isDeafened = _deafened.value
+                        )
+                    }
+                }
+                "SOS_CANCELLED" -> {
+                    val alertId = obj.optString("alertId")
+                    if (_inRideSosAlert.value?.alertId == alertId) {
+                        _inRideSosAlert.value = null
+                    }
+                }
+                "PING", "PONG" -> {
+                    handlePingPong(json, senderIdentity)
+                }
+                "LOCATION", "RIDER_LOCATION" -> {
+                    val loc = gson.fromJson(json, RiderLocation::class.java)
+                    val peerId = senderIdentity?.takeIf { it.isNotBlank() }
+                        ?: loc.riderId?.takeIf { it.isNotBlank() }
+                    if (peerId != null) {
+                        _remoteLocations.update { it + (peerId to loc.copy(riderId = peerId)) }
+                    }
+                }
+                "CONVOY_ROUTE" -> {
+                    if (isServer || isVerifiedHostSender) {
+                        val parsedRoute = parseConvoyRouteJson(obj)
+                        if (parsedRoute != null && parsedRoute.hasAnyRouteInfo) {
+                            _convoyRoute.update { existing -> existing?.mergeWith(parsedRoute) ?: parsedRoute }
+                            activeRideRepository.updateRoute(parsedRoute)
+                        }
+                    } else {
+                        Log.w(TAG, "Dropping unauthorized CONVOY_ROUTE from $senderIdentity")
+                    }
+                }
+                else -> {
+                    if (topic == "rv-ping") {
+                        handlePingPong(json, senderIdentity)
+                    } else if (topic == "location" || (obj.has("lat") && obj.has("lng")) || (obj.has("latitude") && obj.has("longitude"))) {
+                        val loc = gson.fromJson(json, RiderLocation::class.java)
+                        val peerId = senderIdentity?.takeIf { it.isNotBlank() }
+                            ?: loc.riderId?.takeIf { it.isNotBlank() }
+                        if (peerId != null) {
+                            _remoteLocations.update { it + (peerId to loc.copy(riderId = peerId)) }
+                        }
+                    } else {
+                        Log.d(TAG, "Unhandled data message type: $type")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Data parse error: ${e.message}")
+        }
     }
 
     fun broadcastSos(alertId: String, lat: Double?, lng: Double?, callsign: String) {

@@ -67,6 +67,7 @@ fun OfflineRoomScreen(
     val isPttActive by (micController?.pttHeld ?: voxBridge?.isPttActive ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
     val activeRoute by (meshTransport?.audioRoute ?: MutableStateFlow(AudioRoute.SPEAKER)).collectAsStateWithLifecycle()
     val transportDeafened by (meshTransport?.deafened ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
+    val incomingSos by (meshTransport?.incomingSosAlert ?: MutableStateFlow(null)).collectAsStateWithLifecycle()
 
     var localDeafened by remember { mutableStateOf(false) }
     val isDeafened = if (meshTransport != null) transportDeafened else localDeafened
@@ -147,6 +148,16 @@ fun OfflineRoomScreen(
                 onPttPressChange = { held ->
                     micController?.setPttPressed(held) ?: voxBridge?.setPttPressed(held)
                 },
+                onSosClick = if (meshTransport != null) {
+                    {
+                        meshTransport.sendSos(
+                            alertId = java.util.UUID.randomUUID().toString(),
+                            callsign = meshTransport.currentIdentity.displayName,
+                            lat = null,
+                            lng = null
+                        )
+                    }
+                } else null,
                 onLeave = onLeave
             )
         },
@@ -159,6 +170,20 @@ fun OfflineRoomScreen(
                 .padding(padding)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
+            val activeSos = incomingSos
+            if (activeSos != null) {
+                com.ridervoice.ui.screens.room.SosAlertBanner(
+                    alert = com.ridervoice.network.InRideSosAlert(
+                        alertId = activeSos.alertId,
+                        callsign = activeSos.callsign,
+                        lat = activeSos.lat,
+                        lng = activeSos.lng,
+                        timestamp = activeSos.timestampMs
+                    ),
+                    onDismiss = { meshTransport?.dismissIncomingSosAlert() }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             if (micState == MicState.PERMISSION_DENIED) {
                 MicPermissionCard()
             } else if (micState == MicState.HARDWARE_BUSY) {

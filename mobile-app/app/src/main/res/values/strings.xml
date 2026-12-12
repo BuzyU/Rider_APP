@@ -1062,5 +1062,6 @@
     <string name="sos_incoming_location_unavailable">GPS coordinates unavailable</string>
     <string name="sos_acknowledge_dismiss">Acknowledge / Dismiss</string>
     <string name="sos_incoming_rider_fallback">A rider</string>
+    <string name="room_duplicate_identity_notice">Signed in on another device. Disconnecting from this convoy.</string>
 </resources>
 

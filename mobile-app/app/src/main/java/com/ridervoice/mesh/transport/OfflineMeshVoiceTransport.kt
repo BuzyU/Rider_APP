@@ -106,6 +106,14 @@ class OfflineMeshVoiceTransport(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     @Volatile var controlPayloadProvider: (() -> ByteArray?)? = null
     @Volatile var onControlPacketReceived: ((com.ridervoice.mesh.protocol.MeshPacket) -> Unit)? = null
+    @Volatile var onSosReceived: ((com.ridervoice.mesh.topology.MeshControlExtension.MeshSosAlert) -> Unit)? = null
+    private val seenSosAlertIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val _incomingSosAlert = MutableStateFlow<com.ridervoice.mesh.topology.MeshControlExtension.MeshSosAlert?>(null)
+    val incomingSosAlert: StateFlow<com.ridervoice.mesh.topology.MeshControlExtension.MeshSosAlert?> = _incomingSosAlert.asStateFlow()
+
+    fun dismissIncomingSosAlert() {
+        _incomingSosAlert.value = null
+    }
     private var sessionExpiryJob: Job? = null
     private val startMutex = Mutex()
     private var locksHeld = false
@@ -455,7 +463,15 @@ class OfflineMeshVoiceTransport(
                 peerFilterPort = peerFilterPort,
                 onlineIdentitySupplier = { onlineIdentitySupplier() },
                 onLocalControlPacket = { pkt ->
-                    onControlPacketReceived?.invoke(pkt)
+                    val sos = com.ridervoice.mesh.topology.MeshControlExtension.decodeSos(pkt.payload)
+                    if (sos != null) {
+                        if (seenSosAlertIds.add(sos.alertId)) {
+                            _incomingSosAlert.value = sos
+                            onSosReceived?.invoke(sos)
+                        }
+                    } else {
+                        onControlPacketReceived?.invoke(pkt)
+                    }
                 },
                 neighborTimeoutMsProvider = { policy.directTimeoutMs() }
             )
@@ -1259,6 +1275,19 @@ class OfflineMeshVoiceTransport(
         fEngine.originateControl(payload, broadcastProvider())
         com.ridervoice.diagnostics.PowerProbe.recordMeshPacket()
         return true
+    }
+
+    override fun sendSos(alertId: String, callsign: String, lat: Double?, lng: Double?): Boolean {
+        val alert = com.ridervoice.mesh.topology.MeshControlExtension.MeshSosAlert(
+            alertId = alertId.ifBlank { java.util.UUID.randomUUID().toString() },
+            callsign = callsign.ifBlank { currentIdentity.displayName },
+            lat = lat,
+            lng = lng,
+            timestampMs = clock()
+        )
+        seenSosAlertIds.add(alert.alertId)
+        val payload = com.ridervoice.mesh.topology.MeshControlExtension.encodeSos(alert)
+        return sendControlFrame(payload)
     }
 
     fun isCapturing(): Boolean = audioCapture?.isCapturing?.value == true

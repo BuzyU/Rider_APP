@@ -134,6 +134,9 @@ class MeshOfflineRoomEngineAdapter(
         meshTransport.micController.setSpeedKmh(kmh)
     }
 
+    override fun sendSos(alertId: String, callsign: String, lat: Double?, lng: Double?): Boolean =
+        meshTransport.sendSos(alertId, callsign, lat, lng)
+
     override suspend fun setDeafened(deafened: Boolean) {
         meshTransport.setDeafened(deafened)
     }

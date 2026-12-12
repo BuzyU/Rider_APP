@@ -38,7 +38,13 @@ class SosViewModel(
     private val outbox: SosOutbox = InMemorySosOutbox(),
     private val voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager? = null,
     private val isDeafenedProvider: () -> Boolean = { false },
-    private val emergencyNumberProvider: () -> String = { "112" }
+    private val emergencyNumberProvider: () -> String = { "112" },
+    private val onOnlineSosBroadcast: ((alertId: String, lat: Double?, lng: Double?, callsign: String) -> Unit)? = null,
+    private val onOfflineSosBroadcast: ((alertId: String, callsign: String, lat: Double?, lng: Double?) -> Boolean)? = null,
+    private val isOfflineActiveProvider: () -> Boolean = { false },
+    private val localCallsignProvider: () -> String = {
+        runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.displayName?.takeIf { it.isNotBlank() } }.getOrNull() ?: "A rider"
+    }
 ) : ViewModel() {
 
     @Inject
@@ -69,6 +75,15 @@ class SosViewModel(
         emergencyNumberProvider = {
             kotlin.runCatching { com.ridervoice.utils.EmergencyNumbers.resolve(appContext).number }
                 .getOrDefault("112")
+        },
+        onOnlineSosBroadcast = { alertId, lat, lng, callsign ->
+            kotlin.runCatching { liveKitManager.get().broadcastSos(alertId, lat, lng, callsign) }
+        },
+        onOfflineSosBroadcast = { alertId, callsign, lat, lng ->
+            kotlin.runCatching { offlineRoomEnginePort.get().sendSos(alertId, callsign, lat, lng) }.getOrDefault(false)
+        },
+        isOfflineActiveProvider = {
+            kotlin.runCatching { offlineRoomEnginePort.get().isOfflineEngineActive.value }.getOrDefault(false)
         }
     )
 
@@ -137,6 +152,13 @@ class SosViewModel(
             val effectiveId = activeClientAlertId ?: java.util.UUID.randomUUID().toString()
             val alertReq = SosAlertRequest(roomName = roomName, lat = lat, lng = lng, clientAlertId = effectiveId)
             activeClientAlertId = alertReq.clientAlertId
+            val callsign = localCallsignProvider()
+            // Immediately broadcast P0 SOS over the active real-time voice channel (online LiveKit or offline Mesh)
+            if (isOfflineActiveProvider()) {
+                onOfflineSosBroadcast?.invoke(effectiveId, callsign, lat, lng)
+            } else {
+                onOnlineSosBroadcast?.invoke(effectiveId, lat, lng, callsign)
+            }
             try {
                 val response = apiService.sendSosAlert(alertReq)
                 val body = response.body()
@@ -174,6 +196,7 @@ class SosViewModel(
                 outbox.scheduleFlush()
                 throw ce
             } catch (_: Exception) {
+                onOfflineSosBroadcast?.invoke(effectiveId, callsign, lat, lng)
                 outbox.enqueue(alertReq)
                 outbox.scheduleFlush()
                 _state.value = queuedState(offline = true)

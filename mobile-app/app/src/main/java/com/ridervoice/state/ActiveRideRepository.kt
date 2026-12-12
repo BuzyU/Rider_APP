@@ -180,6 +180,16 @@ class ActiveRideRepository @Inject constructor(
         }
     }
 
+    fun updateHostUserId(hostUserId: String) {
+        if (hostUserId.isBlank()) return
+        _state.update { current ->
+            if (current == null) return@update null
+            val updated = current.copy(hostUserId = hostUserId)
+            persist(updated)
+            updated
+        }
+    }
+
     fun goLive() {
         _state.update { current ->
             if (current == null) return@update null

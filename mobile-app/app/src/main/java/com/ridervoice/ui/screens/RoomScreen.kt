@@ -65,6 +65,11 @@ fun RoomScreen(
     var isPttPressed by remember { mutableStateOf(false) }
     val isDeafened by viewModel.deafened.collectAsState()
     val convoyEnded by viewModel.convoyEnded.collectAsState()
+    val removedFromConvoy by viewModel.removedFromConvoy.collectAsState()
+    val uiMessage by viewModel.uiMessage.collectAsState()
+    val feedback = com.ridervoice.ui.components.LocalRvFeedback.current
+    val removedMessageText = androidx.compose.ui.res.stringResource(com.ridervoice.R.string.lobby_term_removed_body)
+    val duplicateIdentityText = androidx.compose.ui.res.stringResource(com.ridervoice.R.string.room_duplicate_identity_notice)
     var showLeaveConfirmDialog by remember { mutableStateOf(false) }
     var showAudioRoutePicker by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
@@ -96,6 +101,26 @@ fun RoomScreen(
 
     LaunchedEffect(convoyEnded) {
         if (convoyEnded) {
+            exitRideCleanup()
+        }
+    }
+
+    LaunchedEffect(removedFromConvoy) {
+        if (removedFromConvoy) {
+            feedback.showError(removedMessageText)
+            exitRideCleanup()
+        }
+    }
+
+    LaunchedEffect(uiMessage) {
+        val msg = uiMessage ?: return@LaunchedEffect
+        feedback.showError(msg.message)
+        viewModel.clearUiMessage()
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.duplicateIdentity.collect {
+            feedback.showError(duplicateIdentityText)
             exitRideCleanup()
         }
     }

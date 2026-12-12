@@ -389,7 +389,8 @@ fun MeshBottomBar(
     onToggleVox: () -> Unit,
     onPttPressChange: (Boolean) -> Unit,
     onLeave: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSosClick: (() -> Unit)? = null
 ) {
     val currentOnPttPressChange by rememberUpdatedState(onPttPressChange)
     val haptic = LocalHapticFeedback.current
@@ -618,6 +619,38 @@ fun MeshBottomBar(
                         contentDescription = stringResource(R.string.mesh_cd_toggle_deafen),
                         tint = if (isDeafened) MeshColors.TextOnBrick else MeshColors.Ink
                     )
+                }
+
+                // Emergency SOS Button (optional — enabled in OfflineRoomScreen)
+                if (onSosClick != null) {
+                    Surface(
+                        color = MeshColors.Red,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .testTag("mesh_bottom_sos")
+                            .widthIn(min = 56.dp)
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = stringResource(R.string.cd_emergency_sos_button)
+                            ) {
+                                rvHaptics.toggle()
+                                onSosClick()
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.mesh_sos),
+                                color = MeshColors.TextOnBrick,
+                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 // Leave Session Button (>= 48.dp height for accessible touch target)

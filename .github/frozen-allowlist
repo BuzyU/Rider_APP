@@ -52,3 +52,4 @@ mobile-app/app/src/main/java/com/ridervoice/ui/screens/room/AudioRouteSheet.kt
 mobile-app/app/src/main/java/com/ridervoice/audio/AudioFocusManager.kt
 mobile-app/app/src/main/java/com/ridervoice/audio/AudioProfile.kt
 backend/test/roster_hash_wp16.test.js
+mobile-app/app/src/main/java/com/ridervoice/ui/screens/RoomScreen.kt

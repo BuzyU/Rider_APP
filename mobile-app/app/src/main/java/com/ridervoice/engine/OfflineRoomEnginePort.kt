@@ -59,6 +59,7 @@ interface OfflineRoomEnginePort {
     fun setHardwarePttEnabled(enabled: Boolean) {}
     fun setNoiseCancellationEnabled(enabled: Boolean) {}
     fun setSpeedKmh(kmh: Float) {}
+    fun sendSos(alertId: String, callsign: String, lat: Double?, lng: Double?): Boolean = false
     suspend fun setDeafened(deafened: Boolean)
     suspend fun setAudioRoute(route: OfflineAudioRouteChoice)
 

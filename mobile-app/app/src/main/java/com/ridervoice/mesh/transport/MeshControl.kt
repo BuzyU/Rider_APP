@@ -80,6 +80,9 @@ interface MeshControl {
     /** Resumes offline AudioRecord capture if recovery to LiveKit fails or times out. */
     suspend fun resumeCaptureOnly()
 
+    /** Broadcasts a P0 SOS emergency alert frame across all mesh hops. */
+    fun sendSos(alertId: String, callsign: String, lat: Double?, lng: Double?): Boolean = false
+
     companion object {
         private val DEFAULT_CADENCE_FLOW: StateFlow<MeshCadence> = MutableStateFlow(MeshCadence.STANDBY)
     }

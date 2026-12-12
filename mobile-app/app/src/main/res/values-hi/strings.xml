@@ -1062,4 +1062,5 @@
     <string name="sos_incoming_location_unavailable">GPS निर्देशांक उपलब्ध नहीं हैं</string>
     <string name="sos_acknowledge_dismiss">स्वीकार करें / बंद करें</string>
     <string name="sos_incoming_rider_fallback">एक राइडर</string>
+    <string name="room_duplicate_identity_notice">दूसरे डिवाइस पर साइन इन किया गया। इस काफिले से डिस्कनेक्ट हो रहा है।</string>
 </resources>

@@ -13,6 +13,7 @@ object MeshControlExtension {
     const val DISCRIMINATOR_GO_ANNOUNCE: Byte = 0x82.toByte()
     const val DISCRIMINATOR_MEMBER_IDENTITY: Byte = 0x83.toByte()
     const val DISCRIMINATOR_POSITION_V2: Byte = 0x84.toByte()
+    const val DISCRIMINATOR_SOS: Byte = 0x85.toByte()
 
     const val POSITION_SIZE_BYTES = 15
     const val POSITION_V2_SIZE_BYTES = 19
@@ -76,12 +77,21 @@ object MeshControlExtension {
         }
     }
 
+    data class MeshSosAlert(
+        val alertId: String,
+        val callsign: String,
+        val lat: Double?,
+        val lng: Double?,
+        val timestampMs: Long
+    )
+
     fun isTopologyControlPayload(bytes: ByteArray): Boolean {
         val first = bytes.firstOrNull() ?: return false
         return first == DISCRIMINATOR_POSITION ||
             first == DISCRIMINATOR_POSITION_V2 ||
             first == DISCRIMINATOR_GO_ANNOUNCE ||
-            first == DISCRIMINATOR_MEMBER_IDENTITY
+            first == DISCRIMINATOR_MEMBER_IDENTITY ||
+            first == DISCRIMINATOR_SOS
     }
 
     fun encodePosition(fix: PositionFix): ByteArray {
@@ -197,5 +207,63 @@ object MeshControlExtension {
         val tag = ByteArray(GO_TAG_BYTES)
         bb.get(tag)
         return MemberIdentity(rosterIdx = rosterIdx, memberTag = tag)
+    }
+
+    fun encodeSos(alert: MeshSosAlert): ByteArray {
+        val idBytes = alert.alertId.trim().toByteArray(Charsets.UTF_8).let { if (it.size > 64) it.copyOf(64) else it }
+        val nameBytes = alert.callsign.trim().ifBlank { "A rider" }.toByteArray(Charsets.UTF_8).let { if (it.size > 64) it.copyOf(64) else it }
+        val hasCoords = alert.lat != null && alert.lng != null && alert.lat.isFinite() && alert.lng.isFinite()
+        val flags: Byte = if (hasCoords) 0x01 else 0x00
+        val size = 1 + 1 + (if (hasCoords) 8 else 0) + 8 + 1 + idBytes.size + 1 + nameBytes.size
+        val bb = ByteBuffer.allocate(size).order(ByteOrder.BIG_ENDIAN)
+        bb.put(DISCRIMINATOR_SOS)
+        bb.put(flags)
+        if (hasCoords) {
+            bb.putInt((alert.lat!! * 1_000_000.0).toInt())
+            bb.putInt((alert.lng!! * 1_000_000.0).toInt())
+        }
+        bb.putLong(alert.timestampMs)
+        bb.put(idBytes.size.toByte())
+        bb.put(idBytes)
+        bb.put(nameBytes.size.toByte())
+        bb.put(nameBytes)
+        return bb.array()
+    }
+
+    fun decodeSos(bytes: ByteArray): MeshSosAlert? {
+        if (bytes.size < 12 || bytes[0] != DISCRIMINATOR_SOS) return null
+        return runCatching {
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+            bb.get() // discriminator
+            val flags = bb.get().toInt() and 0xFF
+            val hasCoords = (flags and 0x01) != 0
+            val lat: Double?
+            val lng: Double?
+            if (hasCoords) {
+                if (bb.remaining() < 8) return null
+                lat = bb.int / 1_000_000.0
+                lng = bb.int / 1_000_000.0
+            } else {
+                lat = null
+                lng = null
+            }
+            if (bb.remaining() < 10) return null
+            val ts = bb.long
+            val idLen = bb.get().toInt() and 0xFF
+            if (idLen <= 0 || bb.remaining() < idLen + 1) return null
+            val idBuf = ByteArray(idLen)
+            bb.get(idBuf)
+            val nameLen = bb.get().toInt() and 0xFF
+            if (bb.remaining() < nameLen) return null
+            val nameBuf = ByteArray(nameLen)
+            bb.get(nameBuf)
+            MeshSosAlert(
+                alertId = String(idBuf, Charsets.UTF_8),
+                callsign = String(nameBuf, Charsets.UTF_8).ifBlank { "A rider" },
+                lat = lat,
+                lng = lng,
+                timestampMs = ts
+            )
+        }.getOrNull()
     }
 }

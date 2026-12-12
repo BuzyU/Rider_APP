@@ -268,6 +268,33 @@ object MeshModule {
         onWarmUpAnnouncements = {
             runCatching { voiceAnnouncementManager.get().warmUpCommonPhrases() }
         }
+        onSosReceived = { sos ->
+            runCatching {
+                voiceAnnouncementManager.get().announce(
+                    com.ridervoice.announcements.AnnouncementEvent.SosReceived(sos.callsign),
+                    isDeafened = false
+                )
+            }
+            runCatching {
+                val intent = android.content.Intent(
+                    context,
+                    com.ridervoice.ui.screens.EmergencyAlertActivity::class.java
+                ).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(
+                        com.ridervoice.ui.screens.EmergencyAlertActivity.EXTRA_MODE,
+                        com.ridervoice.ui.screens.EmergencyAlertActivity.MODE_INCOMING
+                    )
+                    putExtra(com.ridervoice.ui.screens.EmergencyAlertActivity.EXTRA_SENDER_CALLSIGN, sos.callsign)
+                    putExtra(com.ridervoice.ui.screens.EmergencyAlertActivity.EXTRA_ALERT_ID, sos.alertId)
+                    if (sos.lat != null && sos.lng != null) {
+                        putExtra(com.ridervoice.ui.screens.EmergencyAlertActivity.EXTRA_LAT, sos.lat.toString())
+                        putExtra(com.ridervoice.ui.screens.EmergencyAlertActivity.EXTRA_LNG, sos.lng.toString())
+                    }
+                }
+                context.startActivity(intent)
+            }
+        }
         hardwarePttEnabledProvider = {
             securePreferences.getBoolean("settings_hardware_ptt", true)
         }

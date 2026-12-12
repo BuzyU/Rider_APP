@@ -429,7 +429,13 @@ class RoomViewModel private constructor(
     private val _uiMessage = MutableStateFlow<UiMessage?>(null)
     val uiMessage: StateFlow<UiMessage?> = _uiMessage
 
+    fun clearUiMessage() {
+        _uiMessage.value = null
+    }
+
     val convoyEnded: StateFlow<Boolean> = liveKitManager.convoyEnded
+    val removedFromConvoy: StateFlow<Boolean> = liveKitManager.removedFromConvoy
+    val duplicateIdentity: kotlinx.coroutines.flow.SharedFlow<String> = liveKitManager.duplicateIdentity
     val inRideSosAlert: StateFlow<com.ridervoice.network.InRideSosAlert?> = liveKitManager.inRideSosAlert
 
     internal var clock: () -> Long = { System.currentTimeMillis() }
@@ -437,6 +443,9 @@ class RoomViewModel private constructor(
 
     companion object {
         const val GHOST_TTL_MS = 2 * 60 * 1000L
+        private val appLeaveScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+        )
     }
 
     private fun scheduleGhostExpiry(identity: String, disconnectedAtMs: Long) {
@@ -1159,7 +1168,9 @@ class RoomViewModel private constructor(
         clearReason: com.ridervoice.state.ActiveRideRepository.ClearReason = com.ridervoice.state.ActiveRideRepository.ClearReason.LEFT
     ) {
         val targetRoom = roomName ?: activeRideRepository.state.value?.roomId ?: activeRideRepository.state.value?.displayName
-        viewModelScope.launch {
+        // Run leaveLobby on an app-scoped NonCancellable coroutine so navigating away from RoomScreen
+        // (which immediately cancels viewModelScope) never aborts the backend leave call.
+        appLeaveScope.launch(kotlinx.coroutines.NonCancellable) {
             try {
                 networkDiagnosticsCollector.stopSession()
             } catch (e: Exception) {

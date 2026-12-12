@@ -100,6 +100,27 @@ object AppModule {
         }
     }
 
+    internal fun createTokenRefreshAuthenticator(
+        refreshToken: (failedToken: String?) -> String?
+    ): okhttp3.Authenticator = okhttp3.Authenticator { _, response ->
+        // Abort after 1 retry so revoked/signed-out users never enter an infinite 401 loop
+        var priorCount = 1
+        var prior = response.priorResponse
+        while (prior != null) {
+            priorCount++
+            prior = prior.priorResponse
+        }
+        if (priorCount >= 2) return@Authenticator null
+
+        val authHeader = response.request.header("Authorization")
+        val failedToken = authHeader?.removePrefix("Bearer ")?.trim()?.takeIf { it.isNotEmpty() }
+        val freshToken = refreshToken(failedToken) ?: return@Authenticator null
+
+        response.request.newBuilder()
+            .header("Authorization", "Bearer $freshToken")
+            .build()
+    }
+
     @Provides
     @Singleton
     fun provideOkHttpClient(
@@ -111,6 +132,28 @@ object AppModule {
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .authenticator(createTokenRefreshAuthenticator { failedToken ->
+                val user = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+                    ?: return@createTokenRefreshAuthenticator null
+                AuthTokenCache.markUnauthorized(failedToken)
+                AuthTokenCache.getOrFetch(
+                    uid = user.uid,
+                    nowMs = System.currentTimeMillis()
+                ) { _ ->
+                    try {
+                        com.google.android.gms.tasks.Tasks.await(
+                            user.getIdToken(true),
+                            15,
+                            java.util.concurrent.TimeUnit.SECONDS
+                        ).token
+                    } catch (e: Exception) {
+                        if (e is InterruptedException) {
+                            Thread.currentThread().interrupt()
+                        }
+                        null
+                    }
+                }
+            })
 
         if (com.ridervoice.BuildConfig.DEBUG) {
             builder.addInterceptor(HttpLoggingInterceptor().apply {

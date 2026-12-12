@@ -251,7 +251,12 @@ fun NavGraph(
                 onHostRideClick      = { navController.navigate(Routes.HOST_SETUP) },
                 onJoinRideClick      = { navController.navigate(Routes.JOIN_ROOM) },
                 onInvitesInboxClick  = { navController.navigate(Routes.INVITES_INBOX) },
-                onSosClick           = { navController.navigate(Routes.sosPath("GLOBAL")) },
+                onSosClick           = {
+                    val activeRoom = homeVm.uiState.value.activeRideRoomId.ifBlank {
+                        homeVm.uiState.value.activeRideName.ifBlank { "GLOBAL" }
+                    }
+                    navController.navigate(Routes.sosPath(activeRoom))
+                },
                 onSquadClick         = { navController.navigate(Routes.SQUAD) },
                 onSettingsClick      = { navController.navigate(Routes.SETTINGS) },
                 onRideHistoryClick   = { navController.navigate(Routes.RIDE_STATS) },
@@ -422,15 +427,14 @@ fun NavGraph(
 
             SosScreen(
                 state = state,
-                onCancelClick = { navController.popBackStack() },
+                onCancelClick = {
+                    if (state is com.ridervoice.ui.viewmodels.SosState.Sent) {
+                        vm.cancelAlert(roomName)
+                    }
+                    navController.popBackStack()
+                },
                 onSend = { vm.sendAlert(roomName) }
             )
-
-            LaunchedEffect(state) {
-                if (state is com.ridervoice.ui.viewmodels.SosState.Sent) {
-                    navController.popBackStack()
-                }
-            }
         }
 
         composable(Routes.POST_RIDE_SUMMARY) {

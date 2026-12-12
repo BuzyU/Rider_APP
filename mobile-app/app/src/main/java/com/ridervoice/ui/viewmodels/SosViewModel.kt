@@ -37,11 +37,13 @@ class SosViewModel(
     private val locationProvider: (() -> Pair<Double?, Double?>)? = null,
     private val outbox: SosOutbox = InMemorySosOutbox(),
     private val voiceAnnouncementManager: com.ridervoice.announcements.VoiceAnnouncementManager? = null,
-    private val isDeafenedProvider: () -> Boolean = { false }
+    private val isDeafenedProvider: () -> Boolean = { false },
+    private val emergencyNumberProvider: () -> String = { "112" }
 ) : ViewModel() {
 
     @Inject
     constructor(
+        @dagger.hilt.android.qualifiers.ApplicationContext appContext: android.content.Context,
         apiService: ApiService,
         locationService: LocationService,
         outbox: PersistentSosOutbox,
@@ -63,6 +65,10 @@ class SosViewModel(
                     liveKitManager.get().deafened.value
                 }
             }.getOrDefault(false)
+        },
+        emergencyNumberProvider = {
+            kotlin.runCatching { com.ridervoice.utils.EmergencyNumbers.resolve(appContext).number }
+                .getOrDefault("112")
         }
     )
 
@@ -83,12 +89,15 @@ class SosViewModel(
     private var activeAlertId: String? = null
     private var activeClientAlertId: String? = null
 
-    private fun queuedState(offline: Boolean) = SosState.NotSent(
-        reason = "QUEUED_OFFLINE",
-        emergencyNumber = "112",
-        message = if (offline) "Offline: SOS saved and will be sent automatically. Call 112 now."
-        else "SOS saved and will be retried automatically. Call 112 now."
-    )
+    private fun queuedState(offline: Boolean): SosState.NotSent {
+        val num = emergencyNumberProvider()
+        return SosState.NotSent(
+            reason = "QUEUED_OFFLINE",
+            emergencyNumber = num,
+            message = if (offline) "Offline: SOS saved and will be sent automatically. Call $num now."
+            else "SOS saved and will be retried automatically. Call $num now."
+        )
+    }
 
     /** Retry everything in the outbox now (also scheduled via WorkManager on reconnect). */
     fun flushPendingAlerts() {
@@ -140,7 +149,7 @@ class SosViewModel(
                             isDeafened = isDeafenedProvider()
                         )
                     } else {
-                        val num = body.emergencyNumber ?: "112"
+                        val num = body.emergencyNumber ?: emergencyNumberProvider()
                         _state.value = SosState.NotSent(
                             reason = body.reason ?: "NO_ACTIVE_RIDE",
                             emergencyNumber = num,
@@ -152,11 +161,12 @@ class SosViewModel(
                     outbox.scheduleFlush()
                     _state.value = queuedState(offline = false)
                 } else {
-                    // 4xx other than 429 can never succeed on retry (not a member, ended, bad request).
+                    // 4xx other than 401/408/429 can never succeed on retry (not a member, ended, bad request).
+                    val num = emergencyNumberProvider()
                     _state.value = SosState.NotSent(
                         reason = "SERVER_ERROR",
-                        emergencyNumber = "112",
-                        message = "SOS NOT SENT. Call 112 now."
+                        emergencyNumber = num,
+                        message = "SOS NOT SENT. Call $num now."
                     )
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {

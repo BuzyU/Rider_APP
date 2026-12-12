@@ -19,14 +19,14 @@ import javax.inject.Singleton
 enum class SosOutcome { DELIVERED, DROP, RETRY }
 
 /**
- * Pure retry policy. Network errors, 5xx and 429 are retried. Other 4xx will never succeed on retry
- * (403 not a member, 410 ended, 400 bad request) so they are dropped instead of looping forever.
+ * Pure retry policy. Network errors, 401 (expired token), 408 (timeout), 429 and 5xx are retried.
+ * Other 4xx will never succeed on retry (403 not a member, 410 ended, 400 bad request) so they are dropped.
  */
 object SosDeliveryPolicy {
     fun classify(httpCode: Int?, delivered: Boolean = false): SosOutcome = when {
         httpCode == null -> SosOutcome.RETRY
         httpCode in 200..299 -> if (delivered) SosOutcome.DELIVERED else SosOutcome.RETRY
-        httpCode == 429 || httpCode >= 500 -> SosOutcome.RETRY
+        httpCode == 401 || httpCode == 408 || httpCode == 429 || httpCode >= 500 -> SosOutcome.RETRY
         httpCode in 400..499 -> SosOutcome.DROP
         else -> SosOutcome.RETRY
     }
@@ -74,7 +74,7 @@ class PersistentSosOutbox @Inject constructor(
             ?.toMutableList() ?: mutableListOf()
     } catch (_: Exception) { mutableListOf() }
 
-    private fun save(list: List<SosAlertRequest>) { prefs.edit().putString(KEY, gson.toJson(list)).apply() }
+    private fun save(list: List<SosAlertRequest>) { prefs.edit().putString(KEY, gson.toJson(list)).commit() }
 
     override fun enqueue(req: SosAlertRequest) = synchronized(lock) {
         val list = load()

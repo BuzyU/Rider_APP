@@ -180,6 +180,29 @@ class NotificationService {
             undeliverable
         }
     }
+
+    async sendEmergencyCancelled(userIds, roomName = '', alertId = '', senderName = '', reason = 'FALSE_ALARM') {
+        if (!Array.isArray(userIds) || userIds.length === 0) {
+            return { sent: false, recipientsCount: 0 }
+        }
+        const payload = {
+            data: {
+                type: 'EMERGENCY_CANCELLED',
+                title: 'SOS Cancelled',
+                body: `${senderName || 'A rider'} marked themselves safe.`,
+                alertId: String(alertId || ''),
+                roomName: String(roomName || ''),
+                senderName: String(senderName || ''),
+                reason: String(reason || 'FALSE_ALARM'),
+                channelId: 'CHANNEL_EMERGENCY'
+            },
+            android: {
+                priority: 'high'
+            }
+        }
+        await Promise.allSettled(userIds.map(uid => this.sendToUser(uid, payload)))
+        return { sent: true, recipientsCount: userIds.length }
+    }
 }
 
 module.exports = new NotificationService()

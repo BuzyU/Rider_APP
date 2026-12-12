@@ -180,6 +180,7 @@ class AudioDeviceRouter(
                     _activeDevice.value = AudioDevice.BluetoothSco(name)
                     _routedOutput.value = RoutedDeviceInfo(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "Bluetooth", name)
                     _routerState.value = RouterState.ACTIVE
+                    ensureCallStreamAudible()
                 }
                 AudioManager.SCO_AUDIO_STATE_DISCONNECTED -> {
                     if (isScoStartRequested && scoConnectRetries < MAX_SCO_RETRIES) {
@@ -279,6 +280,12 @@ class AudioDeviceRouter(
 
         gateway.mode = AudioManager.MODE_IN_COMMUNICATION
 
+        ensureCallStreamAudible()
+
+        reEvaluatePriority()
+    }
+
+    private fun ensureCallStreamAudible() {
         try {
             val maxVol = gateway.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
             val curVol = gateway.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
@@ -288,8 +295,6 @@ class AudioDeviceRouter(
         } catch (e: Exception) {
             Log.w(TAG, "Failed to verify call stream volume: ${e.message}")
         }
-
-        reEvaluatePriority()
     }
 
     fun stop() {
@@ -495,6 +500,10 @@ class AudioDeviceRouter(
         )
 
         Log.i(TAG, "Audio route CONFIRMED ACTIVE: ${device.displayName()} (id=${decision.activeDevice.id})")
+
+        if (device is AudioDevice.BluetoothSco) {
+            ensureCallStreamAudible()
+        }
 
         if (decision.requiresRepublish) {
             Log.i(TAG, "Late confirmation detected — triggering LiveKit audio track republish")

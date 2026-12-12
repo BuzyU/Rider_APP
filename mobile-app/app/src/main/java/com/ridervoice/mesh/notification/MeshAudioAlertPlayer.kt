@@ -798,6 +798,8 @@ class AndroidMeshAudioCuePlayer(
     }
 
     private fun acquireDuckFocus(attrs: AudioAttributes) {
+        // Avoid double-ducking when software ducking callback already attenuates active playback
+        if (onPlaybackActiveChanged != null) return
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)

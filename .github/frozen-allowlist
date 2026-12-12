@@ -49,3 +49,4 @@ mobile-app/app/src/main/java/com/ridervoice/audio/AudioRouteDecisionEngine.kt
 mobile-app/app/src/main/java/com/ridervoice/audio/AudioManagerGateway.kt
 mobile-app/app/src/main/java/com/ridervoice/audio/HardwarePTTManager.kt
 mobile-app/app/src/main/java/com/ridervoice/ui/screens/room/AudioRouteSheet.kt
+mobile-app/app/src/main/java/com/ridervoice/audio/AudioFocusManager.kt

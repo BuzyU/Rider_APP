@@ -286,12 +286,13 @@ class VoiceSessionCoordinator(
                     )
                 }
             }
+            // Release offline audio & communication focus BEFORE LiveKit resumes and requests focus
+            withContext(NonCancellable) { mesh.disableAudio() }
             liveKitTransport.resume()
             val confirmed = withTimeoutOrNull(RECOVERY_CONFIRM_TIMEOUT_MS) {
                 liveKitTransport.state.first { it == VoiceTransportState.CONNECTED }
             } != null
             if (!confirmed) return@withLock false
-            withContext(NonCancellable) { mesh.disableAudio() }
             if (meshMicCtrl != null) {
                 runCatchingCancellable { liveKitTransport.setMicrophoneEnabled(meshMicWanted) }
             }

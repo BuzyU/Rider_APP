@@ -35,7 +35,7 @@ function requireAdminKey(req, res, next) {
         })
     }
 
-    const providedKey = req.headers['x-diag-admin-key'] || req.query.adminKey
+    const providedKey = req.headers['x-diag-admin-key']
     if (!providedKey || typeof providedKey !== 'string') {
         return res.status(401).json({ error: 'Unauthorized: missing admin key' })
     }

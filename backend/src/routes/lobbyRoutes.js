@@ -37,7 +37,7 @@ const emailService = require('../services/emailService')
 const notificationService = require('../services/notificationService')
 const cacheService = require('../services/cacheService')
 const inviteEventHub = require('../services/inviteEventHub')
-const { resolveRoom, markRoomEnded, generateUniqueJoinCode, isReservedName, ResolverError, invalidateRoom, lkRoomName: _lkRoomName } = require('../services/roomResolver')
+const { resolveRoom, markRoomEnded, generateUniqueJoinCode, isReservedName, isMember, ResolverError, invalidateRoom, lkRoomName: _lkRoomName } = require('../services/roomResolver')
 const { issueRoomToken, lkRoomName } = require('../services/tokenService')
 const { selfJoin, removeRider, leaveRoom, notifyJoined } = require('../services/membershipService')
 const { joinLimiter, recordFailedJoinCode } = require('../middleware/rateLimiter')
@@ -1278,6 +1278,13 @@ router.post('/:roomRef/offline-config', async (req, res, next) => {
 
     try {
         const room = await resolveRoom(roomRef)
+        const authorized = room.ownerId === user.uid || await isMember(room.id, user.uid)
+        if (!authorized) {
+            return res.status(403).json({
+                error: 'Only convoy members can report offline configuration status',
+                code: 'NOT_A_MEMBER'
+            })
+        }
         const now = new Date()
 
         // Refresh presence (60s TTL in ms)

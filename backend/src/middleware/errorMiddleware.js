@@ -44,6 +44,10 @@ module.exports = (err, req, res, _next) => {
         message = 'Record not found'
     }
 
+    if (statusCode >= 500 && process.env.NODE_ENV === 'production') {
+        message = 'Internal server error'
+    }
+
     res.status(statusCode).json({
         error: message,
         code,

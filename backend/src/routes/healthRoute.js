@@ -145,9 +145,27 @@ function getSchemaHealth() {
     }
 }
 
+function sanitizePublicWarnings(warnings) {
+    if (!Array.isArray(warnings)) return []
+    return warnings.map(w => {
+        if (typeof w !== 'string') return 'Schema or data integrity warning'
+        return w
+            .replace(/"[^"]+"/g, '"[REDACTED]"')
+            .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[REDACTED_ID]')
+            .replace(/\bjoinCode[=:\s]+[A-Z0-9_-]+/gi, 'joinCode=[REDACTED]')
+    })
+}
+
 router.get(['/', '/health', '/api/health'], (req, res) => {
     const hasWarnings = dataWarnings.length > 0
     const missing = Array.isArray(schemaStatus.missing) ? schemaStatus.missing : []
+    const safeWarnings = sanitizePublicWarnings(dataWarnings)
+    const safeSchemaStatus = {
+        valid: Boolean(schemaStatus.valid),
+        structuralOk: Boolean(schemaStatus.structuralOk),
+        missing,
+        dataWarningsCount: safeWarnings.length
+    }
     res.json({
         status: !schemaStructuralOk ? 'degraded' : (hasWarnings ? 'warning' : 'ok'),
         uptime: Math.floor(process.uptime()),
@@ -157,10 +175,10 @@ router.get(['/', '/health', '/api/health'], (req, res) => {
         schemaStructuralOk,
         schemaDegraded: !schemaStructuralOk,
         missing,
-        dataWarnings,
+        dataWarnings: safeWarnings,
         revalidationAttempts,
         revalidationScheduled: revalidationTimer !== null,
-        schemaStatus,
+        schemaStatus: safeSchemaStatus,
         memoryRssMb: (process.memoryUsage().rss / (1024 * 1024)).toFixed(1)
     })
 })
@@ -183,7 +201,7 @@ router.get(['/ready', '/api/health/ready'], (req, res) => {
             schemaStructuralOk: false,
             revalidationAttempts,
             revalidationScheduled: revalidationTimer !== null,
-            schemaStatus,
+            schemaStatus: { valid: false, structuralOk: false, missing },
             timestamp: new Date().toISOString()
         })
     }
@@ -197,6 +215,7 @@ router.get(['/ready', '/api/health/ready'], (req, res) => {
     }
 
     const whStatus = getWebhookStatus()
+    const safeWarnings = sanitizePublicWarnings(dataWarnings)
 
     res.json({
         status: 'ok',
@@ -206,7 +225,7 @@ router.get(['/ready', '/api/health/ready'], (req, res) => {
         schemaReady: true,
         schemaStructuralOk: true,
         schemaDegraded: false,
-        dataWarnings,
+        dataWarnings: safeWarnings,
         timestamp: new Date().toISOString()
     })
 })

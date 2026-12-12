@@ -2,6 +2,25 @@ require('dotenv').config()
 const nodemailer = require('nodemailer')
 const prisma = require('../db')
 
+function escapeHtml(raw) {
+    if (raw === null || raw === undefined) return ''
+    return String(raw)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+}
+
+function sanitizeHref(raw) {
+    if (!raw || typeof raw !== 'string') return '#'
+    const trimmed = raw.trim()
+    if (/^(https?:\/\/|ridervoice:\/\/)/i.test(trimmed)) {
+        return escapeHtml(trimmed)
+    }
+    return '#'
+}
+
 class EmailService {
     constructor() {
         this.transporter = null
@@ -226,20 +245,31 @@ class EmailService {
         subLinkText = null,
         subLinkUrl = null
     }) {
+        const safeBadge = escapeHtml(badgeText)
+        const safeTitle = escapeHtml(title)
+        const safeIntro = escapeHtml(introText)
+        const safeSpecsTitle = escapeHtml(specsTitle)
+        const safeStepsTitle = escapeHtml(stepsTitle || 'Instructions & Checklist')
+        const safeCtaText = ctaText ? escapeHtml(ctaText) : null
+        const safeCtaUrl = ctaUrl ? sanitizeHref(ctaUrl) : null
+        const safeSubLinkText = subLinkText ? escapeHtml(subLinkText) : null
+        const safeSubLinkUrl = subLinkUrl ? sanitizeHref(subLinkUrl) : null
+        const safeNoteBox = noteBox ? escapeHtml(noteBox) : null
+
         const specsHtml = specs.length > 0 ? `
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #fbfbfd; border: 1px solid #e5e5ea; border-radius: 16px; margin: 24px 0;">
                 <tr>
                     <td style="padding: 24px;">
                         <div style="font-size: 12px; font-weight: 700; color: #86868b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 16px;">
-                            ${specsTitle}
+                            ${safeSpecsTitle}
                         </div>
                         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="font-size: 13px; color: #1d1d1f;">
                             ${specs.map((s, idx) => `
                                 <tr>
-                                    <td style="padding: 10px 0; color: #86868b; width: 42%; ${idx < specs.length - 1 ? 'border-bottom: 1px solid #f0f0f2;' : ''}">${s.label}</td>
-                                    <td align="right" style="padding: 10px 0; font-weight: 600; color: ${s.color || '#1d1d1f'}; ${idx < specs.length - 1 ? 'border-bottom: 1px solid #f0f0f2;' : ''}">
-                                        ${s.dotColor ? `<span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background-color: ${s.dotColor}; margin-right: 6px; vertical-align: middle;"></span>` : ''}
-                                        ${s.value}
+                                    <td style="padding: 10px 0; color: #86868b; width: 42%; ${idx < specs.length - 1 ? 'border-bottom: 1px solid #f0f0f2;' : ''}">${escapeHtml(s.label)}</td>
+                                    <td align="right" style="padding: 10px 0; font-weight: 600; color: ${escapeHtml(s.color || '#1d1d1f')}; ${idx < specs.length - 1 ? 'border-bottom: 1px solid #f0f0f2;' : ''}">
+                                        ${s.dotColor ? `<span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background-color: ${escapeHtml(s.dotColor)}; margin-right: 6px; vertical-align: middle;"></span>` : ''}
+                                        ${escapeHtml(s.value)}
                                     </td>
                                 </tr>
                             `).join('')}
@@ -254,7 +284,7 @@ class EmailService {
                 <tr>
                     <td style="padding: 24px;">
                         <div style="font-size: 12px; font-weight: 700; color: #ff5500; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 16px;">
-                            ${stepsTitle || 'Instructions & Checklist'}
+                            ${safeStepsTitle}
                         </div>
                         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                             ${steps.map((st, idx) => `
@@ -263,7 +293,7 @@ class EmailService {
                                         <div style="width: 22px; height: 22px; border-radius: 50%; background-color: #1d1d1f; color: #ffffff; font-size: 11px; font-weight: 700; text-align: center; line-height: 22px;">${idx + 1}</div>
                                     </td>
                                     <td style="vertical-align: top; padding-bottom: ${idx < steps.length - 1 ? '14px' : '0'}; font-size: 14px; color: #4b4b50; line-height: 1.5;">
-                                        <strong style="color: #1d1d1f;">${st.title}:</strong> ${st.desc}
+                                        <strong style="color: #1d1d1f;">${escapeHtml(st.title)}:</strong> ${escapeHtml(st.desc)}
                                     </td>
                                 </tr>
                             `).join('')}
@@ -273,20 +303,20 @@ class EmailService {
             </table>
         ` : ''
 
-        const ctaHtml = ctaText && ctaUrl ? `
+        const ctaHtml = safeCtaText && safeCtaUrl ? `
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin: 28px 0 12px 0;">
                 <tr>
                     <td align="center">
-                        <a href="${ctaUrl}" target="_blank" style="display: inline-block; background-color: #ff5500; color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 600; padding: 15px 36px; border-radius: 9999px; box-shadow: 0 6px 20px rgba(255, 85, 0, 0.35);">
-                            ${ctaText} &rarr;
+                        <a href="${safeCtaUrl}" target="_blank" style="display: inline-block; background-color: #ff5500; color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 600; padding: 15px 36px; border-radius: 9999px; box-shadow: 0 6px 20px rgba(255, 85, 0, 0.35);">
+                            ${safeCtaText} &rarr;
                         </a>
                     </td>
                 </tr>
-                ${subLinkText && subLinkUrl ? `
+                ${safeSubLinkText && safeSubLinkUrl ? `
                 <tr>
                     <td align="center" style="padding-top: 12px;">
-                        <a href="${subLinkUrl}" target="_blank" style="color: #86868b; text-decoration: underline; font-size: 13px;">
-                            ${subLinkText}
+                        <a href="${safeSubLinkUrl}" target="_blank" style="color: #86868b; text-decoration: underline; font-size: 13px;">
+                            ${safeSubLinkText}
                         </a>
                     </td>
                 </tr>
@@ -294,9 +324,9 @@ class EmailService {
             </table>
         ` : ''
 
-        const noteBoxHtml = noteBox ? `
+        const noteBoxHtml = safeNoteBox ? `
             <div style="margin-top: 24px; padding: 16px 20px; background-color: #fbfbfd; border: 1px solid #e5e5ea; border-radius: 14px; font-size: 13px; color: #6e6e73; line-height: 1.5;">
-                ${noteBox}
+                ${safeNoteBox}
             </div>
         ` : ''
 
@@ -305,7 +335,7 @@ class EmailService {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title}</title>
+  <title>${safeTitle}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; color: #1d1d1f; line-height: 1.6;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f5f5f7; padding: 40px 16px;">
@@ -319,7 +349,7 @@ class EmailService {
           <tr>
             <td style="padding: 40px 40px 24px 40px; text-align: left;">
               <div style="display: inline-block; background-color: rgba(255, 85, 0, 0.1); color: #ff5500; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; padding: 6px 14px; border-radius: 9999px; margin-bottom: 20px;">
-                &bull; ${badgeText}
+                &bull; ${safeBadge}
               </div>
               <h1 style="margin: 0 0 8px 0; font-size: 28px; font-weight: 700; color: #1d1d1f; letter-spacing: -0.5px;">
                 RIDERVOICE
@@ -339,10 +369,10 @@ class EmailService {
           <tr>
             <td style="padding: 32px 40px;">
               <h2 style="margin: 0 0 16px 0; font-size: 22px; font-weight: 600; color: #1d1d1f; letter-spacing: -0.3px;">
-                ${title}
+                ${safeTitle}
               </h2>
               <p style="margin: 0 0 20px 0; font-size: 15px; color: #4b4b50; line-height: 1.6;">
-                ${introText}
+                ${safeIntro}
               </p>
 
               ${ctaHtml}

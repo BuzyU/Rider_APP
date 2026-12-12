@@ -11,17 +11,22 @@ module.exports = (req, res, next) => {
     const isProd = process.env.NODE_ENV === 'production'
     const reqId = req.id || req.requestId || '-'
 
+    const rawUrl = req.originalUrl || req.url || '/'
+    const safePath = rawUrl.split('?')[0]
+
     if (isDebug) {
         const sanitizedHeaders = { ...req.headers }
-        if (sanitizedHeaders.authorization) {
-            sanitizedHeaders.authorization = '[REDACTED]'
+        for (const sensitiveHeader of ['authorization', 'cookie', 'x-diag-admin-key']) {
+            if (sanitizedHeaders[sensitiveHeader]) {
+                sanitizedHeaders[sensitiveHeader] = '[REDACTED]'
+            }
         }
-        console.log(`[HTTP DEBUG] [${reqId}] ${req.method} ${req.originalUrl || req.url}`, {
+        console.log(`[HTTP DEBUG] [${reqId}] ${req.method} ${safePath}`, {
             headers: sanitizedHeaders,
             bodyKeys: req.body && typeof req.body === 'object' ? Object.keys(req.body) : undefined
         })
     } else if (!isProd) {
-        console.log(`[HTTP] [${reqId}] ${req.method} ${req.originalUrl || req.url}`)
+        console.log(`[HTTP] [${reqId}] ${req.method} ${safePath}`)
     }
 
     next()

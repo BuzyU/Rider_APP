@@ -158,6 +158,7 @@ object AppModule {
         if (com.ridervoice.BuildConfig.DEBUG) {
             builder.addInterceptor(HttpLoggingInterceptor().apply {
                 level = HttpLoggingInterceptor.Level.BODY
+                redactHeader("Authorization")
             })
         }
 

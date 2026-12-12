@@ -394,6 +394,15 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
 
         it('POST /offline-config updates rider status and server records updatedAt', async () => {
             currentUser = { uid: 'rider_1', name: 'Rider 1' }
+            mockInvites = [{
+                id: 'inv_rider_1',
+                roomId: mockRoom.id,
+                inviteeId: 'rider_1',
+                status: 'ACCEPTED',
+                source: 'HOST_INVITE',
+                createdAt: new Date(),
+                invitee: { id: 'rider_1', displayName: 'Rider 1' }
+            }]
             const res = await fetch(`${baseUrl}/api/lobby/Convoy-Alpha/offline-config`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

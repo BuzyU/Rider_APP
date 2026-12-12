@@ -46,7 +46,31 @@ app.use((req, res, next) => {
     next()
 })
 
-app.use(cors())
+const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+const defaultAllowedOrigins = [
+    process.env.APP_BASE_URL,
+    process.env.WEB_APP_URL,
+    'https://ridervoice.app',
+    'https://www.ridervoice.app',
+    'https://rider-app-sjxm.onrender.com'
+].filter(Boolean)
+const allowedOrigins = new Set([...defaultAllowedOrigins, ...configuredOrigins])
+
+app.use(cors({
+    origin(origin, callback) {
+        // Allow native mobile clients / curl / server-to-server calls with no Origin header
+        if (!origin) return callback(null, true)
+        if (allowedOrigins.has(origin)) return callback(null, true)
+        if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+            return callback(null, true)
+        }
+        return callback(null, false)
+    },
+    credentials: true
+}))
 app.use(requestLogger)
 
 // Global IP rate limiter (skips /health, /api/health, /j/, /api/app/config)

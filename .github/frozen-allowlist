@@ -38,3 +38,10 @@ backend/prisma/migrations/20261212_enable_rls_core_tables/migration.sql
 backend/test/rls_security.test.js
 backend/src/routes/emergencyRoutes.js
 backend/test/emergency_cancel_wp02.test.js
+web-app/src/lib/email/templates.ts
+web-app/src/lib/email/templates.test.ts
+backend/src/routes/diagnosticRoutes.js
+backend/src/middleware/authMiddleware.js
+backend/src/middleware/errorMiddleware.js
+backend/src/middleware/requestLogger.js
+backend/test/security_hardening_wp08.test.js

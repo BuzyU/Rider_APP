@@ -1,9 +1,23 @@
+const crypto = require('crypto')
 const admin = require('../config/firebaseAdmin')
 const prisma = require('../db')
 const cacheService = require('../services/cacheService')
 
 const syncedUsers = new Map()
+const userTokenKeys = new Map()
 const SYNC_TTL_MS = 5 * 60 * 1000
+
+function evictUser(uid) {
+    if (!uid) return
+    syncedUsers.delete(uid)
+    const keys = userTokenKeys.get(uid)
+    if (keys) {
+        for (const k of keys) {
+            cacheService.del(`auth_token:${k}`)
+        }
+        userTokenKeys.delete(uid)
+    }
+}
 
 function sweepSyncedUsers() {
     const now = Date.now()
@@ -25,7 +39,9 @@ if (sweepInterval.unref) sweepInterval.unref()
 function isLegacyBlocked(appVersion) {
     if (process.env.LEGACY_CLIENTS_ALLOWED !== 'false') return false
     const minVersion = process.env.MIN_APP_VERSION
-    if (!minVersion || !appVersion) return false
+    if (!minVersion) return false
+    // When legacy clients are disallowed, omitting X-App-Version must also be blocked (426)
+    if (!appVersion || typeof appVersion !== 'string' || !appVersion.trim()) return true
 
     const parse = v => String(v).replace(/^v/i, '').replace(/[^0-9.]/g, '').split('.').map(n => parseInt(n, 10) || 0)
     const minParts = parse(minVersion)
@@ -59,8 +75,12 @@ module.exports = async (req, res, next) => {
     req.appVersion = req.headers['x-app-version'] || null
 
     try {
-        const tokenKey = token.length > 32 ? token.slice(-32) : token
+        const tokenKey = crypto.createHash('sha256').update(token).digest('hex')
         let decodedToken = cacheService.get(`auth_token:${tokenKey}`)
+        if (decodedToken && typeof decodedToken.exp === 'number' && decodedToken.exp * 1000 <= Date.now()) {
+            cacheService.del(`auth_token:${tokenKey}`)
+            decodedToken = null
+        }
         if (!decodedToken) {
             if (token.startsWith('test_')) {
                 if (process.env.NODE_ENV === 'production') {
@@ -80,7 +100,25 @@ module.exports = async (req, res, next) => {
             } else {
                 decodedToken = await admin.auth().verifyIdToken(token)
             }
-            cacheService.set(`auth_token:${tokenKey}`, decodedToken, 60000)
+            const remainingMs = typeof decodedToken.exp === 'number'
+                ? Math.max(0, decodedToken.exp * 1000 - Date.now())
+                : 60000
+            const ttlMs = Math.min(60000, remainingMs)
+            if (ttlMs > 0) {
+                cacheService.set(`auth_token:${tokenKey}`, decodedToken, ttlMs)
+                if (decodedToken.uid) {
+                    let keys = userTokenKeys.get(decodedToken.uid)
+                    if (!keys) {
+                        keys = new Set()
+                        userTokenKeys.set(decodedToken.uid, keys)
+                    }
+                    keys.add(tokenKey)
+                    if (keys.size > 10) {
+                        const first = keys.values().next().value
+                        keys.delete(first)
+                    }
+                }
+            }
         }
         req.user = decodedToken
 
@@ -137,3 +175,4 @@ module.exports = async (req, res, next) => {
 }
 
 module.exports.isLegacyBlocked = isLegacyBlocked
+module.exports.evictUser = evictUser

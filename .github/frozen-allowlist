@@ -34,3 +34,5 @@ backend/src/services/joinService.js
 backend/test/join_as_member_pg.test.js
 backend/src/routes/friendRoutes.js
 backend/test/friend_routes.test.js
+backend/prisma/migrations/20261212_enable_rls_core_tables/migration.sql
+backend/test/rls_security.test.js

@@ -30,12 +30,26 @@ class AudioOwnershipArbiter {
     private val _owner = MutableStateFlow(AudioOwner.NONE)
     val owner: StateFlow<AudioOwner> = _owner.asStateFlow()
 
+    private val pendingLock = Any()
+
     @Volatile
     private var pendingReset: Boolean = false
 
+    @Volatile
+    private var pendingReleaseOwner: AudioOwner? = null
+
     private fun applyPendingResetLocked() {
-        if (pendingReset) {
+        val resetAll: Boolean
+        val releaseOwner: AudioOwner?
+        synchronized(pendingLock) {
+            resetAll = pendingReset
+            releaseOwner = pendingReleaseOwner
             pendingReset = false
+            pendingReleaseOwner = null
+        }
+        if (resetAll) {
+            _owner.value = AudioOwner.NONE
+        } else if (releaseOwner != null && _owner.value == releaseOwner) {
             _owner.value = AudioOwner.NONE
         }
     }
@@ -98,7 +112,10 @@ class AudioOwnershipArbiter {
     }
 
     suspend fun releaseAll() = mutex.withLock {
-        pendingReset = false
+        synchronized(pendingLock) {
+            pendingReset = false
+            pendingReleaseOwner = null
+        }
         _owner.value = AudioOwner.NONE
     }
 
@@ -113,20 +130,30 @@ class AudioOwnershipArbiter {
                 mutex.unlock()
             }
         } else {
-            _owner.compareAndSet(expectedOwner, AudioOwner.NONE)
+            synchronized(pendingLock) {
+                if (!pendingReset) {
+                    pendingReleaseOwner = expectedOwner
+                }
+            }
         }
     }
 
     fun releaseAllSync() {
         if (mutex.tryLock()) {
             try {
-                pendingReset = false
+                synchronized(pendingLock) {
+                    pendingReset = false
+                    pendingReleaseOwner = null
+                }
                 _owner.value = AudioOwner.NONE
             } finally {
                 mutex.unlock()
             }
         } else {
-            pendingReset = true
+            synchronized(pendingLock) {
+                pendingReset = true
+                pendingReleaseOwner = null
+            }
         }
     }
 }

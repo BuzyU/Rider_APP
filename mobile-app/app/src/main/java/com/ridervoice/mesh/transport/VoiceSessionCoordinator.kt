@@ -163,7 +163,7 @@ class VoiceSessionCoordinator(
         val priorMicWanted = lk?.hadMicWantedBeforeLoss() ?: (liveKitTransport.micState.value == MicState.ON)
         val priorVoxActive = lk?.hadVoxActiveBeforeLoss() ?: false
         val priorUserMuted = lk?.hadUserMutedBeforeLoss() ?: false
-        val priorDeafened = lk?.deafened?.value == true
+        val priorDeafened = lk?.hadUserDeafenedBeforeLoss() == true
         var committed = false
         try {
             liveKitTransport.pause()
@@ -265,9 +265,6 @@ class VoiceSessionCoordinator(
         val mesh = meshTransport as? MeshControl ?: return@withLock false
         val meshMicCtrl = mesh.micController
         val meshUserMuted = meshMicCtrl?.userMuted?.value == true
-        val meshVoxEnabled = meshMicCtrl?.voxEnabled?.value == true
-        val meshMicWanted = meshMicCtrl != null &&
-            (meshMicCtrl.micToggleOn.value || meshMicCtrl.pttHeld.value || (meshVoxEnabled && !meshUserMuted))
         val meshDeafened = (meshTransport as? OfflineMeshVoiceTransport)?.deafened?.value
         var committed = false
         try {
@@ -275,7 +272,7 @@ class VoiceSessionCoordinator(
             if (!audioOwnershipArbiter.claimLiveKit(onStopOfflineFirst = { mesh.pauseCaptureOnly() })) return@withLock false
             if (meshMicCtrl != null && meshDeafened != null) {
                 (liveKitTransport as? LiveKitVoiceTransport)?.overrideResumeState(
-                    userMuted = !meshMicWanted,
+                    userMuted = meshUserMuted,
                     deafened = meshDeafened
                 )
             } else if (meshDeafened != null) {
@@ -294,7 +291,7 @@ class VoiceSessionCoordinator(
             } != null
             if (!confirmed) return@withLock false
             if (meshMicCtrl != null) {
-                runCatchingCancellable { liveKitTransport.setMicrophoneEnabled(meshMicWanted) }
+                runCatchingCancellable { liveKitTransport.setMicrophoneEnabled(!meshUserMuted) }
             }
             if (meshDeafened != null) {
                 runCatchingCancellable { liveKitTransport.setDeafened(meshDeafened) }

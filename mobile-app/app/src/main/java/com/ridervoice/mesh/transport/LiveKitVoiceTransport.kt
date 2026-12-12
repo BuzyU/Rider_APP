@@ -151,6 +151,13 @@ class LiveKitVoiceTransport(
             explicitUserMicEnabled?.let { !it } ?: liveKitPort.isUserMuted.value
         }
 
+    fun hadUserDeafenedBeforeLoss(): Boolean =
+        if (pausedByCoordinator) {
+            savedDeafenedBeforePause
+        } else {
+            liveKitPort.deafened.value
+        }
+
     fun overrideResumeState(userMuted: Boolean, deafened: Boolean) {
         savedUserMutedBeforePause = userMuted
         explicitMicOverrideWhilePaused = !userMuted
@@ -412,6 +419,11 @@ class LiveKitVoiceTransport(
             }
             if (liveKitPort.connectionState.value == ConnectionState.CONNECTING) {
                 return@withLock false
+            }
+            if (!pausedByCoordinator) {
+                savedUserMutedBeforePause = explicitUserMicEnabled?.let { !it } ?: liveKitPort.isUserMuted.value
+                savedDeafenedBeforePause = liveKitPort.deafened.value
+                savedVoxRunningBeforePause = liveKitPort.isVoxRunning
             }
             pausedByCoordinator = true
             liveKitPort.setSilentProbeMode(true)

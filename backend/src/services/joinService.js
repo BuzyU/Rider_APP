@@ -76,17 +76,7 @@ async function joinWithLinkToken(rawToken, user) {
         throw resolverError(410, 'This convoy has ended', 'ROOM_ENDED')
     }
 
-    // Check denylist / REMOVED before anything else
-    const denylisted = typeof prisma.roomDenylist?.findFirst === 'function'
-        ? await prisma.roomDenylist.findFirst({
-            where: { roomId: room.id, userId: user.uid }
-        }).catch(() => null)
-        : null
-    if (denylisted) {
-        throw resolverError(403, 'You have been removed from this convoy by the host', 'REMOVED_BY_HOST')
-    }
-
-    // Check if user is already an accepted member
+    // Check if user is already an accepted member (REMOVED check is enforced by selfJoin/existingInvite)
     let existingInvite = null
     if (typeof prisma.rideInvite?.findFirst === 'function') {
         existingInvite = await prisma.rideInvite.findFirst({
@@ -174,17 +164,7 @@ async function joinWithCode(rawCode, user) {
         throw resolverError(404, 'No active convoy found with that join code', 'CODE_NOT_FOUND')
     }
 
-    // Check denylist
-    const denylisted = typeof prisma.roomDenylist?.findFirst === 'function'
-        ? await prisma.roomDenylist.findFirst({
-            where: { roomId: room.id, userId: user.uid }
-        }).catch(() => null)
-        : null
-    if (denylisted) {
-        throw resolverError(403, 'You have been removed from this convoy by the host', 'REMOVED_BY_HOST')
-    }
-
-    // Self-join transition
+    // Self-join transition (REMOVED check is enforced inside selfJoin)
     const { isNew, alreadyMember } = await selfJoin({
         roomId: room.id,
         inviteeId: user.uid,

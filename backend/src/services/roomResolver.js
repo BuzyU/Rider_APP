@@ -129,6 +129,7 @@ function buildBaseSelect(optsSelect = {}) {
         status: true,
         ownerId: true,
         diagnosticsEnabled: true,
+        offlineMeshEnabled: true,
         startedAt: true,
         endedAt: true,
         joinCode: true,

@@ -45,6 +45,7 @@ const VALID_TRANSITIONS = {
     },
     SELF_JOIN: {
         null: 'ACCEPTED',
+        PENDING: 'ACCEPTED',
         LEFT: 'ACCEPTED',
         DECLINED: 'ACCEPTED'     // self-join always accepted if link/code valid
     },
@@ -52,8 +53,10 @@ const VALID_TRANSITIONS = {
         ACCEPTED: 'LEFT'
     },
     REMOVE: {
+        null: 'REMOVED',
         PENDING: 'REMOVED',
         ACCEPTED: 'REMOVED',
+        DECLINED: 'REMOVED',
         LEFT: 'REMOVED'
     }
 }

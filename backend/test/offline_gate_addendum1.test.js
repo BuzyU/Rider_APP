@@ -476,8 +476,16 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
 
             // Mock findUnique for newHostInvite check in transfer-host
             const origInviteFindUnique = prisma.rideInvite.findUnique
+            const origInviteDeleteMany = prisma.rideInvite.deleteMany
             prisma.rideInvite.findUnique = async () => ({ status: 'ACCEPTED' })
             prisma.rideInvite.upsert = async () => ({})
+            prisma.rideInvite.deleteMany = async (args) => {
+                const targetId = args?.where?.inviteeId
+                if (targetId) {
+                    mockInvites = mockInvites.filter(i => i.inviteeId !== targetId)
+                }
+                return { count: 1 }
+            }
             prisma.roomJoinToken = { updateMany: async () => ({ count: 0 }) }
 
             // Host transfers to rider_new_host
@@ -505,6 +513,7 @@ describe('Addendum 1: A1, A2, A3, A4 Offline Credential Timing & StartRideGate',
             assert.strictEqual(startRes.status, 200)
 
             prisma.rideInvite.findUnique = origInviteFindUnique
+            prisma.rideInvite.deleteMany = origInviteDeleteMany
         })
 
         it('host leave is rejected with HOST_CANNOT_LEAVE and POST /end cleanly ends the convoy', async () => {

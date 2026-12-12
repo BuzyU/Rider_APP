@@ -166,8 +166,19 @@ function computeCreatePayloadHash(payload) {
     return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }
 
-// In-memory fallback only when database model is unavailable in tests
+// In-memory fallback only when database model is unavailable in tests (bounded LRU eviction)
+const MAX_IN_MEMORY_FALLBACK_REQUESTS = 500
 const inMemoryFallbackRequests = new Map()
+
+function rememberFallbackRequest(key, value) {
+    if (inMemoryFallbackRequests.has(key)) {
+        inMemoryFallbackRequests.delete(key)
+    } else if (inMemoryFallbackRequests.size >= MAX_IN_MEMORY_FALLBACK_REQUESTS) {
+        const oldestKey = inMemoryFallbackRequests.keys().next().value
+        if (oldestKey !== undefined) inMemoryFallbackRequests.delete(oldestKey)
+    }
+    inMemoryFallbackRequests.set(key, value)
+}
 
 // --- POST /lobby/create -------------------------------------------------------
 
@@ -482,7 +493,7 @@ router.post('/create', async (req, res, next) => {
         }
 
         if (clientRequestId) {
-            inMemoryFallbackRequests.set(`${hostId}:${clientRequestId}`, { response: respPayload, payloadHash })
+            rememberFallbackRequest(`${hostId}:${clientRequestId}`, { response: respPayload, payloadHash })
         }
 
         res.status(201).json(respPayload)
@@ -511,6 +522,10 @@ router.get('/:roomRef/status', async (req, res, next) => {
                         id: true,
                         status: true,
                         source: true,
+                        createdAt: true,
+                        offlineConfigStatus: true,
+                        offlineConfigUpdatedAt: true,
+                        lastLobbyPollAt: true,
                         invitee: {
                             select: { id: true, handle: true, displayName: true, bikeModel: true }
                         }
@@ -751,7 +766,14 @@ router.post('/:roomRef/start', async (req, res, next) => {
             const TERMINAL = new Set(['READY', 'OPTED_OUT', 'UNAVAILABLE', 'UNAVAILABLE_DEVICE', 'FAILED', 'TIMED_OUT'])
             const allInvites = typeof prisma.rideInvite?.findMany === 'function' ? await prisma.rideInvite.findMany({
                 where: { roomId: room.id, status: 'ACCEPTED' },
-                select: { id: true, inviteeId: true, createdAt: true, offlineConfigStatus: true, offlineConfigUpdatedAt: true }
+                select: {
+                    id: true,
+                    inviteeId: true,
+                    createdAt: true,
+                    offlineConfigStatus: true,
+                    offlineConfigUpdatedAt: true,
+                    lastLobbyPollAt: true
+                }
             }).catch(() => []) : []
 
             for (const inv of allInvites) {
@@ -1101,8 +1123,22 @@ router.delete('/:roomRef/riders/:userId', async (req, res, next) => {
             }).catch(() => { })
         }
 
+        // WP-21: Rotate offlineBackupCode on kick so removed riders cannot derive fresh offline mesh keys
+        let rotatedCode = null
+        if (room.offlineBackupCode && typeof prisma.room?.update === 'function') {
+            rotatedCode = generateOfflineBackupCode()
+            await prisma.room.update({
+                where: { id: room.id },
+                data: { offlineBackupCode: rotatedCode },
+                select: { id: true }
+            }).catch((err) => {
+                console.warn(`[lobbyRoutes] Failed to rotate offlineBackupCode after kick: ${err.message}`)
+                rotatedCode = null
+            })
+        }
+
         invalidateRoom(room.id)
-        res.json({ success: true, removedUserId: userId })
+        res.json({ success: true, removedUserId: userId, offlineBackupCodeRotated: Boolean(rotatedCode) })
     } catch (error) {
         if (error instanceof ResolverError) {
             return res.status(error.status).json({ error: error.message, code: error.code })
@@ -1257,31 +1293,48 @@ router.post('/:roomRef/transfer-host', async (req, res, next) => {
             })
         }
 
-        // H5 - old host gets ACCEPTED invite so they remain a member
-        await prisma.rideInvite.upsert({
-            where: { roomId_inviteeId: { roomId: room.id, inviteeId: hostId } },
-            create: {
-                roomId: room.id,
-                inviterId: newHostId,
-                inviteeId: hostId,
-                status: 'ACCEPTED',
-                source: 'HOST_INVITE'
-            },
-            update: { status: 'ACCEPTED', updatedAt: new Date() }
-        })
+        // WP-21: Wrap ownership transfer atomically in prisma.$transaction and remove new host's
+        // ACCEPTED invite so acceptedCount does not double-count the new host.
+        const runTransfer = async (tx) => {
+            await tx.rideInvite.upsert({
+                where: { roomId_inviteeId: { roomId: room.id, inviteeId: hostId } },
+                create: {
+                    roomId: room.id,
+                    inviterId: newHostId,
+                    inviteeId: hostId,
+                    status: 'ACCEPTED',
+                    source: 'HOST_INVITE'
+                },
+                update: { status: 'ACCEPTED', updatedAt: new Date() }
+            })
 
-        await prisma.room.update({
-            where: { id: room.id },
-            data: { ownerId: newHostId },
-            select: { id: true }
-        })
+            if (typeof tx.rideInvite?.deleteMany === 'function') {
+                await tx.rideInvite.deleteMany({
+                    where: { roomId: room.id, inviteeId: newHostId }
+                })
+            }
+
+            await tx.room.update({
+                where: { id: room.id },
+                data: { ownerId: newHostId },
+                select: { id: true }
+            })
+
+            // H6 - revoke share links created by old host
+            if (typeof tx.roomJoinToken?.updateMany === 'function') {
+                await tx.roomJoinToken.updateMany({
+                    where: { roomId: room.id, createdById: hostId, revokedAt: null },
+                    data: { revokedAt: new Date() }
+                })
+            }
+        }
+
+        if (typeof prisma.$transaction === 'function') {
+            await prisma.$transaction(runTransfer)
+        } else {
+            await runTransfer(prisma)
+        }
         invalidateRoom(room.id)
-
-        // H6 - revoke share links created by old host
-        await prisma.roomJoinToken.updateMany({
-            where: { roomId: room.id, createdById: hostId, revokedAt: null },
-            data: { revokedAt: new Date() }
-        })
 
         // R12: Send HOST_TRANSFERRED event to LiveKit room data channel
         const newHostUser = await prisma.user.findUnique({

@@ -287,6 +287,7 @@ async function sweepStaleRooms(deps = {}) {
             for (const room of ancientActive) {
                 const targetName = resolveLkRoomName(room)
                 let connectedCount = null
+                let livekitErrored = false
                 try {
                     if (livekitClient && typeof livekitClient.listParticipants === 'function') {
                         const participants = await livekitClient.listParticipants(targetName)
@@ -295,7 +296,17 @@ async function sweepStaleRooms(deps = {}) {
                         }
                     }
                 } catch (e) {
-                    connectedCount = null
+                    if (!isNotFoundError(e)) {
+                        livekitErrored = true
+                        console.warn(`[roomSweeper] LiveKit listParticipants failed for ancient active room ${room.id}; skipping sweep:`, e.message)
+                    } else {
+                        connectedCount = 0
+                    }
+                }
+
+                // WP-21: Never end a potentially active room when LiveKit is unreachable/erroring
+                if (livekitErrored) {
+                    continue
                 }
 
                 // F-18: If riders are currently connected in LiveKit, skip ending this active room
@@ -352,8 +363,8 @@ async function sweepStaleRooms(deps = {}) {
                             })
                         }
 
-                        // Has offline continuity lease?
-                        const hasOfflineLease = Boolean(room.offlineBackupCode) || room.offlineMeshEnabled === true
+                        // WP-21: Tie offline continuity lease strictly to offlineMeshEnabled (not lazy-backfilled backup code alone)
+                        const hasOfflineLease = room.offlineMeshEnabled !== false && Boolean(room.offlineBackupCode)
                         const emptyTimeoutThreshold = hasOfflineLease ? timeLimits.OFFLINE_BUDGET_MS : standardEmptyTimeoutMs
                         if (Date.now() - emptySince >= emptyTimeoutThreshold) {
                             const updated = await prisma.room.updateMany({

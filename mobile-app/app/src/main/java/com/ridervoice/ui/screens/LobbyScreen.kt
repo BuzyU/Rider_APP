@@ -756,7 +756,12 @@ fun LobbyScreen(
                         isHost = isHost,
                         meshConfig = currentMeshConfig,
                         offlineBackupCode = status?.offlineBackupCode,
-                        onToggleOffline = { viewModel.toggleOfflineMesh(it) },
+                        onToggleOffline = { enabled ->
+                            viewModel.toggleOfflineMesh(enabled)
+                            if (isHost) {
+                                viewModel.toggleRoomOfflineMesh(currentRoomRef, enabled)
+                            }
+                        },
                         onToggleAutoFallback = { viewModel.toggleAutomaticFallback(it) },
                         onToggleWarmStandby = { viewModel.toggleWarmStandby(it) },
                         isConfiguring = isConfiguring,

@@ -25,9 +25,18 @@ fun selectRoomHost(gate: GateDecision): RoomHostSelection =
  */
 object OfflineMeshGate {
     @Volatile private var settings: MeshRuntimeSettings = MeshRuntimeSettings.AllOff
+    @Volatile private var standaloneSessionActive: Boolean = false
     val settingsFlow: StateFlow<MeshSettingsSnapshot> get() = settings.settingsFlow
 
     fun install(s: MeshRuntimeSettings) { settings = s }
+
+    /** Marks whether the user explicitly launched a standalone offline mesh session. */
+    fun setStandaloneSessionActive(active: Boolean) {
+        standaloneSessionActive = active
+    }
+
+    /** Standalone offline lobby/HUD availability depends only on the build gate, not on an active online ride. */
+    fun isStandaloneOfflineAllowed(buildFlag: Boolean = isBuildGateOpen()): Boolean = buildFlag
 
     /** Synchronously mirrors the active ride's room-level flags into runtime settings. */
     fun syncMirror(snapshot: RoomMeshMirrorSnapshot?) {
@@ -39,7 +48,7 @@ object OfflineMeshGate {
 
     fun decision(
         buildFlag: Boolean = isBuildGateOpen(),
-        offlineMeshEnabled: Boolean = settings.offlineMeshEnabled
+        offlineMeshEnabled: Boolean = settings.offlineMeshEnabled || standaloneSessionActive
     ): GateDecision {
         return when {
             !buildFlag -> GateDecision.DISABLED_BY_BUILD
@@ -48,10 +57,10 @@ object OfflineMeshGate {
         }
     }
 
-    /** Offline mesh may run only if both the build flag and the user setting are on. */
+    /** Offline mesh may run only if both the build flag and either the room setting or an explicit standalone session is on. */
     fun isOfflineAllowed(
         buildFlag: Boolean = isBuildGateOpen(),
-        offlineMeshEnabled: Boolean = settings.offlineMeshEnabled
+        offlineMeshEnabled: Boolean = settings.offlineMeshEnabled || standaloneSessionActive
     ): Boolean = decision(buildFlag, offlineMeshEnabled) == GateDecision.ENABLED
 
     /** Automatic online-to-offline fallback additionally requires its own setting. */

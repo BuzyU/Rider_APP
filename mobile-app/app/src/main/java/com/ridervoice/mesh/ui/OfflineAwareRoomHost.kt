@@ -138,6 +138,29 @@ fun OfflineAwareRoomHost(
     viewModel: OfflineAwareRoomViewModel = hiltViewModel(),
     @Suppress("UNUSED_PARAMETER") onPairBackupClick: (() -> Unit)? = null
 ) {
+    // Single-screen UX ("One Screen, Two Engines"): always keep RoomScreen visible so UI/UX and
+    // rider muscle memory stay identical across Online (LiveKit) and Offline (Mesh) engines.
+    // RoomViewModel multiplexes both engines seamlessly underneath RoomScreen.
+    Box(modifier = Modifier.fillMaxSize()) {
+        RoomScreen(
+            roomName = roomName,
+            userName = userName,
+            onLeave = onLeave,
+            onSosClick = onSosClick
+        )
+        OfflineAwareRoomOverlay(
+            viewModel = viewModel,
+            onPairBackupClick = onPairBackupClick
+        )
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun OfflineAwareRoomOverlay(
+    viewModel: OfflineAwareRoomViewModel = hiltViewModel(),
+    @Suppress("UNUSED_PARAMETER") onPairBackupClick: (() -> Unit)? = null
+) {
     val convoyModeState by viewModel.convoyModeState.collectAsStateWithLifecycle()
     val localTransportState by viewModel.localTransportState.collectAsStateWithLifecycle()
     val autoSwitchState by viewModel.autoSwitchState.collectAsStateWithLifecycle()
@@ -168,24 +191,14 @@ fun OfflineAwareRoomHost(
         }
     }
 
-    // Single-screen UX ("One Screen, Two Engines"): always keep RoomScreen visible so UI/UX and
-    // rider muscle memory stay identical across Online (LiveKit) and Offline (Mesh) engines.
-    // RoomViewModel multiplexes both engines seamlessly underneath RoomScreen.
     Box(modifier = Modifier.fillMaxSize()) {
-        RoomScreen(
-            roomName = roomName,
-            userName = userName,
-            onLeave = onLeave,
-            onSosClick = onSosClick
-        )
-
         val effectiveBannerState = when (localTransportState) {
             LocalTransportState.ONLINE_SUSPECT -> AutoSwitchState.ONLINE_SUSPECT
             LocalTransportState.STARTING_OFFLINE -> AutoSwitchState.STARTING_OFFLINE_MESH
             LocalTransportState.OFFLINE_ACTIVE -> AutoSwitchState.OFFLINE_ACTIVE
             LocalTransportState.STARTING_ONLINE -> AutoSwitchState.HANDING_BACK_TO_LIVEKIT
             LocalTransportState.FALLBACK_UNAVAILABLE -> AutoSwitchState.FALLBACK_UNAVAILABLE
-            LocalTransportState.RECOVERY_FAILED -> AutoSwitchState.ONLINE_RECOVERING
+            LocalTransportState.RECOVERY_FAILED -> AutoSwitchState.FALLBACK_UNAVAILABLE
             LocalTransportState.VOICE_UNAVAILABLE,
             LocalTransportState.GENERATION_UNKNOWN,
             LocalTransportState.GENERATION_EXHAUSTED -> AutoSwitchState.FALLBACK_UNAVAILABLE
@@ -200,15 +213,15 @@ fun OfflineAwareRoomHost(
                 peerCount = meshPeerTotal,
                 maxHops = com.ridervoice.mesh.MeshConfig.MAX_CHAIN_HOPS,
                 onViewDiagnostics = { showDiagDialog = true },
-                fallbackReason = if (moreThanSixDisabled || meshPeerTotal == 0) {
-                    FallbackReason.NO_RIDERS_NEARBY
-                } else {
-                    FallbackReason.UNKNOWN
+                fallbackReason = when {
+                    localTransportState == LocalTransportState.RECOVERY_FAILED -> FallbackReason.HANDOFF_FAILED
+                    moreThanSixDisabled || meshPeerTotal == 0 -> FallbackReason.NO_RIDERS_NEARBY
+                    else -> FallbackReason.UNKNOWN
                 },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .rvHorizontalSafeArea()
-                    .padding(top = rememberRvSafeTopPadding() + RvDimens.rideTopBarHeight + 4.dp, start = 12.dp, end = 12.dp)
+                    .padding(top = rememberRvSafeTopPadding() + RvDimens.rideTopBarHeight + 16.dp, start = 12.dp, end = 12.dp)
             )
         }
 

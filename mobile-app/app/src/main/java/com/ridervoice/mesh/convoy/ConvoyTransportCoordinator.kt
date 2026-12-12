@@ -779,12 +779,14 @@ class ConvoyTransportCoordinator(
             return IncomingOutcome.PROPOSAL_TRACKED
         }
 
-        // Ignore stale OFFLINE replay from the exact episode we just solo-recovered out of,
+        // Ignore stale OFFLINE replay from the exact episode we just solo-recovered out of (bounded by 60s TTL),
         // or an independent peer's lower/equal-gen OFFLINE during the 15 s post-solo anti-bounce window.
-        // Brand-new outages occurring > 15 s after solo recovery (even at gen=1) are ALWAYS accepted.
+        // Brand-new outages occurring after the TTL / anti-bounce window are ALWAYS accepted.
         if (incoming.mode == TransportMode.OFFLINE && acceptedDecision == null && lastSoloRecoveredOfflineGen > 0L) {
-            val isSameSoloDecision = lastSoloRecoveredDecisionId?.contentEquals(incoming.decisionId) == true
-            val inAntiBounceWindow = (now - lastSoloRecoveredAtMs) in 0L until 15_000L &&
+            val elapsedSinceSolo = now - lastSoloRecoveredAtMs
+            val isSameSoloDecision = lastSoloRecoveredDecisionId?.contentEquals(incoming.decisionId) == true &&
+                elapsedSinceSolo in 0L until SOLO_DECISION_IGNORE_TTL_MS
+            val inAntiBounceWindow = elapsedSinceSolo in 0L until 15_000L &&
                 incoming.generation <= lastSoloRecoveredOfflineGen
             if (isSameSoloDecision || inAntiBounceWindow) {
                 peerOnlineHelperBaseGen = incoming.generation
@@ -1047,9 +1049,16 @@ class ConvoyTransportCoordinator(
         diagnosticsBuffer.add(ProtocolDiagnostic(code, detail, now))
     }
 
-    private enum class IncomingOutcome { ADOPTED, PROPOSAL_TRACKED, IGNORED, ROSTER_MISMATCH }
+    internal fun processIncomingDecisionForTest(
+        incoming: TransportDecision,
+        membership: ConvoyMembershipSnapshot,
+        now: Long = clock.nowMs()
+    ): IncomingOutcome = processIncomingDecision(incoming, membership, now)
+
+    internal enum class IncomingOutcome { ADOPTED, PROPOSAL_TRACKED, IGNORED, ROSTER_MISMATCH }
 
     companion object {
+        const val SOLO_DECISION_IGNORE_TTL_MS = 60_000L
         fun isSeqNewer16(candidate: Int, previous: Int): Boolean {
             val diff = (candidate - previous) and 0xFFFF
             return diff in 1..0x7FFF

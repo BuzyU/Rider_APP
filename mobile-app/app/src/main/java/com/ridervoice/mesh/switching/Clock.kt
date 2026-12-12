@@ -9,6 +9,8 @@ fun interface Clock {
 }
 
 object SystemClock : Clock {
-    override fun nowMs(): Long = System.currentTimeMillis()
+    override fun nowMs(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrNull()?.takeIf { it > 0L }
+            ?: (System.nanoTime() / 1_000_000L)
 }
 

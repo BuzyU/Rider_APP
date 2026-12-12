@@ -46,7 +46,8 @@ data class LobbyStatus(
     val estimatedDurationMin: Int? = null,
     val offlineMeshEnabled: Boolean = true,
     val blockingRidersCount: Int = 0,
-    val serverTime: String? = null
+    val serverTime: String? = null,
+    val rosterHash8: String? = null
 )
 
 @Immutable
@@ -100,7 +101,8 @@ data class StartRideResponse(
     val offlineBackupCode: String? = null,
     val diagnosticsEnabled: Boolean = false,
     val testNumber: Int? = null,
-    val expiresAt: String? = null
+    val expiresAt: String? = null,
+    val rosterHash8: String? = null
 )
 
 data class JoinTokenRequest(

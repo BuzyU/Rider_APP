@@ -63,6 +63,7 @@ fun OfflineRoomScreen(
     val voxBridge = meshTransport?.voxBridge
     val micToggleOn by (micController?.micToggleOn ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
     val isVoxEnabled by (micController?.voxEnabled ?: voxBridge?.voxEnabled ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
+    val isUserMuted by (micController?.userMuted ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
     val isPttActive by (micController?.pttHeld ?: voxBridge?.isPttActive ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
     val activeRoute by (meshTransport?.audioRoute ?: MutableStateFlow(AudioRoute.SPEAKER)).collectAsStateWithLifecycle()
     val transportDeafened by (meshTransport?.deafened ?: MutableStateFlow(false)).collectAsStateWithLifecycle()
@@ -93,7 +94,11 @@ fun OfflineRoomScreen(
             )
         },
         bottomBar = {
-            val isMicOn = micToggleOn || isPttActive || micState == MicState.ON || micState == MicState.STARTING
+            val isMicOn = if (isVoxEnabled) {
+                !isUserMuted && !isDeafened
+            } else {
+                micToggleOn || isPttActive || micState == MicState.ON || micState == MicState.STARTING
+            }
             MeshBottomBar(
                 isMicEnabled = isMicOn,
                 isDeafened = isDeafened,
@@ -102,7 +107,15 @@ fun OfflineRoomScreen(
                 isPttActive = isPttActive,
                 onToggleMic = {
                     if (micController != null) {
-                        micController.setMicToggled(!micToggleOn)
+                        if (isVoxEnabled) {
+                            val nextMuted = !isUserMuted
+                            micController.setUserMuted(nextMuted)
+                            if (nextMuted && micToggleOn) {
+                                micController.setMicToggled(false)
+                            }
+                        } else {
+                            micController.setMicToggled(!micToggleOn)
+                        }
                     } else {
                         val next = !isMicOn
                         coroutineScope.launch {

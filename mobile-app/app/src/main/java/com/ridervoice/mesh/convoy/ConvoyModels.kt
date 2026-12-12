@@ -65,7 +65,8 @@ class ConvoyMembershipSnapshot private constructor(
         fun create(
             sessionId: UUID,
             rawMembers: List<ConvoyMember>,
-            localRevision: Long = 0L
+            localRevision: Long = 0L,
+            canonicalRosterHash8: ByteArray? = null
         ): ConvoyMembershipSnapshot {
             val normalized = rawMembers.map { m ->
                 val normId = ConvoyHash.normalizeNfcString(m.stableMemberId)
@@ -84,7 +85,11 @@ class ConvoyMembershipSnapshot private constructor(
             }
             val meshIds = sorted.filter { it.role == MemberRole.MESH_PARTICIPANT }.map { it.stableMemberId }
             val fullHash = ConvoyHash.computeRosterHash(sessionId, sorted)
-            val shortHash = fullHash.copyOfRange(0, 8)
+            val shortHash = if (canonicalRosterHash8 != null && canonicalRosterHash8.size == 8) {
+                canonicalRosterHash8.copyOf()
+            } else {
+                fullHash.copyOfRange(0, 8)
+            }
             return ConvoyMembershipSnapshot(
                 sessionId = sessionId,
                 members = sorted,

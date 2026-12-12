@@ -35,11 +35,11 @@ fun RiderList(
     currentLocation: Location?,
     modifier: Modifier = Modifier
 ) {
-    val activeParticipants = remember(participants) {
-        participants.filter { !it.isGhost }
+    val displayedParticipants = remember(participants) {
+        participants.sortedBy { it.isGhost }
     }
 
-    if (activeParticipants.isEmpty()) {
+    if (displayedParticipants.isEmpty()) {
         Box(
             modifier = modifier.fillMaxWidth().padding(vertical = 16.dp),
             contentAlignment = Alignment.Center
@@ -70,7 +70,7 @@ fun RiderList(
             contentPadding = PaddingValues(vertical = 4.dp)
         ) {
             items(
-                items = activeParticipants,
+                items = displayedParticipants,
                 key = { it.identity }
             ) { participant ->
                 val isCurrentUser = (participant.identity == currentUid)

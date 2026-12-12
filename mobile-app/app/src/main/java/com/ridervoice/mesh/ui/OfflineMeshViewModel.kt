@@ -197,6 +197,7 @@ class OfflineMeshViewModel private constructor(
         }
         _liveKitConflictError.value = false
         startedStandaloneSession = true
+        com.ridervoice.mesh.OfflineMeshGate.setStandaloneSessionActive(true)
         securePrefs?.let { prefs ->
             val sensitivity = when (prefs.getString("settings_vox_sensitivity", "Medium")) {
                 "Low" -> 0.2f
@@ -235,6 +236,7 @@ class OfflineMeshViewModel private constructor(
 
     fun stopSession() {
         startedStandaloneSession = false
+        com.ridervoice.mesh.OfflineMeshGate.setStandaloneSessionActive(false)
         holder.clearCurrent()
         wifiAwareLinkController.stop()
         bleChainLinkController.stop()
@@ -247,6 +249,7 @@ class OfflineMeshViewModel private constructor(
 
     fun leave() {
         startedStandaloneSession = false
+        com.ridervoice.mesh.OfflineMeshGate.setStandaloneSessionActive(false)
         holder.clearCurrent()
         wifiAwareLinkController.stop()
         bleChainLinkController.stop()

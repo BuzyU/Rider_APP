@@ -53,6 +53,7 @@ import com.ridervoice.mesh.transport.MeshCadence
 import com.ridervoice.mesh.transport.MeshControl
 import com.ridervoice.mesh.transport.OfflineMeshVoiceTransport
 import com.ridervoice.mesh.transport.OnlineParticipant
+import com.ridervoice.mesh.transport.PeerTransportKind
 import com.ridervoice.mesh.transport.UnifiedVoicePeer
 import com.ridervoice.mesh.transport.VoiceSession
 import com.ridervoice.mesh.transport.VoiceSessionCoordinator
@@ -78,6 +79,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -275,19 +277,9 @@ class MeshAutoSwitchManager(
 
     val autoSwitchState: StateFlow<AutoSwitchState> = stateMachine.state
 
-    val isOfflineEngineActive: StateFlow<Boolean> = combine(autoSwitchState, localTransportState) { sw, lt ->
-        sw in setOf(
-            AutoSwitchState.STARTING_OFFLINE_MESH,
-            AutoSwitchState.OFFLINE_ACTIVE,
-            AutoSwitchState.ONLINE_RECOVERING,
-            AutoSwitchState.HANDING_BACK_TO_LIVEKIT
-        ) || lt in setOf(
-            LocalTransportState.STARTING_OFFLINE,
-            LocalTransportState.OFFLINE_ACTIVE,
-            LocalTransportState.STARTING_ONLINE,
-            LocalTransportState.RECOVERY_FAILED
-        )
-    }.stateIn(scope, SharingStarted.Eagerly, false)
+    val isOfflineEngineActive: StateFlow<Boolean> = coordinator.activeKind
+        .map { it == PeerTransportKind.OFFLINE_MESH }
+        .stateIn(scope, SharingStarted.Eagerly, coordinator.activeKind.value == PeerTransportKind.OFFLINE_MESH)
 
     fun resolveOnlineIdForMeshDevice(meshDeviceId: String): String? {
         val snap = activeConvoyMembership
@@ -456,9 +448,16 @@ class MeshAutoSwitchManager(
                             com.ridervoice.mesh.session.OfflineSession.normalize(it)
                         }
                         val curBackupForRoom = secretProvider.getSessionForOnlineRide(currentRide.roomId)
+                        // Re-provision backup session before its 8h TTL expires on long rides (1h renewal margin)
+                        val backupNearExpiry = curBackupForRoom != null &&
+                            curBackupForRoom.isExpired(System.currentTimeMillis() + 3_600_000L)
+                        val attemptKey = "${currentRide.roomId}:$normCode"
+                        if (backupNearExpiry && normCode != null) {
+                            attemptedProvisionAttempts.remove(attemptKey)
+                        }
                         if (normCode != null &&
-                            (curBackupForRoom == null || attemptedBackupRoomCodes[currentRide.roomId] != normCode) &&
-                            attemptedProvisionAttempts.add("${currentRide.roomId}:$normCode")
+                            (curBackupForRoom == null || backupNearExpiry || attemptedBackupRoomCodes[currentRide.roomId] != normCode) &&
+                            attemptedProvisionAttempts.add(attemptKey)
                         ) {
                             if (sessionHolder.provisionFromBackupCode(normCode, roomId = currentRide.roomId)) {
                                 attemptedBackupRoomCodes[currentRide.roomId] = normCode
@@ -949,9 +948,23 @@ class MeshAutoSwitchManager(
         awareDiscoveryStartedMs = 0L
         wifiAwareLinkController.stop()
         bleChainLinkController.stop()
+        val wasOffline = stateMachine.state.value != AutoSwitchState.ONLINE ||
+            _localTransportState.value != LocalTransportState.ONLINE_ACTIVE ||
+            coordinator.activeKind.value == PeerTransportKind.OFFLINE_MESH
         clearConvoySessionState()
-        scope.launch {
-            stateMachine.endSession()
+        val keepStandalone = isStandaloneSessionActive()
+        val cleanupScope = if (scope.isActive) scope else CoroutineScope(SupervisorJob() + dispatcher)
+        cleanupScope.launch(kotlinx.coroutines.NonCancellable) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                stateMachine.endSession()
+                if (wasOffline || !keepStandalone) {
+                    coordinator.onOnlineRideEnded(keepStandaloneMesh = keepStandalone)
+                }
+                if (!keepStandalone) {
+                    runCatching { meshTransport.stop() }
+                    sessionHolder?.clearBackup()
+                }
+            }
         }
     }
 
@@ -1008,6 +1021,10 @@ class MeshAutoSwitchManager(
         )
         coord.restoreFromPersistence(snap.sessionId)
         (convoyPersistence as? EncryptedConvoyStateStore)?.saveMembership(snap)
+        // Reset legacy solo stateMachine when convoy coordinator activates so both machines never diverge
+        if (snap.isGroupFallbackEligible) {
+            scope.launch { stateMachine.endSession() }
+        }
         convoyCoordinator = coord
         convoyExecutor = SingleFlightHandoffExecutor().apply {
             val initialActual = when (coordinator.audioOwnershipArbiter.owner.value) {

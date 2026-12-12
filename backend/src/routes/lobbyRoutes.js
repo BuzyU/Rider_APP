@@ -42,6 +42,72 @@ const { issueRoomToken, lkRoomName } = require('../services/tokenService')
 const { selfJoin, removeRider, leaveRoom, notifyJoined } = require('../services/membershipService')
 const { joinLimiter, recordFailedJoinCode } = require('../middleware/rateLimiter')
 const { joinWithLinkToken, joinWithCode, joinAsMember, extractCleanToken } = require('../services/joinService')
+const MESH_CAPABLE_STATUSES = new Set([
+    'READY', 'CONFIGURING', 'CHECKING', 'PROVISIONING', 'NOT_STARTED', 'NEEDS_PERMISSION'
+])
+
+function stableSessionUuidBytes(roomId) {
+    const trimmed = String(roomId || '').trim()
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+        return Buffer.from(trimmed.replace(/-/g, ''), 'hex')
+    }
+    const md5 = crypto.createHash('md5').update(Buffer.from(trimmed.normalize('NFC'), 'utf8')).digest()
+    md5[6] = (md5[6] & 0x0f) | 0x30
+    md5[8] = (md5[8] & 0x3f) | 0x80
+    return md5
+}
+
+function isMeshCapableStatus(status) {
+    return status == null || MESH_CAPABLE_STATUSES.has(status)
+}
+
+/**
+ * Computes canonical 8-byte rosterHash8 hex (16 lowercase hex chars) matching
+ * Android ConvoyHash.computeRosterHash(sessionId, sortedCanonicalMembers) byte-for-byte.
+ */
+function computeCanonicalRosterHash8(roomId, hostId, hostStatus, acceptedInvites, offlineMeshEnabled) {
+    if (!roomId) return null
+    const seen = new Set()
+    const members = []
+    const offlineOn = offlineMeshEnabled !== false
+    if (hostId && String(hostId).trim()) {
+        const norm = String(hostId).trim().normalize('NFC')
+        if (!seen.has(norm)) {
+            seen.add(norm)
+            members.push({
+                idBuf: Buffer.from(norm, 'utf8'),
+                roleByte: (offlineOn && isMeshCapableStatus(hostStatus)) ? 0x01 : 0x02
+            })
+        }
+    }
+    for (const inv of (acceptedInvites || [])) {
+        const uid = inv?.invitee?.id || inv?.inviteeId
+        if (!uid || !String(uid).trim()) continue
+        const norm = String(uid).trim().normalize('NFC')
+        if (seen.has(norm)) continue
+        seen.add(norm)
+        const st = inv?.offlineConfigStatus ?? null
+        members.push({
+            idBuf: Buffer.from(norm, 'utf8'),
+            roleByte: (offlineOn && isMeshCapableStatus(st)) ? 0x01 : 0x02
+        })
+    }
+    if (members.length === 0) return null
+    members.sort((a, b) => Buffer.compare(a.idBuf, b.idBuf))
+    const sha = crypto.createHash('sha256')
+    sha.update(Buffer.from([0x01]))
+    sha.update(stableSessionUuidBytes(roomId))
+    sha.update(Buffer.from([members.length & 0xff]))
+    const lenBuf = Buffer.alloc(2)
+    for (const m of members) {
+        lenBuf.writeUInt16BE(m.idBuf.length, 0)
+        sha.update(lenBuf)
+        sha.update(m.idBuf)
+        sha.update(Buffer.from([m.roleByte]))
+    }
+    return sha.digest().subarray(0, 8).toString('hex')
+}
+
 const { deleteLiveKitRoom } = require('../services/roomSweeper')
 const healthRoute = require('./healthRoute')
 const { riderCallsign } = require('../services/identity')
@@ -599,6 +665,14 @@ router.get('/:roomRef/status', async (req, res, next) => {
                 : (hostConfigCache?.status || null)
         }
 
+        const rosterHash8 = computeCanonicalRosterHash8(
+            room.id,
+            host.id,
+            host.offlineConfigStatus,
+            formattedInvites.filter(inv => inv.status === 'ACCEPTED'),
+            room.offlineMeshEnabled !== false
+        )
+
         const payload = {
             roomId: room.id,
             convoyName: room.name,
@@ -625,6 +699,7 @@ router.get('/:roomRef/status', async (req, res, next) => {
             blockingRidersCount: blockingRiders.length,
             canStart,
             offlineBackupCode: room.offlineBackupCode || null,
+            rosterHash8,
             joinCode: isOwner ? room.joinCode : undefined
         }
 
@@ -744,8 +819,24 @@ router.post('/:roomRef/start', async (req, res, next) => {
 
         // Issue token via tokenService (A1 + A2 + F3)
         const tokenResult = await issueRoomToken(user, activeRoom)
+        const acceptedForHash = typeof prisma.rideInvite?.findMany === 'function' ? await prisma.rideInvite.findMany({
+            where: { roomId: room.id, status: 'ACCEPTED' },
+            select: { inviteeId: true, offlineConfigStatus: true }
+        }).catch(() => []) : []
+        const hostConfigCache = cacheService.get(`offline_config:${room.id}:${activeRoom.ownerId}`)
+        const hostStatus = activeRoom.offlineMeshEnabled === false ? 'OPTED_OUT' : (hostConfigCache?.status || null)
+        const rosterHash8 = computeCanonicalRosterHash8(
+            activeRoom.id,
+            activeRoom.ownerId,
+            hostStatus,
+            acceptedForHash.map(inv => ({
+                inviteeId: inv.inviteeId,
+                offlineConfigStatus: cacheService.get(`offline_config:${room.id}:${inv.inviteeId}`)?.status || inv.offlineConfigStatus || null
+            })),
+            activeRoom.offlineMeshEnabled !== false
+        )
 
-        res.json(tokenResult)
+        res.json({ ...tokenResult, rosterHash8 })
     } catch (error) {
         if (error instanceof ResolverError) {
             return res.status(error.status).json({ error: error.message, code: error.code })
@@ -1367,5 +1458,7 @@ router.patch('/:roomRef/offline-mesh', async (req, res, next) => {
         next(err)
     }
 })
+
+router.computeCanonicalRosterHash8 = computeCanonicalRosterHash8
 
 module.exports = router

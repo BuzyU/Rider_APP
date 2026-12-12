@@ -680,9 +680,15 @@ class ActiveRideRepository @Inject constructor(
             }
         }
         if (rawMembers.isEmpty()) return null
+        val serverHash8 = status.rosterHash8?.trim()?.takeIf { it.length == 16 }?.let { hex ->
+            runCatching {
+                ByteArray(8) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+            }.getOrNull()
+        }
         return com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot.create(
-            com.ridervoice.mesh.convoy.ConvoyHash.stableSessionUuid(roomId),
-            rawMembers
+            sessionId = com.ridervoice.mesh.convoy.ConvoyHash.stableSessionUuid(roomId),
+            rawMembers = rawMembers,
+            canonicalRosterHash8 = serverHash8
         )
     }
 

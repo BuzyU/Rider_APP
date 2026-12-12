@@ -380,27 +380,13 @@ fun NavGraph(
             val roomName = try { android.net.Uri.decode(rawRoomName) } catch (e: Exception) { rawRoomName }
             val userName = try { android.net.Uri.decode(rawUserName) } catch (e: Exception) { rawUserName }
             val meshSettings by com.ridervoice.mesh.OfflineMeshGate.settingsFlow.collectAsStateWithLifecycle()
+            val showOfflineOverlay = com.ridervoice.mesh.selectRoomHost(
+                com.ridervoice.mesh.OfflineMeshGate.decision(offlineMeshEnabled = meshSettings.offlineMeshEnabled)
+            ) == com.ridervoice.mesh.RoomHostSelection.OFFLINE_AWARE
             ConvoyRoomWithMapHost(roomName = roomName) {
-                if (com.ridervoice.mesh.selectRoomHost(
-                        com.ridervoice.mesh.OfflineMeshGate.decision(offlineMeshEnabled = meshSettings.offlineMeshEnabled)
-                    ) == com.ridervoice.mesh.RoomHostSelection.OFFLINE_AWARE
-                ) {
-                    com.ridervoice.mesh.ui.OfflineAwareRoomHost(
-                        roomName = roomName,
-                        userName = userName,
-                        onLeave  = {
-                            navController.navigate(Routes.POST_RIDE_SUMMARY) {
-                                popUpTo(Routes.HOME) { inclusive = false }
-                            }
-                        },
-                        onSosClick = {
-                            navController.navigate(Routes.sosPath(roomName))
-                        },
-                        onPairBackupClick = {
-                            navController.navigate(Routes.OFFLINE_MESH_LOBBY)
-                        }
-                    )
-                } else {
+                androidx.compose.foundation.layout.Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
+                    // Keep RoomScreen at a single stable composition slot so toggling offlineMeshEnabled
+                    // never unmounts/recreates RoomScreen or resets its UI state.
                     RoomScreen(
                         roomName = roomName,
                         userName = userName,
@@ -413,6 +399,13 @@ fun NavGraph(
                             navController.navigate(Routes.sosPath(roomName))
                         }
                     )
+                    if (showOfflineOverlay) {
+                        com.ridervoice.mesh.ui.OfflineAwareRoomOverlay(
+                            onPairBackupClick = {
+                                navController.navigate(Routes.OFFLINE_MESH_LOBBY)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -554,7 +547,7 @@ fun NavGraph(
             )
         }
         composable(Routes.OFFLINE_MESH_LOBBY) {
-            if (!com.ridervoice.mesh.OfflineMeshGate.isOfflineAllowed()) {
+            if (!com.ridervoice.mesh.OfflineMeshGate.isStandaloneOfflineAllowed()) {
                 LaunchedEffect(Unit) {
                     navController.popBackStack()
                 }
@@ -569,7 +562,7 @@ fun NavGraph(
         composable(
             route = Routes.OFFLINE_MESH_HUD
         ) {
-            if (!com.ridervoice.mesh.OfflineMeshGate.isOfflineAllowed()) {
+            if (!com.ridervoice.mesh.OfflineMeshGate.isStandaloneOfflineAllowed()) {
                 LaunchedEffect(Unit) {
                     navController.popBackStack()
                 }

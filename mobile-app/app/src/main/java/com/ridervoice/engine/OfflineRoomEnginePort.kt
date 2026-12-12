@@ -55,6 +55,9 @@ interface OfflineRoomEnginePort {
     fun setVoxEnabled(enabled: Boolean)
     fun setUserMuted(muted: Boolean) {}
     fun setVoxSensitivity(sensitivity: Float) {}
+    fun setHybridVoxMode(enabled: Boolean) {}
+    fun setHardwarePttEnabled(enabled: Boolean) {}
+    fun setNoiseCancellationEnabled(enabled: Boolean) {}
     fun setSpeedKmh(kmh: Float) {}
     suspend fun setDeafened(deafened: Boolean)
     suspend fun setAudioRoute(route: OfflineAudioRouteChoice)

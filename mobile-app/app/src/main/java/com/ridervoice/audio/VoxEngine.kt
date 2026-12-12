@@ -165,6 +165,52 @@ open class VoxEngine @Inject constructor(
     var onPttOverrideCleared: (() -> Unit)? = null
     var onHowlingFeedbackAlert: ((Long) -> Unit)? = null
     var onHardwarePttEnabledChanged: ((Boolean) -> Unit)? = null
+    var onPreRollFrames: ((List<ByteArray>) -> Unit)? = null
+
+    private val preRollLock = Any()
+    private val preRollBuffer = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES)
+    private val preRollOutputQueue = mutableListOf<ByteArray>()
+
+    fun popPreRollFrames(): List<ByteArray> = synchronized(preRollLock) {
+        val out = preRollOutputQueue.toList()
+        preRollOutputQueue.clear()
+        out
+    }
+
+    private fun recordPreRollFrame(pcmBytes: ByteArray) {
+        if (pcmBytes.isEmpty()) return
+        synchronized(preRollLock) {
+            if (preRollBuffer.size >= PRE_ROLL_FRAMES) {
+                preRollBuffer.removeFirst()
+            }
+            preRollBuffer.addLast(pcmBytes.copyOf())
+        }
+    }
+
+    private fun recordPreRollShorts(frame: ShortArray, count: Int) {
+        if (count <= 0) return
+        val bytes = ByteArray(count * 2)
+        for (i in 0 until count) {
+            val s = frame[i].toInt()
+            bytes[i * 2] = (s and 0xFF).toByte()
+            bytes[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+        }
+        recordPreRollFrame(bytes)
+    }
+
+    private fun flushPreRollFrames(): List<ByteArray> = synchronized(preRollLock) {
+        if (preRollBuffer.isEmpty()) return emptyList()
+        val snapshot = preRollBuffer.toList()
+        preRollBuffer.clear()
+        preRollOutputQueue.clear()
+        preRollOutputQueue.addAll(snapshot)
+        snapshot
+    }
+
+    private fun clearPreRoll() = synchronized(preRollLock) {
+        preRollBuffer.clear()
+        preRollOutputQueue.clear()
+    }
 
     @Volatile private var lastTxFrameTime = 0L
     @Volatile private var lastRestartTime = 0L
@@ -231,13 +277,14 @@ open class VoxEngine @Inject constructor(
     }
 
     private fun stepAdmWatchdog(now: Long): String? {
-        // Safety liveness guard: if openMic() released own AudioRecord to give WebRTC ADM exclusive
-        // mic hardware access, and ADM has emitted no frames for >= 3.5 s (either zero frames since
-        // openMic() or stalled mid-utterance) while VOX holds the mic open, close the mic and resume
-        // own AudioRecord so the gate can never stick open forever.
+        // Safety liveness guard: ONLY apply the 3.5 s ADM stall forced-close when the device is
+        // running on the ADM capture path ("adm"). When the device runs on the "own" AudioRecord
+        // path, ADM is known to emit 0 frames on this handset so cutting TX at 3.5 s would sever
+        // normal continuous speech mid-sentence.
         val openSince = micOpenedAtMs
         val lastActivity = maxOf(openSince, evaluator.lastAdmFrameTime)
         if (_isMicOpen.value && !pttOverride && audioRecord == null &&
+            evaluator.activePath == "adm" &&
             openSince > 0L && (now - lastActivity) >= 3_500L
         ) {
             Log.w(TAG, "ADM stalled for >=3.5s while mic open with own AudioRecord paused; closing mic")
@@ -289,12 +336,19 @@ open class VoxEngine @Inject constructor(
             onPttOverrideCleared?.invoke()
         }
         closeMic()
+        clearPreRoll()
         Log.d(TAG, "VOX engine stopped")
     }
 
     internal fun tickAdmWatchdogForTest(now: Long): String = evaluateCapturePathTick(now, SAMPLE_RATE)
 
     internal fun tickAdmWatchdogStepForTest(now: Long): String? = stepAdmWatchdog(now)
+
+    internal fun openMicForTest(openedAtMs: Long = System.currentTimeMillis()) {
+        micOpenedAtMs = openedAtMs
+        _isMicOpen.value = true
+        lastTxFrameTime = openedAtMs
+    }
 
     private fun evaluateCapturePathTick(now: Long, sampleRate: Int): String {
         val previousPath: String
@@ -408,6 +462,7 @@ open class VoxEngine @Inject constructor(
 
                         if (voxEnabled && !pttOverride) {
                             if (!_isMicOpen.value) {
+                                recordPreRollShorts(frame, read)
                                 when (detector.evaluateWithFrame(frame, read, SAMPLE_RATE, rms, now, false, frameMs)) {
                                     VoxDetector.Decision.OPEN -> {
                                         // Release own AudioRecord synchronously BEFORE opening WebRTC TX gate
@@ -483,6 +538,7 @@ open class VoxEngine @Inject constructor(
 
     companion object {
         const val ADM_ZERO_FPS_GRACE_SECONDS = 3
+        const val PRE_ROLL_FRAMES = 4 // 4 x 20 ms = 80 ms pre-roll ring buffer
     }
 
     val pathSwitchCount: Int get() = evaluator.pathSwitchCount
@@ -529,6 +585,7 @@ open class VoxEngine @Inject constructor(
                 // Allow ADM frames to open VOX whenever ADM owns capture OR own AudioRecord is released
                 // (prevents post-utterance deafness while activePath == "own" and audioRecord == null).
                 if (evaluator.activePath == "adm" || audioRecord == null) {
+                    recordPreRollFrame(pcmBytes)
                     when (detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = false, frameDurationMs = frameMs)) {
                         VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
                         else -> {}
@@ -664,17 +721,24 @@ open class VoxEngine @Inject constructor(
 
     @Volatile private var micOpenedAtMs: Long = 0L
 
-    private fun openMic(@Suppress("UNUSED_PARAMETER") isFromVox: Boolean = false) {
+    private fun openMic(isFromVox: Boolean = false) {
         if (_isMicOpen.value) return
         // Release competing own AudioRecord BEFORE opening WebRTC TX gate so Android AudioPolicy
         // never silences LiveKit's VOICE_COMMUNICATION AudioRecord to all zeros.
         if (audioRecord != null) {
             stopOwnAudioRecord()
         }
+        val preRoll = if (isFromVox) flushPreRollFrames() else {
+            clearPreRoll()
+            emptyList()
+        }
         val now = System.currentTimeMillis()
         micOpenedAtMs = now
         _isMicOpen.value = true
         lastTxFrameTime = now
+        if (preRoll.isNotEmpty()) {
+            onPreRollFrames?.invoke(preRoll)
+        }
         onMicStateChange?.invoke(true)
     }
 

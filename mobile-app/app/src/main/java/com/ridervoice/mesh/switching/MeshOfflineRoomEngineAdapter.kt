@@ -118,6 +118,18 @@ class MeshOfflineRoomEngineAdapter(
         meshTransport.micController.setSensitivity(sensitivity)
     }
 
+    override fun setHybridVoxMode(enabled: Boolean) {
+        meshTransport.setHybridVoxMode(enabled)
+    }
+
+    override fun setHardwarePttEnabled(enabled: Boolean) {
+        meshTransport.setHardwarePttEnabled(enabled)
+    }
+
+    override fun setNoiseCancellationEnabled(enabled: Boolean) {
+        meshTransport.setNoiseCancellationEnabled(enabled)
+    }
+
     override fun setSpeedKmh(kmh: Float) {
         meshTransport.micController.setSpeedKmh(kmh)
     }

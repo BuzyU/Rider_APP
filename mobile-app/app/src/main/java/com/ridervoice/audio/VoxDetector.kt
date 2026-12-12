@@ -23,7 +23,8 @@ data class VoxConfig(
     val playbackGuardSpeakerMultiplier: Float = 1.75f,
     val playbackGuardHeadsetMultiplier: Float = 1.35f,
     val howlingSustainedMs: Long = 600L,
-    val howlingCooldownMs: Long = 2000L
+    val howlingCooldownMs: Long = 2000L,
+    val maxCombinedThresholdMultiplier: Float = 2.5f
 )
 
 class NoiseFloorTracker(private val cfg: VoxConfig) {
@@ -660,10 +661,14 @@ class VoxDetector(
     }
 
     fun effectiveOpenThreshold(now: Long): Float {
-        val base = openThreshold
-        if (!isInPlaybackGuard(now)) return base
-        val mult = if (isSpeakerRoute) cfg.playbackGuardSpeakerMultiplier else cfg.playbackGuardHeadsetMultiplier
-        return base * mult
+        val baseBeforeSpeed = maxOf(minOpenThreshold, floor * openRatio)
+        val combinedMult = if (isInPlaybackGuard(now)) {
+            val guardMult = if (isSpeakerRoute) cfg.playbackGuardSpeakerMultiplier else cfg.playbackGuardHeadsetMultiplier
+            (speedExtra * guardMult).coerceAtMost(cfg.maxCombinedThresholdMultiplier)
+        } else {
+            speedExtra
+        }
+        return baseBeforeSpeed * combinedMult
     }
 
     @Synchronized

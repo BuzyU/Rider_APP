@@ -98,6 +98,18 @@ class OfflineAudioCapture(
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var agc: AutomaticGainControl? = null
+    @Volatile private var noiseSuppressionEnabled: Boolean = true
+    @Volatile private var hardwareAecEnabled: Boolean = true
+
+    fun setNoiseSuppressionEnabled(enabled: Boolean) {
+        noiseSuppressionEnabled = enabled
+        runCatching { ns?.enabled = enabled }
+    }
+
+    fun setHardwareAecEnabled(enabled: Boolean) {
+        hardwareAecEnabled = enabled
+        runCatching { aec?.enabled = enabled }
+    }
 
     fun setMicEnabled(enabled: Boolean) {
         val wasEnabled = micEnabled
@@ -136,11 +148,11 @@ class OfflineAudioCapture(
 
             if (MeshConfig.USE_PLATFORM_EFFECTS_ON_VOICE_COMM_SOURCE) {
                 runCatching {
-                    if (AcousticEchoCanceler.isAvailable()) {
+                    if (hardwareAecEnabled && AcousticEchoCanceler.isAvailable()) {
                         aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
                     }
                     if (NoiseSuppressor.isAvailable()) {
-                        ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                        ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = noiseSuppressionEnabled }
                     }
                     // Keep platform AutomaticGainControl disabled so quiet background chatter
                     // is not boosted up into VOX speech thresholds during silence.

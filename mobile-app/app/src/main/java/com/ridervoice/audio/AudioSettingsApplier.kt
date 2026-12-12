@@ -21,6 +21,7 @@ class AudioSettingsApplier @Inject constructor(
             "settings_vox_sensitivity",
             "settings_open_mic",
             "settings_noise_cancellation",
+            "settings_noise_filter_level",
             "settings_hardware_ptt",
             "settings_hybrid_vox" -> applyAll()
         }
@@ -40,6 +41,9 @@ class AudioSettingsApplier @Inject constructor(
         voxEngine.setSensitivity(sensitivity)
         voxEngine.setVoxEnabled(securePrefs.getBoolean("settings_open_mic", true))
         liveKitManager.noiseSuppressionEnabled = securePrefs.getBoolean("settings_noise_cancellation", true)
+        liveKitManager.noiseFilterLevel = NoiseFilterLevel.fromPreference(
+            securePrefs.getString("settings_noise_filter_level", "Medium")
+        )
         val hardwarePttEnabled = securePrefs.getBoolean("settings_hardware_ptt", true)
         val hybridVoxEnabled = securePrefs.getBoolean("settings_hybrid_vox", true)
         voxEngine.setHardwarePttEnabled(hardwarePttEnabled)

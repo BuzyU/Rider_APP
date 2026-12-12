@@ -165,6 +165,26 @@ class OfflineMeshVoiceTransport(
     private val _deafened = MutableStateFlow(false)
     val deafened: StateFlow<Boolean> = _deafened.asStateFlow()
     @Volatile private var preDeafenUserMuted: Boolean = false
+    @Volatile var hardwarePttEnabled: Boolean = true
+        private set
+    @Volatile var noiseCancellationEnabled: Boolean = true
+        private set
+
+    fun setHybridVoxMode(enabled: Boolean) {
+        micController.setHybridVoxMode(enabled)
+    }
+
+    fun setHardwarePttEnabled(enabled: Boolean) {
+        hardwarePttEnabled = enabled
+        if (!enabled && micController.pttHeld.value) {
+            micController.setPttPressed(false)
+        }
+    }
+
+    fun setNoiseCancellationEnabled(enabled: Boolean) {
+        noiseCancellationEnabled = enabled
+        audioCapture?.setNoiseSuppressionEnabled(enabled)
+    }
 
     override val micController: MicController = MicControllerImpl(
         audioEnabled = { audioPlayback != null },
@@ -872,6 +892,8 @@ class OfflineMeshVoiceTransport(
                 }
             }
         )
+        aCapture.setNoiseSuppressionEnabled(noiseCancellationEnabled)
+        aCapture.setHardwareAecEnabled(_audioRoute.value != AudioRoute.BLUETOOTH)
         aCapture.onFrameWithTimestamp = { pcm, nanos ->
             val ch = voiceTxChannel
             if (ch != null) {

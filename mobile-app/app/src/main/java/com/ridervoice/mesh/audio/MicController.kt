@@ -50,6 +50,7 @@ interface MicController {
     fun setUserMuted(muted: Boolean) {}
     fun setSensitivity(sensitivity: Float) {}
     fun setOpenRatio(ratio: Float) {}
+    fun setHybridVoxMode(enabled: Boolean) {}
     fun setSpeedKmh(kmh: Float) {}
     fun setRemotePlaybackActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {}
     fun setLocalCueActive(active: Boolean, nowMs: Long = System.currentTimeMillis()) {}
@@ -96,6 +97,9 @@ class MicControllerImpl(
 
     @Volatile private var pttHangoverUntilMs: Long = 0L
     @Volatile private var lastFrameNowMs: Long = 0L
+    @Volatile var isHybridVoxMode: Boolean = true
+        private set
+    @Volatile private var voxSuspendedByPtt: Boolean = false
 
     init {
         voxDetector.onHowlingDetected = { ts ->
@@ -173,7 +177,16 @@ class MicControllerImpl(
         _ptt.value = pressed
         if (pressed) {
             pttHangoverUntilMs = 0L
+            if (!wasPressed && !isHybridVoxMode && _vox.value) {
+                voxSuspendedByPtt = true
+                _vox.value = false
+                _armed.value = false
+            }
         } else if (wasPressed) {
+            if (voxSuspendedByPtt) {
+                voxSuspendedByPtt = false
+                _vox.value = true
+            }
             val now = if (lastFrameNowMs > 0L) lastFrameNowMs else clock()
             val hangoverMs = if (com.ridervoice.mesh.FeatureFlags.OFFLINE_PTT_HANGOVER_ENABLED) {
                 com.ridervoice.mesh.FeatureFlags.OFFLINE_PTT_HANGOVER_MS.coerceAtLeast(0L)
@@ -186,7 +199,17 @@ class MicControllerImpl(
         publish()
     }
 
+    override fun setHybridVoxMode(enabled: Boolean) {
+        isHybridVoxMode = enabled
+        if (enabled && voxSuspendedByPtt) {
+            voxSuspendedByPtt = false
+            _vox.value = true
+            publish()
+        }
+    }
+
     override fun setVoxEnabled(enabled: Boolean) {
+        voxSuspendedByPtt = false
         _vox.value = enabled
         if (!enabled) _armed.value = false
         publish()

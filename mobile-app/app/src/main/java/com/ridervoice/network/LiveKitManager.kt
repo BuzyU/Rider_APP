@@ -537,8 +537,9 @@ class LiveKitManager @Inject constructor(
                                     voxEngine.onTxFrame(data, audioSamples.sampleRate)
                                 }
                             }
-                            builder.setUseHardwareAcousticEchoCanceler(true)
-                            builder.setUseHardwareNoiseSuppressor(true)
+                            val (hwAec, hwNs) = resolveHardwareAudioEffects(audioDeviceRouter.activeDevice.value)
+                            builder.setUseHardwareAcousticEchoCanceler(hwAec)
+                            builder.setUseHardwareNoiseSuppressor(hwNs)
                         }
                     )
                 )
@@ -761,12 +762,11 @@ class LiveKitManager @Inject constructor(
                 null
             } ?: return@withLock false
 
-            val routeType = when (device) {
-                is AudioDevice.BluetoothSco -> RouteType.BT_SCO
-                is AudioDevice.WiredHeadset, is AudioDevice.UsbAudio -> RouteType.WIRED
-                else -> RouteType.PHONE
-            }
-            val profile = AudioProfile.forRoute(routeType)
+            val profile = AudioProfile.forRoute(
+                route = resolveRouteType(device),
+                filterLevel = noiseFilterLevel,
+                voxActive = disableAutoGainForVox
+            )
             voxEngine.setOpenRatio(profile.voxOpenRatio)
             val ok = try {
                 lp.publishAudioTrack(
@@ -810,13 +810,30 @@ class LiveKitManager @Inject constructor(
         if (published) scope.launch { applyMic() }
     }
 
+    @Volatile var noiseFilterLevel: com.ridervoice.audio.NoiseFilterLevel =
+        com.ridervoice.audio.NoiseFilterLevel.MEDIUM
+
+    internal fun resolveRouteType(device: AudioDevice?): RouteType = when (device) {
+        is AudioDevice.BluetoothSco -> RouteType.BT_SCO
+        is AudioDevice.WiredHeadset, is AudioDevice.UsbAudio -> RouteType.WIRED
+        else -> RouteType.PHONE
+    }
+
+    internal fun resolveHardwareAudioEffects(device: AudioDevice? = currentAudioDevice): Pair<Boolean, Boolean> {
+        val profile = AudioProfile.forRoute(
+            route = resolveRouteType(device),
+            filterLevel = noiseFilterLevel,
+            voxActive = disableAutoGainForVox
+        )
+        return Pair(profile.echoCancellation, profile.noiseSuppression && noiseSuppressionEnabled)
+    }
+
     private fun buildAudioTrackOptions(device: AudioDevice): LocalAudioTrackOptions {
-        val routeType = when (device) {
-            is AudioDevice.BluetoothSco -> RouteType.BT_SCO
-            is AudioDevice.WiredHeadset, is AudioDevice.UsbAudio -> RouteType.WIRED
-            else -> RouteType.PHONE
-        }
-        val profile = AudioProfile.forRoute(routeType)
+        val profile = AudioProfile.forRoute(
+            route = resolveRouteType(device),
+            filterLevel = noiseFilterLevel,
+            voxActive = disableAutoGainForVox
+        )
         return LocalAudioTrackOptions(
             noiseSuppression = profile.noiseSuppression && noiseSuppressionEnabled,
             echoCancellation = profile.echoCancellation,
@@ -835,12 +852,14 @@ class LiveKitManager @Inject constructor(
     fun applyRouteOptions(device: AudioDevice) {
         currentAudioDevice = device
         voxEngine.setSpeakerRoute(device is AudioDevice.Speakerphone)
-        val routeType = when (device) {
-            is AudioDevice.BluetoothSco -> RouteType.BT_SCO
-            is AudioDevice.WiredHeadset, is AudioDevice.UsbAudio -> RouteType.WIRED
-            else -> RouteType.PHONE
-        }
-        voxEngine.setOpenRatio(AudioProfile.forRoute(routeType).voxOpenRatio)
+        val routeType = resolveRouteType(device)
+        voxEngine.setOpenRatio(
+            AudioProfile.forRoute(
+                route = routeType,
+                filterLevel = noiseFilterLevel,
+                voxActive = disableAutoGainForVox
+            ).voxOpenRatio
+        )
         val newOptions = buildAudioTrackOptions(device)
         com.ridervoice.utils.RvLog.vox(
             "route_audio device=${device.javaClass.simpleName} aec=${newOptions.echoCancellation} ns=${newOptions.noiseSuppression} agc=${newOptions.autoGainControl}"

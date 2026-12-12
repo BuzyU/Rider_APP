@@ -460,7 +460,11 @@ class RoomViewModel private constructor(
 
     private val offlinePrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
-            "settings_vox_sensitivity" -> syncSettingsToOfflinePort(pushVoxEnabled = false)
+            "settings_vox_sensitivity",
+            "settings_hybrid_vox",
+            "settings_hardware_ptt",
+            "settings_noise_cancellation",
+            "settings_noise_filter_level" -> syncSettingsToOfflinePort(pushVoxEnabled = false)
             "settings_open_mic" -> syncSettingsToOfflinePort(pushVoxEnabled = true)
         }
     }
@@ -944,9 +948,20 @@ class RoomViewModel private constructor(
             else -> 0.5f
         }
         val openMic = securePrefs.getBoolean("settings_open_mic", true)
+        val hybridVoxEnabled = securePrefs.getBoolean("settings_hybrid_vox", true)
+        val hardwarePttEnabled = securePrefs.getBoolean("settings_hardware_ptt", true)
+        val noiseCancellationEnabled = securePrefs.getBoolean("settings_noise_cancellation", true)
+        val noiseFilterLevel = com.ridervoice.audio.NoiseFilterLevel.fromPreference(
+            securePrefs.getString("settings_noise_filter_level", "Medium")
+        )
         _onlineVoxEnabled.value = openMic
         liveKitManager.disableAutoGainForVox = openMic
+        liveKitManager.noiseSuppressionEnabled = noiseCancellationEnabled
+        liveKitManager.noiseFilterLevel = noiseFilterLevel
         offlinePort?.setVoxSensitivity(sensitivity)
+        offlinePort?.setHybridVoxMode(hybridVoxEnabled)
+        offlinePort?.setHardwarePttEnabled(hardwarePttEnabled)
+        offlinePort?.setNoiseCancellationEnabled(noiseCancellationEnabled)
         if (pushVoxEnabled) {
             if (openMic) {
                 liveKitManager.onPttPressed(false)
@@ -964,23 +979,35 @@ class RoomViewModel private constructor(
             else -> 0.5f
         }
         val openMic = securePrefs.getBoolean("settings_open_mic", true)
+        val noiseCancellationEnabled = securePrefs.getBoolean("settings_noise_cancellation", true)
+        val hardwarePttEnabled = securePrefs.getBoolean("settings_hardware_ptt", true)
+        val hybridVoxEnabled = securePrefs.getBoolean("settings_hybrid_vox", true)
+        val noiseFilterLevel = com.ridervoice.audio.NoiseFilterLevel.fromPreference(
+            securePrefs.getString("settings_noise_filter_level", "Medium")
+        )
         if (audioSettingsApplier != null) {
             audioSettingsApplier.applyAll()
             _onlineVoxEnabled.value = openMic
             liveKitManager.disableAutoGainForVox = openMic
+            liveKitManager.noiseFilterLevel = noiseFilterLevel
             offlinePort?.setVoxSensitivity(sensitivity)
             offlinePort?.setVoxEnabled(openMic)
+            offlinePort?.setHybridVoxMode(hybridVoxEnabled)
+            offlinePort?.setHardwarePttEnabled(hardwarePttEnabled)
+            offlinePort?.setNoiseCancellationEnabled(noiseCancellationEnabled)
             return
         }
         voxEngine.setSensitivity(sensitivity)
         voxEngine.setVoxEnabled(openMic)
         _onlineVoxEnabled.value = openMic
         liveKitManager.disableAutoGainForVox = openMic
+        liveKitManager.noiseFilterLevel = noiseFilterLevel
         offlinePort?.setVoxSensitivity(sensitivity)
         offlinePort?.setVoxEnabled(openMic)
-        liveKitManager.noiseSuppressionEnabled = securePrefs.getBoolean("settings_noise_cancellation", true)
-        val hardwarePttEnabled = securePrefs.getBoolean("settings_hardware_ptt", true)
-        val hybridVoxEnabled = securePrefs.getBoolean("settings_hybrid_vox", true)
+        offlinePort?.setHybridVoxMode(hybridVoxEnabled)
+        offlinePort?.setHardwarePttEnabled(hardwarePttEnabled)
+        offlinePort?.setNoiseCancellationEnabled(noiseCancellationEnabled)
+        liveKitManager.noiseSuppressionEnabled = noiseCancellationEnabled
         voxEngine.setHardwarePttEnabled(hardwarePttEnabled)
         voxEngine.setHybridVoxMode(hybridVoxEnabled)
     }

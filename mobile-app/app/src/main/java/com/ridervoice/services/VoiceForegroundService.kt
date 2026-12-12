@@ -234,7 +234,7 @@ open class VoiceForegroundService : Service() {
                     diagnosticsEnabled = rideEnabled,
                     isRiderOptedOut = isOptedOut
                 )
-                Pair(shouldRun, rideState?.displayName ?: "Ride")
+                Pair(shouldRun, rideState?.roomId?.takeIf { it.isNotBlank() } ?: rideState?.displayName ?: "Ride")
             }.collectLatest { (shouldRun, convoyId) ->
                 if (shouldRun) {
                     networkDiagnosticsCollector.startSession(convoyId)

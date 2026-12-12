@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,6 +50,9 @@ class DiagnosticUploadManager @Inject constructor(
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val processMutex = Mutex()
+
+    private enum class JoinRunOutcome { SUCCESS, RETRY, DROP_PERMANENT }
 
     private val _statusText = MutableStateFlow("Idle")
     val statusText: StateFlow<String> = _statusText.asStateFlow()
@@ -141,7 +146,7 @@ class DiagnosticUploadManager @Inject constructor(
     /**
      * Processes outbox rows strictly ordered by (seq ASC, id ASC).
      */
-    suspend fun processOutbox(): androidx.work.ListenableWorker.Result {
+    suspend fun processOutbox(): androidx.work.ListenableWorker.Result = processMutex.withLock {
         // 1. Drop rows older than 7 days
         val cutoff = System.currentTimeMillis() - MAX_RETENTION_MS
         val dropped = database.outboxDao().deleteOld(cutoff)
@@ -164,15 +169,27 @@ class DiagnosticUploadManager @Inject constructor(
             // Ensure runId is known before uploading batches or stop
             var runId = session.runId
             if (runId.isNullOrEmpty()) {
-                val joinSuccess = ensureRunId(session)
-                if (!joinSuccess) {
-                    _statusText.value = "Offline: waiting to connect run"
-                    return androidx.work.ListenableWorker.Result.retry()
-                }
-                val refreshedSession = database.sessionDao().getSession(item.localSessionId)
-                runId = refreshedSession?.runId
-                if (runId.isNullOrEmpty()) {
-                    return androidx.work.ListenableWorker.Result.retry()
+                when (ensureRunId(session)) {
+                    JoinRunOutcome.SUCCESS -> {
+                        val refreshedSession = database.sessionDao().getSession(item.localSessionId)
+                        runId = refreshedSession?.runId
+                        if (runId.isNullOrEmpty()) {
+                            return@withLock androidx.work.ListenableWorker.Result.retry()
+                        }
+                    }
+                    JoinRunOutcome.DROP_PERMANENT -> {
+                        // WP-22: Drop permanent 4xx poison-pill session without stalling subsequent sessions
+                        Log.w(TAG, "Dropping unrecoverable diagnostic session ${item.localSessionId} after permanent 4xx join rejection")
+                        database.outboxDao().deleteForSession(item.localSessionId)
+                        droppedRowCount += 1
+                        updateStatusLine()
+                        item = database.outboxDao().getNextPending()
+                        continue
+                    }
+                    JoinRunOutcome.RETRY -> {
+                        _statusText.value = "Offline: waiting to connect run"
+                        return@withLock androidx.work.ListenableWorker.Result.retry()
+                    }
                 }
             }
 
@@ -183,38 +200,54 @@ class DiagnosticUploadManager @Inject constructor(
             }
 
             if (!success) {
-                return androidx.work.ListenableWorker.Result.retry()
+                return@withLock androidx.work.ListenableWorker.Result.retry()
             }
 
             // Next row
             item = database.outboxDao().getNextPending()
         }
 
-        return androidx.work.ListenableWorker.Result.success()
+        return@withLock androidx.work.ListenableWorker.Result.success()
     }
 
-    private suspend fun ensureRunId(session: DiagSessionEntity): Boolean {
-        try {
+    private suspend fun ensureRunId(session: DiagSessionEntity): JoinRunOutcome {
+        return try {
             val response = apiService.joinDiagnosticRun(DiagnosticJoinRequest(convoyId = session.convoyId))
             val body = response.body()
             if (response.isSuccessful && body != null) {
                 val runId = body.runId
                 database.sessionDao().updateRunId(session.localSessionId, runId)
                 Log.i(TAG, "Obtained runId $runId for session ${session.localSessionId}")
-                return true
-            } else if (response.code() == 401) {
-                _statusText.value = "Upload paused: authenticating"
-                return false
+                JoinRunOutcome.SUCCESS
+            } else if (response.code() == 401 || response.code() == 408 || response.code() == 429 || response.code() >= 500) {
+                if (response.code() == 401) {
+                    _statusText.value = "Upload paused: authenticating"
+                }
+                JoinRunOutcome.RETRY
+            } else if (response.code() in listOf(400, 403, 404, 410)) {
+                JoinRunOutcome.DROP_PERMANENT
+            } else {
+                JoinRunOutcome.RETRY
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to join diagnostic run: ${e.message}")
+            JoinRunOutcome.RETRY
         }
-        return false
     }
 
     private suspend fun uploadBatch(item: DiagOutboxEntity, runId: String): Boolean {
+        val payload = try {
+            gson.fromJson(item.payloadJson, DiagnosticBatchPayload::class.java)
+                ?: throw IllegalStateException("Null diagnostic batch payload")
+        } catch (e: Exception) {
+            // Corrupt JSON poison-pill: drop row so queue cannot stall for 7 days
+            Log.e(TAG, "Dropping corrupt diagnostic batch ${item.id}: ${e.message}")
+            database.outboxDao().delete(item.id)
+            droppedRowCount += 1
+            updateStatusLine()
+            return true
+        }
         return try {
-            val payload = gson.fromJson(item.payloadJson, DiagnosticBatchPayload::class.java)
             val request = DiagnosticBatchRequest(
                 runId = runId,
                 sequenceNumber = item.seq,
@@ -229,8 +262,8 @@ class DiagnosticUploadManager @Inject constructor(
             } else if (response.code() == 401) {
                 _statusText.value = "Upload paused: authenticating"
                 false
-            } else if (response.code() == 413 || response.code() == 400) {
-                // Unrecoverable payload violation; remove from outbox to prevent blocking
+            } else if (response.code() in listOf(400, 403, 404, 410, 413)) {
+                // Unrecoverable client error; remove from outbox to prevent blocking
                 Log.e(TAG, "Unrecoverable batch error ${response.code()}: ${response.errorBody()?.string()}")
                 database.outboxDao().delete(item.id)
                 true
@@ -265,6 +298,10 @@ class DiagnosticUploadManager @Inject constructor(
             } else if (response.code() == 401) {
                 _statusText.value = "Upload paused: authenticating"
                 false
+            } else if (response.code() in listOf(400, 403, 404, 410)) {
+                Log.e(TAG, "Unrecoverable stop error ${response.code()}; dropping outbox item ${item.id}")
+                database.outboxDao().delete(item.id)
+                true
             } else {
                 database.outboxDao().update(item.copy(attempts = item.attempts + 1, lastError = "HTTP ${response.code()}"))
                 false

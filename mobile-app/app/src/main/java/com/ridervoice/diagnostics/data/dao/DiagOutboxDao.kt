@@ -26,6 +26,9 @@ interface DiagOutboxDao {
     @Query("DELETE FROM diag_outbox WHERE id = :id")
     suspend fun delete(id: Long)
 
+    @Query("DELETE FROM diag_outbox WHERE localSessionId = :localSessionId")
+    suspend fun deleteForSession(localSessionId: String)
+
     @Query("SELECT COUNT(*) FROM diag_outbox")
     fun getPendingCountFlow(): Flow<Int>
 

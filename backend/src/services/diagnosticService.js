@@ -361,8 +361,8 @@ function sanitizeZipSegment(name, fallback = 'item') {
     return clean || fallback
 }
 
-async function buildRunExportData(runId) {
-    const run = await prisma.diagnosticRun.findUnique({
+async function buildRunExportData(runId, preloadedRun = null) {
+    const run = preloadedRun || await prisma.diagnosticRun.findUnique({
         where: { id: runId },
         include: {
             room: true,
@@ -374,6 +374,9 @@ async function buildRunExportData(runId) {
     })
 
     if (!run) return null
+    if (preloadedRun && Array.isArray(run.batches)) {
+        run.batches.sort((a, b) => (a.sequenceNumber ?? 0) - (b.sequenceNumber ?? 0))
+    }
 
     const convoyClean = sanitizeZipSegment(run.room?.name, 'Convoy')
     const testFolder = `Test_${run.testNumber}`
@@ -523,6 +526,8 @@ async function buildRunExportData(runId) {
 
         const avgRtt = rttValues.length > 0 ? (rttValues.reduce((a, b) => a + b, 0) / rttValues.length).toFixed(1) : 'N/A'
         const lossPercent = (totalPacketsRecv + totalPacketsLost) > 0
+            ? ((totalPacketsLost / (totalPacketsRecv + totalPacketsLost)) * 100).toFixed(2)
+            : '0.00'
         riderSelfRows[participant.riderId] = selfRows
 
         const isOptedOut = participant.isOptedOut || (participant.handle && (participant.handle.toLowerCase().includes('opted-out') || participant.handle.toLowerCase().includes('optedout'))) || (participant.lastSeq === 0 && (!riderBatches || riderBatches.length === 0))
@@ -648,17 +653,38 @@ ${participantSummaries.map(p => `| ${p.handle} | ${p.totalBatches} | ${p.lastSeq
     }
 }
 
+function createZipArchive() {
+    const archiverModule = require('archiver')
+    return archiverModule.ZipArchive
+        ? new archiverModule.ZipArchive({ zlib: { level: 9 } })
+        : (typeof archiverModule === 'function' ? archiverModule('zip', { zlib: { level: 9 } }) : archiverModule.default('zip', { zlib: { level: 9 } }))
+}
+
 function buildZipBuffer(files) {
     return new Promise((resolve, reject) => {
-        const archiverModule = require('archiver')
-        const archive = archiverModule.ZipArchive
-            ? new archiverModule.ZipArchive({ zlib: { level: 9 } })
-            : (typeof archiverModule === 'function' ? archiverModule('zip', { zlib: { level: 9 } }) : archiverModule.default('zip', { zlib: { level: 9 } }))
+        const archive = createZipArchive()
         const chunks = []
 
         archive.on('data', chunk => chunks.push(chunk))
         archive.on('end', () => resolve(Buffer.concat(chunks)))
         archive.on('error', reject)
+
+        for (const file of files) {
+            archive.append(file.content, { name: file.name })
+        }
+
+        archive.finalize()
+    })
+}
+
+function streamZipToResponse(files, writableStream) {
+    return new Promise((resolve, reject) => {
+        const archive = createZipArchive()
+        writableStream.on('close', resolve)
+        writableStream.on('finish', resolve)
+        writableStream.on('error', reject)
+        archive.on('error', reject)
+        archive.pipe(writableStream)
 
         for (const file of files) {
             archive.append(file.content, { name: file.name })
@@ -786,6 +812,114 @@ async function buildExcelBuffer(exportData) {
     return Buffer.from(buffer)
 }
 
+async function streamExcelToResponse(exportData, writableStream) {
+    const { run, participantSummaries, riderSelfRows } = exportData
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: writableStream })
+    workbook.creator = 'RiderVoice Diagnostics'
+    workbook.created = new Date()
+
+    function toNumeric(val) {
+        if (val === null || val === undefined || val === '') return null
+        if (typeof val === 'number') return val
+        const n = Number(val)
+        return isNaN(n) ? neutralizeFormula(val) : n
+    }
+
+    function toDateCell(epochMs, fallbackSec) {
+        if (epochMs && !isNaN(epochMs)) return new Date(Number(epochMs))
+        if (fallbackSec && !isNaN(fallbackSec)) return new Date(Number(fallbackSec) * 1000)
+        return null
+    }
+
+    const summarySheet = workbook.addWorksheet('Summary')
+    summarySheet.columns = [
+        { header: 'Property', key: 'property', width: 28 },
+        { header: 'Value', key: 'value', width: 45 }
+    ]
+
+    summarySheet.addRow({ property: 'Convoy Name', value: neutralizeFormula(run.room?.name || 'Convoy') }).commit()
+    summarySheet.addRow({ property: 'Convoy ID', value: run.convoyId || '' }).commit()
+    summarySheet.addRow({ property: 'Test Run Number', value: Number(run.testNumber || 1) }).commit()
+    summarySheet.addRow({ property: 'Run ID', value: run.id }).commit()
+    summarySheet.addRow({ property: 'Created At', value: run.createdAt ? new Date(run.createdAt) : new Date() }).commit()
+    summarySheet.addRow({ property: 'Closed At', value: run.closedAt ? new Date(run.closedAt) : new Date() }).commit()
+    summarySheet.addRow({ property: 'Total Participants', value: Number(run.participants ? run.participants.length : 0) }).commit()
+    summarySheet.addRow({ property: 'Total Batches', value: Number(run.batches ? run.batches.length : 0) }).commit()
+    summarySheet.addRow({}).commit()
+    summarySheet.addRow({ property: 'PARTICIPANTS SUMMARY', value: '' }).commit()
+    summarySheet.addRow(['Rider Handle', 'Rider UID', 'Status', 'Batches', 'Avg RTT (ms)', 'Packet Loss %', 'Self Samples', 'Joined At', 'Stopped At']).commit()
+
+    for (const p of (participantSummaries || [])) {
+        summarySheet.addRow([
+            neutralizeFormula(p.handle),
+            p.riderId,
+            p.isOptedOut ? 'OPTED_OUT' : (p.isIncomplete ? 'INCOMPLETE' : 'COMPLETED'),
+            toNumeric(p.totalBatches || 0),
+            p.avgRttMs !== 'N/A' ? toNumeric(p.avgRttMs) : 'N/A',
+            p.lossPercent,
+            toNumeric(p.totalSelfSamples || 0),
+            p.joinedAt ? new Date(p.joinedAt) : '-',
+            p.stoppedAt ? new Date(p.stoppedAt) : (p.isIncomplete ? 'INCOMPLETE' : '-')
+        ]).commit()
+    }
+    await summarySheet.commit()
+
+    const usedNames = new Set(['summary'])
+    function sanitizeSheetName(rawName) {
+        let clean = (rawName || '').replace(/[\[\]:*?/\\]/g, '').trim()
+        if (!clean) clean = 'Rider'
+        if (clean.length > 31) clean = clean.substring(0, 31)
+        let candidate = clean
+        let counter = 2
+        while (usedNames.has(candidate.toLowerCase())) {
+            const suffix = `_${counter}`
+            const maxLen = 31 - suffix.length
+            candidate = `${clean.substring(0, maxLen)}${suffix}`
+            counter++
+        }
+        usedNames.add(candidate.toLowerCase())
+        return candidate
+    }
+
+    for (const p of (participantSummaries || [])) {
+        const sheetName = sanitizeSheetName(p.handle)
+        const sheet = workbook.addWorksheet(sheetName)
+        sheet.addRow([`Telemetry for ${neutralizeFormula(p.handle)} (${p.riderId})`]).commit()
+        sheet.addRow([`Status: ${p.isOptedOut ? 'OPTED_OUT' : (p.isIncomplete ? 'INCOMPLETE' : 'COMPLETED')}`]).commit()
+        sheet.addRow([]).commit()
+        sheet.addRow([
+            'timestamp', 'deviceEpochMs', 'elapsedRealtimeMs',
+            'rtt_ms', 'packets_sent', 'packets_received', 'packets_lost',
+            'jitter_ms', 'bitrate_kbps', 'network_type', 'cell_operator',
+            'signal_strength_dbm', 'battery_level', 'thermal_status', 'is_foreground'
+        ]).commit()
+
+        const rows = (riderSelfRows && riderSelfRows[p.riderId]) || []
+        for (const r of rows) {
+            sheet.addRow([
+                toDateCell(r.device_epoch_ms || r.deviceEpochMs, r.timestamp) || new Date(),
+                toNumeric(r.device_epoch_ms || r.deviceEpochMs),
+                toNumeric(r.elapsedRealtimeMs),
+                toNumeric(r.rtt_ms),
+                toNumeric(r.packets_sent),
+                toNumeric(r.packets_received),
+                toNumeric(r.packets_lost),
+                toNumeric(r.jitter_ms),
+                toNumeric(r.bitrate_kbps),
+                neutralizeFormula(r.network_type),
+                neutralizeFormula(r.cell_operator),
+                toNumeric(r.signal_strength_dbm),
+                toNumeric(r.battery_level),
+                neutralizeFormula(r.thermal_status),
+                Boolean(r.is_foreground)
+            ]).commit()
+        }
+        await sheet.commit()
+    }
+
+    await workbook.commit()
+}
+
 async function closeAndExportRun(runId, options = {}) {
     
     const runState = await prisma.diagnosticRun.findUnique({
@@ -820,6 +954,7 @@ async function closeAndExportRun(runId, options = {}) {
         ? 'CLOSED_PENDING_EMAIL'
         : 'ACTIVE'
 
+    const closedAt = new Date()
     const updateCount = await prisma.diagnosticRun.updateMany({
         where: {
             id: runId,
@@ -827,7 +962,7 @@ async function closeAndExportRun(runId, options = {}) {
         },
         data: {
             status: 'CLOSED',
-            closedAt: new Date()
+            closedAt
         }
     })
 
@@ -835,7 +970,9 @@ async function closeAndExportRun(runId, options = {}) {
         return false
     }
 
-    const exportData = await buildRunExportData(runId)
+    runState.status = 'CLOSED'
+    runState.closedAt = closedAt
+    const exportData = await buildRunExportData(runId, runState)
     if (!exportData) return false
 
     const { run, convoyClean, participantSummaries, runSummaryMd, files } = exportData
@@ -976,13 +1113,15 @@ async function checkIdleDiagnosticRuns() {
 async function scheduleIdleRunClose(roomName, roomId) {
     try {
         if (!roomName && !roomId) return
+        const orFilters = []
+        if (roomId) orFilters.push({ convoyId: roomId })
+        if (roomName) orFilters.push({ room: { name: roomName } })
+        if (orFilters.length === 0) return
+
         const run = await prisma.diagnosticRun.findFirst({
             where: {
                 status: 'ACTIVE',
-                OR: [
-                    ...(roomId ? [{ roomId }] : []),
-                    ...(roomName ? [{ convoyName: roomName }] : [])
-                ]
+                OR: orFilters
             }
         })
         if (run) {
@@ -1043,10 +1182,12 @@ module.exports = {
     closeAndExportRun,
     finalizeAndExportRun: closeAndExportRun,
     buildExcelBuffer,
+    streamExcelToResponse,
     checkIdleDiagnosticRuns,
     scheduleIdleRunClose,
     retryPendingDiagnosticEmails,
     cleanOldDiagnosticRuns,
     buildRunExportData,
-    buildZipBuffer
+    buildZipBuffer,
+    streamZipToResponse
 }

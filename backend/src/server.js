@@ -114,7 +114,6 @@ app.get('/api/app/config', (req, res) => {
 
 app.use('/api/tester-application', testerRoutes)
 app.use('/api/testers', testerRoutes)
-app.use('/api/diagnostics', diagnosticRoutes)
 
 // P0-C / Fix 2: Fail-closed on write operations ONLY when database schema has a structural failure in production.
 // NEVER block emergency (SOS), auth, webhooks, or health endpoints. Data warnings do not block writes.
@@ -142,6 +141,7 @@ app.use((req, res, next) => {
 })
 
 // Protected routes: authMiddleware authenticates caller, then userLimiter enforces per-user quotas
+app.use('/api/diagnostics', diagnosticRoutes)
 app.use('/api/rooms', authMiddleware, userLimiter, roomRoutes)
 app.use('/api/users', authMiddleware, userLimiter, profileRoutes)
 app.use('/api/friends', authMiddleware, userLimiter, friendRoutes)

@@ -21,6 +21,7 @@ const crypto = require('crypto')
 const prisma = require('../db')
 const diagnosticService = require('../services/diagnosticService')
 const authMiddleware = require('../middleware/authMiddleware')
+const { userLimiter } = require('../middleware/rateLimiter')
 const { resolveRoom, ResolverError } = require('../services/roomResolver')
 
 const router = express.Router()
@@ -110,8 +111,8 @@ async function isRoomMember(runId, userId) {
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
 // POST /api/diagnostics/join
-// Member must be in the convoy for this run
-router.post('/join', express.json(), authMiddleware, async (req, res, next) => {
+// Member must be in the convoy for this run (WP-22: auth + rate limit BEFORE body parsing)
+router.post('/join', authMiddleware, userLimiter, express.json(), async (req, res, next) => {
     try {
         const { convoyId } = req.body
         const result = await diagnosticService.joinDiagnosticRun(convoyId, req.user)
@@ -125,8 +126,8 @@ router.post('/join', express.json(), authMiddleware, async (req, res, next) => {
     }
 })
 
-// POST /api/diagnostics/batches
-router.post('/batches', batchBodyParser, authMiddleware, async (req, res, next) => {
+// POST /api/diagnostics/batches (WP-22: auth + rate limit BEFORE 5MB JSON parsing)
+router.post('/batches', authMiddleware, userLimiter, batchBodyParser, async (req, res, next) => {
     try {
         const { runId, sequenceNumber, payload } = req.body
         const result = await diagnosticService.postDiagnosticBatch(runId, sequenceNumber, payload, req.user)
@@ -139,8 +140,8 @@ router.post('/batches', batchBodyParser, authMiddleware, async (req, res, next) 
     }
 })
 
-// POST /api/diagnostics/stop
-router.post('/stop', express.json(), authMiddleware, async (req, res, next) => {
+// POST /api/diagnostics/stop (WP-22: auth + rate limit BEFORE body parsing)
+router.post('/stop', authMiddleware, userLimiter, express.json(), async (req, res, next) => {
     try {
         const { runId, lastSeq } = req.body
         const result = await diagnosticService.stopDiagnosticRun(runId, lastSeq, req.user)
@@ -163,13 +164,12 @@ router.get('/runs/:runId/export', requireAdminKey, async (req, res, next) => {
             return res.status(404).json({ error: 'Diagnostic run not found' })
         }
 
-        const zipBuffer = await diagnosticService.buildZipBuffer(exportData.files)
         const zipFileName = `diagnostic_${exportData.convoyClean}_test${exportData.run.testNumber}_${Date.now()}.zip`
 
         res.setHeader('Content-Type', 'application/zip')
         res.setHeader('Content-Disposition', `attachment; filename="${zipFileName}"`)
-        res.setHeader('Content-Length', zipBuffer.length)
-        return res.send(zipBuffer)
+        await diagnosticService.streamZipToResponse(exportData.files, res)
+        return
     } catch (err) {
         next(err)
     }
@@ -181,7 +181,7 @@ router.get('/runs/room/:roomRef/latest', authMiddleware, async (req, res, next) 
         const { roomRef } = req.params
         const userId = req.user.uid
 
-        const room = await resolveRoom(roomRef)
+        const room = await resolveRoom(roomRef, { allowEnded: true })
         const isOwner = room.ownerId === userId
         if (!isOwner) {
             const invite = await prisma.rideInvite.findUnique({
@@ -243,13 +243,12 @@ router.get('/runs/:runId/excel', authMiddleware, async (req, res, next) => {
             return res.status(404).json({ error: 'Diagnostic run not found' })
         }
 
-        const excelBuffer = await diagnosticService.buildExcelBuffer(exportData)
         const excelFileName = `Convoy_${exportData.convoyClean}_Diagnostics_Test${exportData.run.testNumber}.xlsx`
 
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         res.setHeader('Content-Disposition', `attachment; filename="${excelFileName}"`)
-        res.setHeader('Content-Length', excelBuffer.length)
-        return res.send(excelBuffer)
+        await diagnosticService.streamExcelToResponse(exportData, res)
+        return
     } catch (err) {
         next(err)
     }
@@ -279,7 +278,7 @@ router.post('/runs/room/:roomRef/finalize', authMiddleware, async (req, res, nex
         const { roomRef } = req.params
         const userId = req.user.uid
 
-        const room = await resolveRoom(roomRef).catch(() => null)
+        const room = await resolveRoom(roomRef, { allowEnded: true }).catch(() => null)
         if (!room) {
             return res.status(404).json({ error: 'Room not found' })
         }

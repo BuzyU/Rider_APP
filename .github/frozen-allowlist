@@ -58,3 +58,8 @@ backend/src/services/membershipService.js
 backend/test/invite_fcm_wp20.test.js
 backend/src/services/roomResolver.js
 backend/test/lobby_wp21.test.js
+backend/src/services/diagnosticService.js
+backend/test/diagnostics_wp22.test.js
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/upload/DiagnosticUploadManager.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/collector/NetworkDiagnosticsCollector.kt
+mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/dao/DiagOutboxDao.kt

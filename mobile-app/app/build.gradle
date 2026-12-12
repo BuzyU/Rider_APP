@@ -133,6 +133,8 @@ android {
         buildConfigField "boolean", "OFFLINE_MESH_BUILD_ENABLED", "true"
         def enablePerRoomConfig = !project.hasProperty('perRoomOfflineConfigEnabled') || Boolean.parseBoolean(project.property('perRoomOfflineConfigEnabled').toString())
         buildConfigField "boolean", "PER_ROOM_OFFLINE_CONFIG_ENABLED", enablePerRoomConfig ? "true" : "false"
+        def resolvedExpectedSignerSha256 = (project.findProperty('expectedSignerSha256') ?: System.getenv('EXPECTED_SIGNER_SHA256') ?: '').toString().replaceAll(/[^0-9A-Fa-f]/, '')
+        buildConfigField "String", "EXPECTED_SIGNER_SHA256", "\"${resolvedExpectedSignerSha256}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [MAPS_API_KEY: resolvedMapsApiKey]
 

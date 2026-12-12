@@ -166,4 +166,79 @@ class UpdateManagerIntegrityTest {
             tempCache.deleteRecursively()
         }
     }
+
+    @Test
+    fun verifyArchiveSecurity_failsClosed_whenArchiveSignaturesNullOrEmpty() {
+        val mockContext = mockk<Context>(relaxed = true)
+        val mockApp = mockk<Application>(relaxed = true)
+        val mockPm = mockk<android.content.pm.PackageManager>(relaxed = true)
+        every { mockContext.applicationContext } returns mockApp
+        every { mockContext.packageName } returns "com.ridervoice"
+        every { mockContext.packageManager } returns mockPm
+
+        val pkgInfo = android.content.pm.PackageInfo().apply {
+            packageName = "com.ridervoice"
+            versionName = "9.9.9"
+            @Suppress("DEPRECATION")
+            versionCode = 99999999
+            @Suppress("DEPRECATION")
+            signatures = emptyArray()
+        }
+        @Suppress("DEPRECATION")
+        every { mockPm.getPackageArchiveInfo(any(), any<Int>()) } returns pkgInfo
+        @Suppress("DEPRECATION")
+        every { mockPm.getPackageInfo("com.ridervoice", any<Int>()) } returns pkgInfo
+
+        val manager = UpdateManager(mockContext)
+        val tempFile = File.createTempFile("test_ota_nosig_", ".apk")
+        try {
+            val error = manager.verifyArchiveSecurity(tempFile)
+            assertTrue("Missing archive signatures must fail closed, got: $error", error != null && error.contains("signing certificate", ignoreCase = true))
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun verifyArchiveSecurity_failsClosed_whenPackageManagerThrows() {
+        val mockContext = mockk<Context>(relaxed = true)
+        val mockApp = mockk<Application>(relaxed = true)
+        val mockPm = mockk<android.content.pm.PackageManager>(relaxed = true)
+        every { mockContext.applicationContext } returns mockApp
+        every { mockContext.packageName } returns "com.ridervoice"
+        every { mockContext.packageManager } returns mockPm
+
+        val basicPkgInfo = android.content.pm.PackageInfo().apply {
+            packageName = "com.ridervoice"
+            versionName = "9.9.9"
+        }
+        @Suppress("DEPRECATION")
+        every { mockPm.getPackageArchiveInfo(any(), 0) } returns basicPkgInfo
+        @Suppress("DEPRECATION")
+        every { mockPm.getPackageInfo("com.ridervoice", any<Int>()) } throws SecurityException("Simulated PM failure")
+
+        val manager = UpdateManager(mockContext)
+        val tempFile = File.createTempFile("test_ota_pmerr_", ".apk")
+        try {
+            val error = manager.verifyArchiveSecurity(tempFile)
+            assertTrue("PackageManager exception must fail closed, got: $error", error != null && error.contains("Security violation", ignoreCase = true))
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun versionNameSanitization_andDownloadUrlAllowlist_rejectUntrustedInputs() {
+        assertFalse(UpdateManager.isValidVersionName("../evil"))
+        assertFalse(UpdateManager.isValidVersionName("0.0.3/../../etc"))
+        assertFalse(UpdateManager.isValidVersionName(""))
+        assertTrue(UpdateManager.isValidVersionName("0.0.3.37"))
+        assertTrue(UpdateManager.isValidVersionName("1.2.3-beta.1"))
+
+        assertFalse(UpdateManager.isAllowedDownloadUrl("http://github.com/BuzyU/Rider_APP/releases/download/v1/app.apk"))
+        assertFalse(UpdateManager.isAllowedDownloadUrl("https://evil.example.com/app.apk"))
+        assertFalse(UpdateManager.isAllowedDownloadUrl("https://github.com.evil.com/app.apk"))
+        assertTrue(UpdateManager.isAllowedDownloadUrl("https://github.com/BuzyU/Rider_APP/releases/download/v0.0.3.37/Rider_APP-v0.0.3.37.apk"))
+        assertTrue(UpdateManager.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/foo.apk"))
+    }
 }

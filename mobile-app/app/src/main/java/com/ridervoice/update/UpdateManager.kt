@@ -40,6 +40,35 @@ class UpdateManager @Inject constructor(
         private const val CACHE_TTL_MS = 60_000L // 60s in-memory TTL to avoid rapid spamming
         private const val TAG = "UpdateManager"
 
+        private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+            "codeload.github.com"
+        )
+        private val SAFE_VERSION_NAME_REGEX = Regex("^[0-9A-Za-z._-]+$")
+
+        internal fun isAllowedDownloadUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase() ?: return false
+            return host in ALLOWED_DOWNLOAD_HOSTS
+        }
+
+        internal fun isValidVersionName(versionName: String?): Boolean {
+            if (versionName.isNullOrBlank()) return false
+            if (versionName.contains("..")) return false
+            return SAFE_VERSION_NAME_REGEX.matches(versionName)
+        }
+
+        internal fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
         internal val DEFAULT_V00320_NOTES = """
             • Offline backup mesh is now enabled by default in release builds with DEX verification during CI release packaging
             • Improved hands-free VOX speech tracking for continuous talking and deferred Bluetooth or audio route changes until TX is quiet
@@ -128,7 +157,14 @@ class UpdateManager @Inject constructor(
         .writeTimeout(60, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val reqUrl = chain.request().url.toString()
+            if (!isAllowedDownloadUrl(reqUrl)) {
+                throw SecurityException("Blocked untrusted OTA download/redirect URL: $reqUrl")
+            }
+            chain.proceed(chain.request())
+        }
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
         .build()
 
@@ -498,6 +534,23 @@ class UpdateManager @Inject constructor(
             return
         }
 
+        if (!isValidVersionName(releaseInfo.versionName)) {
+            _uiState.value = UpdateUiState.Error(
+                message = "Security violation: Invalid release version name.",
+                canRetry = false,
+                downloadUrl = null
+            )
+            return
+        }
+        if (!isAllowedDownloadUrl(releaseInfo.downloadUrl)) {
+            _uiState.value = UpdateUiState.Error(
+                message = "Security violation: Untrusted download URL rejected.",
+                canRetry = false,
+                downloadUrl = null
+            )
+            return
+        }
+
         val partFile = File(updatesDir, "Rider_APP-v${releaseInfo.versionName}.apk.part")
 
         _uiState.value = UpdateUiState.Downloading(
@@ -694,6 +747,12 @@ class UpdateManager @Inject constructor(
                 return
             }
 
+            if (!isValidVersionName(releaseInfo.versionName)) {
+                tempFile.delete()
+                _uiState.value = UpdateUiState.Error("Security violation: Invalid release version name (${releaseInfo.versionName}). Download rejected.")
+                return
+            }
+
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val finalApkFile = File(updatesDir, "Rider_APP-v${releaseInfo.versionName}.apk")
             if (finalApkFile.exists()) finalApkFile.delete()
@@ -721,7 +780,8 @@ class UpdateManager @Inject constructor(
      * Validates an APK archive's package ID, signing certificate (API-level safe for API <28, 28-32, and 33+),
      * and non-downgrade version constraints. Returns null if valid, or a user-facing error message if rejected.
      */
-    private fun verifyArchiveSecurity(apkFile: File): String? {
+    @androidx.annotation.VisibleForTesting
+    internal fun verifyArchiveSecurity(apkFile: File): String? {
         val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.packageManager.getPackageArchiveInfo(
                 apkFile.absolutePath,
@@ -778,16 +838,33 @@ class UpdateManager @Inject constructor(
                 }
             }
 
-            if (currentSignatures != null && archiveSignatures != null && currentSignatures.isNotEmpty() && archiveSignatures.isNotEmpty()) {
-                val signatureMatches = currentSignatures.any { cur ->
-                    archiveSignatures.any { arc -> cur == arc }
+            if (archiveSignatures == null || archiveSignatures.isEmpty()) {
+                return "Security violation: APK archive has no verifiable signing certificates. Update rejected."
+            }
+
+            val expectedPin = BuildConfig.EXPECTED_SIGNER_SHA256.replace(":", "").trim()
+            if (expectedPin.isNotEmpty()) {
+                val pinMatches = archiveSignatures.any { sig ->
+                    sha256Hex(sig.toByteArray()).equals(expectedPin, ignoreCase = true)
                 }
-                if (!signatureMatches) {
-                    return "Security violation: APK signing certificate mismatch. Update rejected to protect against tampering."
+                if (!pinMatches) {
+                    return "Security violation: APK signing certificate does not match pinned release signer. Update rejected."
                 }
             }
+
+            if (currentSignatures == null || currentSignatures.isEmpty()) {
+                return "Security violation: Unable to verify installed app signing certificate. Update rejected."
+            }
+
+            val signatureMatches = currentSignatures.any { cur ->
+                archiveSignatures.any { arc -> cur == arc }
+            }
+            if (!signatureMatches) {
+                return "Security violation: APK signing certificate mismatch. Update rejected to protect against tampering."
+            }
         } catch (certEx: Throwable) {
-            Log.w(TAG, "Signing certificate verification warning: ${certEx.message}")
+            Log.e(TAG, "Signing certificate verification failed closed: ${certEx.message}")
+            return "Security violation: APK signing certificate verification failed (${certEx.javaClass.simpleName}). Update rejected."
         }
 
         val archiveVersion = AppVersion.parse(packageInfo.versionName)

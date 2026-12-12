@@ -17,8 +17,57 @@ permissions:
   contents: write
 
 jobs:
+  verify-quality-gates:
+    name: Verify Quality Gates Before Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Android Unit Tests & Lint
+        working-directory: mobile-app
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace
+
+      - name: Run Backend Lint & Tests
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://localhost:5432/ridervoice_test
+          DIRECT_URL: postgresql://localhost:5432/ridervoice_test
+          LIVEKIT_URL: ''
+        run: |
+          npm ci
+          npx prisma generate
+          npx prisma validate
+          npm run lint
+          npm test
+
+      - name: Run Web App Tests & Typecheck
+        working-directory: web-app
+        run: |
+          npm ci
+          npm test
+          npx tsc --noEmit --incremental false
+
   build-and-release:
     name: Build & Publish Release APK
+    needs: [verify-quality-gates]
     runs-on: ubuntu-latest
 
     steps:
@@ -37,14 +86,30 @@ jobs:
       - name: Extract Version & Enforce Bucket Bounds Validation
         id: versioning
         run: |
-          TAG_NAME="${GITHUB_REF#refs/tags/}"
-          # Strip leading 'v' or 'V' and optional dot
-          VERSION_NAME="${TAG_NAME#[vV]}"
-          VERSION_NAME="${VERSION_NAME#.}"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            VERSION_NAME="${TAG_NAME#[vV]}"
+            VERSION_NAME="${VERSION_NAME#.}"
+          else
+            # workflow_dispatch runs on a branch ref (e.g. refs/heads/main); read versionName from build.gradle
+            VERSION_NAME=$(grep -Eo "def defaultVersionName\s*=\s*['\"][^'\"]+['\"]" mobile-app/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
+            if [ -z "$VERSION_NAME" ]; then
+              VERSION_NAME=$(grep -Eo 'versionName\s+"[0-9.]+"' mobile-app/app/build.gradle | head -n 1 | grep -Eo '[0-9.]+')
+            fi
+            if [ -z "$VERSION_NAME" ]; then
+              echo "::error::Could not determine release versionName from mobile-app/app/build.gradle for workflow_dispatch."
+              exit 1
+            fi
+            TAG_NAME="v${VERSION_NAME}"
+          fi
           echo "Processing release tag: $TAG_NAME (versionName: $VERSION_NAME)"
 
           # Strip build suffixes/metadata for numerical parsing
           CLEAN_VER="${VERSION_NAME%%[-+]*}"
+          if ! [[ "$CLEAN_VER" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+            echo "::error::Invalid numeric version format: '$CLEAN_VER' (from TAG_NAME='$TAG_NAME')"
+            exit 1
+          fi
           IFS='.' read -r -a PARTS <<< "$CLEAN_VER"
 
           MAJOR=${PARTS[0]:-0}
@@ -81,29 +146,25 @@ jobs:
           echo "VERSION_CODE=$VERSION_CODE" >> $GITHUB_ENV
           echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
 
-      - name: Configure Keystore Signing (Production or Fallback)
+      - name: Configure Production Keystore Signing (Fail-Closed)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "Decoding production keystore from repository secrets..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > mobile-app/app/release.keystore
-            echo "KEYSTORE_FILE=release.keystore" >> $GITHUB_ENV
-            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
-            echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=$KEY_PASSWORD" >> $GITHUB_ENV
-            echo "USING_PRODUCTION_KEYSTORE=true" >> $GITHUB_ENV
-          else
-            echo "::warning::KEYSTORE_BASE64 secret is not configured. Using repository signing/debug-fallback.keystore for release build to preserve OTA signature continuity."
-            echo "KEYSTORE_FILE=signing/debug-fallback.keystore" >> $GITHUB_ENV
-            echo "KEYSTORE_PASSWORD=android" >> $GITHUB_ENV
-            echo "KEY_ALIAS=androiddebugkey" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=android" >> $GITHUB_ENV
-            echo "USING_PRODUCTION_KEYSTORE=false" >> $GITHUB_ENV
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$EXPECTED_SIGNER_SHA256" ]; then
+            echo "::error::Missing required production signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD, EXPECTED_SIGNER_SHA256). Refusing to fall back to debug keystore."
+            exit 1
           fi
+          echo "Decoding production keystore from repository secrets..."
+          echo "$KEYSTORE_BASE64" | base64 --decode > mobile-app/app/release.keystore
+          echo "KEYSTORE_FILE=release.keystore" >> $GITHUB_ENV
+          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
+          echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
+          echo "KEY_PASSWORD=$KEY_PASSWORD" >> $GITHUB_ENV
+          echo "USING_PRODUCTION_KEYSTORE=true" >> $GITHUB_ENV
 
       - name: Grant Execute Permissions for Scripts and Gradlew
         run: |
@@ -114,15 +175,21 @@ jobs:
         working-directory: mobile-app
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+          EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
         run: |
           MESH_FLAG="true"
           if [ "${{ inputs.enableOfflineMeshInRelease || github.event.inputs.enableOfflineMeshInRelease }}" = "false" ]; then
             MESH_FLAG="false"
           fi
-          ./gradlew assembleRelease verifyReleaseOfflineMeshFlags \
+          VERIFY_TASK=""
+          if [ "$MESH_FLAG" = "true" ]; then
+            VERIFY_TASK="verifyReleaseOfflineMeshFlags"
+          fi
+          ./gradlew assembleRelease $VERIFY_TASK \
             -PversionName="${{ env.VERSION_NAME }}" \
             -PversionCode="${{ env.VERSION_CODE }}" \
             -PenableOfflineMeshInRelease="$MESH_FLAG" \
+            -PexpectedSignerSha256="$EXPECTED_SIGNER_SHA256" \
             --stacktrace
 
       - name: Verify Release APK Offline Mesh Flags (WP-153)
@@ -203,36 +270,19 @@ jobs:
       - name: Verify Prepared Release APK Signer Certificate Fingerprint
         env:
           EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
-          ALLOW_INSECURE_RELEASE_BUILD: ${{ vars.ALLOW_INSECURE_RELEASE_BUILD }}
         run: |
+          if [ -z "$EXPECTED_SIGNER_SHA256" ]; then
+            echo "::error::EXPECTED_SIGNER_SHA256 secret is required to verify release APK signature."
+            exit 1
+          fi
           TARGET_APK="Rider_APP-${{ env.TAG_NAME }}.apk"
           CANONICAL_APK="Rider_APP-v${{ env.VERSION_NAME }}.apk"
-          if [ "${{ env.USING_PRODUCTION_KEYSTORE }}" = "true" ] && [ -n "$EXPECTED_SIGNER_SHA256" ]; then
-            if [ -f "$CANONICAL_APK" ] && [ "$TARGET_APK" != "$CANONICAL_APK" ]; then
-              echo "Verifying signing certificates of prepared assets: $TARGET_APK and $CANONICAL_APK"
-              ./.github/scripts/verify-release-apk.sh "$TARGET_APK" "$CANONICAL_APK"
-            else
-              echo "Verifying signing certificate of prepared asset: $TARGET_APK"
-              ./.github/scripts/verify-release-apk.sh "$TARGET_APK"
-            fi
+          if [ -f "$CANONICAL_APK" ] && [ "$TARGET_APK" != "$CANONICAL_APK" ]; then
+            echo "Verifying signing certificates of prepared assets: $TARGET_APK and $CANONICAL_APK"
+            ./.github/scripts/verify-release-apk.sh "$TARGET_APK" "$CANONICAL_APK"
           else
-            APKSIGNER_CMD=""
-            if command -v apksigner >/dev/null 2>&1; then
-              APKSIGNER_CMD="apksigner"
-            elif [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/build-tools" ]; then
-              BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
-              if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
-                APKSIGNER_CMD="$BUILD_TOOLS_DIR/apksigner"
-              fi
-            fi
-            if [ -z "$APKSIGNER_CMD" ]; then
-              echo "::error::apksigner not found on PATH or in ANDROID_HOME/build-tools."
-              exit 1
-            fi
-            "$APKSIGNER_CMD" verify --print-certs "$TARGET_APK"
-            if [ -f "$CANONICAL_APK" ] && [ "$TARGET_APK" != "$CANONICAL_APK" ]; then
-              "$APKSIGNER_CMD" verify --print-certs "$CANONICAL_APK"
-            fi
+            echo "Verifying signing certificate of prepared asset: $TARGET_APK"
+            ./.github/scripts/verify-release-apk.sh "$TARGET_APK"
           fi
 
       - name: Generate Dynamic Release Description

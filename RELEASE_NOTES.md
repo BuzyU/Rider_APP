@@ -1,3 +1,33 @@
+## RiderVoice v0.0.3.37 Release Notes
+
+RiderVoice **v0.0.3.37** completes the full 31-package cross-stack security, safety, voice/mesh reliability, backend/web hardening, Supabase egress remediation, and CI verification overhaul (Waves 0–3).
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.37` |
+| **Version Code** | `3037` |
+| **Release Tag** | `v0.0.3.37` |
+| **Download APK** | `Rider_APP-v0.0.3.37.apk` |
+
+### What's new
+- **Safety, SOS & Security Hardening (Wave 0)**:
+  - Made incoming `EmergencyAlertActivity` strictly read-only (`MODE_INCOMING` never runs an outgoing SOS countdown or dispatches `POST /api/emergency/alert`) and enforced `android:exported="false"`.
+  - Fixed `POST /api/emergency/cancel` membership/status scoping, SHA-256 hashed auth cache keys (`authMiddleware.js`), fail-closed LiveKit webhooks, strict `POST /api/rooms/room/token` / `joinAsMember` membership authorization, and real PostgreSQL `friendRoutes` ownership/block guards.
+  - Added mandatory APK signing-certificate & optional SHA-256 pin verification in `UpdateManager`, fixed OTA download resume/ETag handling, hardened HTML escaping & production error masking, and prepared idempotent Supabase Row-Level Security (`RLS`) migration (`20261212_enable_rls_core_tables`) revoking `anon`/`authenticated` access across all 14 core tables.
+- **Audio, VOX, Offline Mesh & Switching Reliability (Wave 1)**:
+  - Fixed `AudioDeviceRouter` BT SCO/LE routing & `AudioFocusManager` handoff serialization, `OfflineAudioPlayback` dead-`AudioTrack` auto-recovery, Opus empty-frame error handling, and smooth PLC fade-out.
+  - Hardened Wi-Fi Aware / BLE L2CAP link stability, 3-packet/5-hop mesh flood safety, convoy roster hash parity across Android & Backend, `LiveKitManager` / `OfflineRoomEnginePort` state propagation, and data-only FCM / host SSE notifications.
+- **Backend, Web App, Auth & Navigation Hardening (Wave 2)**:
+  - Fixed lobby `offlineMeshEnabled` selection, `PENDING` self-join transitions, transactional `transfer-host`, `roomSweeper` LiveKit error resilience, diagnostics `lossPercent` math & streaming Excel/ZIP exports, and from-scratch idempotent Prisma baseline migrations.
+  - Hardened `web-app` admin controls (real logout with Firebase token revocation, self-demotion protection, bounded rate limiting, explicit UUID/timestamp DB inserts, zero ESLint/TypeScript errors).
+  - Hardened `SecurePreferences` (fail-closed in-memory KeyStore recovery + non-sensitive `rv_display_prefs` mirror), Room explicit migrations & exported schemas (`RideDatabase` v4, `DiagnosticsDatabase` v2), `NonCancellable` sign-out/account-deletion teardown, narrowed HTTPS deep links to RiderVoice hosts, and bounded Nominatim/Geocoder lookups.
+- **Supabase Egress Remediation, Performance, CI & Docs (Wave 3)**:
+  - Eliminated infinite 60-second `CLOSED_PENDING_EMAIL` diagnostic retry egress loop with exponential backoff (`5m`–`12h`), 5-attempt cap, and 24-hour auto-close; relaxed idle diagnostic & keepalive intervals to 5 min; added `/api/rides/history` cursor pagination (omitting `routeJson` by default), `/status` pre-DB caching + throttled `lastLobbyPollAt` writes, and paginated web-app `/admin/users` & `/admin/testers` plus SQL `SUM(distanceKm)` on `/admin/reports`.
+  - Pooled audio scratch buffers in `VoxEngine` / `OfflineAudioCapture` / `JitterBuffer`, migrated `RoomScreen` & `AudioVuMeter` to `collectAsStateWithLifecycle()`, stabilized map markers (`rememberMarkerState` + `key`), started `MeshForegroundService` lazily only when mesh owns offline audio, relaxed production healthy `/health` probe interval to 30 s, cached battery state for 60 s, added 4-hour safety release caps to all 3 `WifiLock`s, and added true LRU eviction + overlap guards in backend `cacheService` / `roomSweeper`.
+  - Enforced web lint/typecheck/tests and non-degenerate `mesh-commit-guard.sh` base in CI, rewrote all 3 `androidTest` lifecycle suites, regenerated zero-error `lint-baseline.xml`, added ProGuard keep rules for `PersistedConvoyMember`, synced all architecture/audio/backend docs, and raised `.github/test-census-floor` to `1252`.
+
+---
+
 ## RiderVoice v0.0.3.36 Release Notes
 
 RiderVoice **v0.0.3.36** addresses 4 real-device 2-phone demo failures and remaining voice/notification gaps: bidirectional online LiveKit audio, VOX sensitivity & speech-detection calibration (with upgraded 256-pt Hann FFT spectral VAD), symmetric online↔offline convoy switching across both phones, true two-leg navigation (`Current Location → Starting Point → Destination`), `-12 dB` announcement ducking, and data-only FCM delivery for convoy-ended and emergency alerts.

@@ -280,10 +280,11 @@ if (require.main === module) {
             const { startRoomSweeper } = require('./services/roomSweeper')
             startRoomSweeper()
 
-            // Diagnostic idle checker: 60s interval (unchanged, lightweight)
+            // Diagnostic idle checker: default 5 min interval (was 60s) to minimize idle DB egress
+            const idleCheckMs = parseInt(process.env.DIAG_IDLE_CHECK_INTERVAL_MS || String(5 * 60 * 1000), 10)
             const idleInterval = setInterval(() => {
                 diagnosticService.checkIdleDiagnosticRuns().catch(() => {})
-            }, 60 * 1000)
+            }, idleCheckMs)
             if (idleInterval.unref) idleInterval.unref()
 
             // Diagnostic retention cleanup: daily

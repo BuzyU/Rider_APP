@@ -9,11 +9,11 @@ export default async function AdminReportsPage() {
   const thirtyDaysAgo = new Date(now);
   thirtyDaysAgo.setDate(now.getDate() - 30);
 
-  const [ridesCount, roomsCount, inviteCount, totalDistance] = await Promise.all([
+  const [ridesCount, roomsCount, inviteCount, distanceAgg] = await Promise.all([
     supabaseAdmin.from("RideSession").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("Room").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("RideInvite").select("id", { count: "exact", head: true }),
-    supabaseAdmin.from("RideSession").select("distanceKm"),
+    supabaseAdmin.from("RideSession").select("distanceKm.sum()"),
   ]);
 
   const { data: recentRides } = await supabaseAdmin
@@ -23,9 +23,10 @@ export default async function AdminReportsPage() {
     .order("startTime", { ascending: false })
     .limit(6);
 
-  const totalDistanceValue = totalDistance.data
-    ? totalDistance.data.reduce((sum, ride) => sum + (ride.distanceKm ?? 0), 0)
-    : 0;
+  const rawAgg = Array.isArray(distanceAgg.data) ? (distanceAgg.data[0] as { sum?: number | null } | undefined) : undefined;
+  const totalDistanceValue = typeof rawAgg?.sum === "number"
+    ? rawAgg.sum
+    : (recentRides ?? []).reduce((sum, ride) => sum + (ride.distanceKm ?? 0), 0);
 
   return (
     <section className="admin-card">

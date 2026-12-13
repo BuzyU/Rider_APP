@@ -507,8 +507,21 @@ router.post('/create', async (req, res, next) => {
 router.get('/:roomRef/status', async (req, res, next) => {
     const { roomRef } = req.params
     const requesterId = req.user.uid
+    const allowSolo = req.query.allowSolo === 'true' || req.query.allowSolo === true || req.body?.allowSolo === true
 
     try {
+        // Fast pre-DB cache check: avoid running a full Room+Owner+Invites JOIN on every lobby poll
+        const normalizedRef = String(roomRef || '').trim().toLowerCase()
+        const mappedRoomId = cacheService.get(`lobby_ref_id:${normalizedRef}`)
+        if (mappedRoomId) {
+            const preCacheKey = `lobby_status:${mappedRoomId}:${requesterId}:${allowSolo ? '1' : '0'}`
+            const preCached = cacheService.get(preCacheKey)
+            if (preCached) {
+                cacheService.set(`lobby_presence:${mappedRoomId}:${requesterId}`, Date.now(), 60_000)
+                return res.json(preCached)
+            }
+        }
+
         // Resolve room and include owner and non-REMOVED invites
         const room = await resolveRoom(roomRef, {
             select: {
@@ -534,8 +547,8 @@ router.get('/:roomRef/status', async (req, res, next) => {
             }
         })
 
-        // Check cache (per-viewer + allowSolo 1.5s cache)
-        const allowSolo = req.query.allowSolo === 'true' || req.query.allowSolo === true || req.body?.allowSolo === true
+        // Cache ref -> roomId mapping (5 min) and check per-viewer status cache
+        cacheService.set(`lobby_ref_id:${normalizedRef}`, room.id, 5 * 60 * 1000)
         const cacheKey = `lobby_status:${room.id}:${requesterId}:${allowSolo ? '1' : '0'}`
         const cached = cacheService.get(cacheKey)
         if (cached) {
@@ -545,9 +558,11 @@ router.get('/:roomRef/status', async (req, res, next) => {
         const serverNow = new Date()
         const serverNowMs = serverNow.getTime()
 
-        // A2: Record lobby presence for requester (heartbeat via poll, 60s TTL in ms)
+        // A2: Record lobby presence for requester in memory every poll, and throttle DB write to once / 30s
         cacheService.set(`lobby_presence:${room.id}:${requesterId}`, serverNowMs, 60_000)
-        if (typeof prisma.rideInvite?.updateMany === 'function') {
+        const dbPollThrottleKey = `lobby_poll_db:${room.id}:${requesterId}`
+        if (!cacheService.get(dbPollThrottleKey) && typeof prisma.rideInvite?.updateMany === 'function') {
+            cacheService.set(dbPollThrottleKey, serverNowMs, 30_000)
             prisma.rideInvite.updateMany({
                 where: { roomId: room.id, inviteeId: requesterId },
                 data: { lastLobbyPollAt: serverNow }
@@ -718,7 +733,7 @@ router.get('/:roomRef/status', async (req, res, next) => {
             joinCode: isOwner ? room.joinCode : undefined
         }
 
-        cacheService.set(cacheKey, payload, 1500)
+        cacheService.set(cacheKey, payload, 2000)
         res.json(payload)
     } catch (error) {
         if (error instanceof ResolverError) {

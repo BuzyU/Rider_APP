@@ -1054,20 +1054,28 @@ async function closeAndExportRun(runId, options = {}) {
 
             try {
                 await mailer.sendMail(mailOptions)
+                clearEmailRetryState(run.id)
                 console.log(`[Diagnostic] Emailed Excel report to ${emailTo} (size: ${(excelBuffer.length / 1024).toFixed(1)} KB)`)
                 await prisma.diagnosticRun.update({
                     where: { id: run.id },
                     data: { status: 'CLOSED' }
                 }).catch(() => {})
             } catch (emailErr) {
+                const retryInfo = recordEmailRetryFailure(run.id, typeof options.nowMs === 'number' ? options.nowMs : Date.now())
+                const exhausted = retryInfo.attempts >= MAX_EMAIL_RETRIES
                 await prisma.diagnosticRun.update({
                     where: { id: run.id },
                     data: {
-                        status: 'CLOSED_PENDING_EMAIL',
+                        status: exhausted ? 'CLOSED' : 'CLOSED_PENDING_EMAIL',
                         emailedAt: null
                     }
                 }).catch(() => {})
-                console.error('[Diagnostic] SMTP dispatch failed, released email claim:', emailErr.message)
+                if (exhausted) {
+                    clearEmailRetryState(run.id)
+                    console.error(`[Diagnostic] SMTP dispatch failed after ${retryInfo.attempts} attempts; marking run ${run.id} CLOSED:`, emailErr.message)
+                } else {
+                    console.error(`[Diagnostic] SMTP dispatch failed (attempt ${retryInfo.attempts}/${MAX_EMAIL_RETRIES}, next retry at ${new Date(retryInfo.nextRetryAt).toISOString()}):`, emailErr.message)
+                }
             }
         }
     }
@@ -1135,17 +1143,78 @@ async function scheduleIdleRunClose(roomName, roomId) {
     }
 }
 
+// Egress guard: exponential backoff & hard retry cap for failed diagnostic emails
+// so a broken/rate-limited SMTP config never downloads multi-MB DiagnosticBatch blobs
+// from PostgreSQL every 60 seconds indefinitely.
+const EMAIL_RETRY_BACKOFF_MS = [
+    5 * 60 * 1000,       // attempt 1 -> wait 5 min
+    15 * 60 * 1000,      // attempt 2 -> wait 15 min
+    60 * 60 * 1000,      // attempt 3 -> wait 1 hour
+    4 * 60 * 60 * 1000,  // attempt 4 -> wait 4 hours
+    12 * 60 * 60 * 1000  // attempt 5 -> wait 12 hours, then give up -> CLOSED
+]
+const MAX_EMAIL_RETRIES = EMAIL_RETRY_BACKOFF_MS.length
+const emailRetryState = new Map() // runId -> { attempts, nextRetryAt }
+
+function recordEmailRetryFailure(runId, nowMs = Date.now()) {
+    const prev = emailRetryState.get(runId) || { attempts: 0, nextRetryAt: 0 }
+    const attempts = prev.attempts + 1
+    const delayMs = EMAIL_RETRY_BACKOFF_MS[Math.min(attempts - 1, EMAIL_RETRY_BACKOFF_MS.length - 1)]
+    const next = { attempts, nextRetryAt: nowMs + delayMs }
+    emailRetryState.set(runId, next)
+    if (emailRetryState.size > 1000) {
+        const oldestKey = emailRetryState.keys().next().value
+        if (oldestKey !== undefined) emailRetryState.delete(oldestKey)
+    }
+    return next
+}
+
+function clearEmailRetryState(runId) {
+    if (runId) emailRetryState.delete(runId)
+    else emailRetryState.clear()
+}
+
+const MAX_EMAIL_RETRY_AGE_MS = 24 * 60 * 60 * 1000 // Never retry emailing runs older than 24h across restarts
+
 async function retryPendingDiagnosticEmails(options = {}) {
     try {
+        const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now()
+        // Auto-close any stale (>24h) pending email runs in a single UPDATE without downloading batches
+        if (typeof prisma.diagnosticRun?.updateMany === 'function') {
+            const staleCutoff = new Date(nowMs - MAX_EMAIL_RETRY_AGE_MS)
+            await prisma.diagnosticRun.updateMany({
+                where: {
+                    status: 'CLOSED_PENDING_EMAIL',
+                    emailedAt: null,
+                    createdAt: { lt: staleCutoff }
+                },
+                data: { status: 'CLOSED' }
+            }).catch(() => {})
+        }
+
         const pendingRuns = await prisma.diagnosticRun.findMany({
             where: {
                 status: 'CLOSED_PENDING_EMAIL',
                 emailedAt: null
             },
+            select: { id: true },
             take: 10
         })
 
         for (const run of pendingRuns) {
+            const state = emailRetryState.get(run.id)
+            if (state && state.attempts >= MAX_EMAIL_RETRIES) {
+                console.warn(`[Diagnostic] Run ${run.id} exceeded max email retries (${MAX_EMAIL_RETRIES}); marking CLOSED to prevent unbounded DB egress.`)
+                await prisma.diagnosticRun.update({
+                    where: { id: run.id },
+                    data: { status: 'CLOSED' }
+                }).catch(() => {})
+                emailRetryState.delete(run.id)
+                continue
+            }
+            if (state && nowMs < state.nextRetryAt) {
+                continue
+            }
             console.log(`[Diagnostic] Retrying email dispatch for run ${run.id}`)
             await closeAndExportRun(run.id, options)
         }
@@ -1186,6 +1255,9 @@ module.exports = {
     checkIdleDiagnosticRuns,
     scheduleIdleRunClose,
     retryPendingDiagnosticEmails,
+    clearEmailRetryState,
+    _emailRetryState: emailRetryState,
+    MAX_EMAIL_RETRIES,
     cleanOldDiagnosticRuns,
     buildRunExportData,
     buildZipBuffer,

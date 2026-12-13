@@ -11,26 +11,30 @@ class KeepAliveService {
     start(options = {}) {
         if (process.env.NODE_ENV === 'test') return
 
-        const heartbeatMs = options.heartbeatMs || 10000
-        const pingerMs = options.pingerMs || 3 * 60 * 1000
+        // Relax DB pulse from 10s (259k queries/month) to 5 min (8.6k/month) to curb Supabase egress.
+        const defaultHeartbeatMs = parseInt(process.env.KEEPALIVE_DB_INTERVAL_MS || String(5 * 60 * 1000), 10)
+        const heartbeatMs = options.heartbeatMs || defaultHeartbeatMs
+        const pingerMs = options.pingerMs || 5 * 60 * 1000
 
         if (this.heartbeatInterval) clearInterval(this.heartbeatInterval)
         if (this.pingerInterval) clearInterval(this.pingerInterval)
         if (this.initialPingTimeout) clearTimeout(this.initialPingTimeout)
 
-        this.heartbeatInterval = setInterval(async () => {
-            this.tickCount++
-            const startTime = Date.now()
-            try {
-                await prisma.$queryRawUnsafe('SELECT 1')
-                const latency = Date.now() - startTime
-                const memoryMb = Math.round(process.memoryUsage().rss / (1024 * 1024))
-                console.log(`[KeepAlive] 10s Heartbeat #${this.tickCount} | DB Pulse: ${latency}ms | RSS: ${memoryMb}MB | Uptime: ${Math.floor(process.uptime())}s`)
-            } catch (err) {
-                console.warn(`[KeepAlive] DB pulse notice: ${err.message}`)
-            }
-        }, heartbeatMs)
-        if (this.heartbeatInterval.unref) this.heartbeatInterval.unref()
+        if (process.env.KEEPALIVE_DB_ENABLED !== 'false') {
+            this.heartbeatInterval = setInterval(async () => {
+                this.tickCount++
+                const startTime = Date.now()
+                try {
+                    await prisma.$queryRawUnsafe('SELECT 1')
+                    const latency = Date.now() - startTime
+                    const memoryMb = Math.round(process.memoryUsage().rss / (1024 * 1024))
+                    console.log(`[KeepAlive] Heartbeat #${this.tickCount} | DB Pulse: ${latency}ms | RSS: ${memoryMb}MB | Uptime: ${Math.floor(process.uptime())}s`)
+                } catch (err) {
+                    console.warn(`[KeepAlive] DB pulse notice: ${err.message}`)
+                }
+            }, heartbeatMs)
+            if (this.heartbeatInterval.unref) this.heartbeatInterval.unref()
+        }
 
         const executePing = async () => {
             const externalUrl = process.env.RENDER_EXTERNAL_URL || process.env.API_URL

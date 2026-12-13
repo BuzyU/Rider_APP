@@ -142,21 +142,44 @@ router.post('/sync', async (req, res) => {
 router.get('/history', async (req, res) => {
     try {
         const userId = req.user.uid
-        const rides = await prisma.rideSession.findMany({
+        const rawLimit = parseInt(String(req.query?.limit || '20'), 10)
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 20
+        const cursor = typeof req.query?.cursor === 'string' && req.query.cursor.trim()
+            ? req.query.cursor.trim()
+            : null
+        const includeRoute = req.query?.includeRoute === 'true'
+
+        const select = {
+            id: true,
+            clientRideId: true,
+            riderId: true,
+            startTime: true,
+            endTime: true,
+            distanceKm: true,
+            privacyState: true,
+            roomName: true
+        }
+        if (includeRoute) {
+            select.routeJson = true
+        }
+
+        const queryArgs = {
             where: { riderId: userId },
-            select: {
-                id: true,
-                clientRideId: true,
-                riderId: true,
-                startTime: true,
-                endTime: true,
-                distanceKm: true,
-                privacyState: true,
-                routeJson: true,
-                roomName: true
-            },
-            orderBy: { startTime: 'desc' }
-        })
+            select,
+            orderBy: { startTime: 'desc' },
+            take: limit + 1
+        }
+        if (cursor) {
+            queryArgs.cursor = { id: cursor }
+            queryArgs.skip = 1
+        }
+
+        const fetched = await prisma.rideSession.findMany(queryArgs)
+        const hasMore = fetched.length > limit
+        const rides = hasMore ? fetched.slice(0, limit) : fetched
+        if (hasMore && rides.length > 0) {
+            res.set('X-Next-Cursor', rides[rides.length - 1].id)
+        }
 
         res.json(rides.map(r => ({
             id: r.id,
@@ -166,7 +189,7 @@ router.get('/history', async (req, res) => {
             endTime: r.endTime ? r.endTime.toISOString() : null,
             distanceKm: r.distanceKm,
             privacyState: r.privacyState,
-            routeJson: r.routeJson,
+            routeJson: includeRoute ? (r.routeJson ?? null) : null,
             roomName: r.roomName
         })))
     } catch (error) {

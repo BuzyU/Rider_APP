@@ -59,7 +59,7 @@ jobs:
         run: chmod +x mobile-app/gradlew
 
       - name: Mesh Commit Guard
-        run: bash .github/scripts/mesh-commit-guard.sh
+        run: bash .github/scripts/mesh-commit-guard.sh "${{ github.event.pull_request.base.sha || 'a37ef09' }}"
 
       - name: Mesh Commit Guard Self-Test
         run: bash .github/scripts/mesh-commit-guard.test.sh
@@ -89,8 +89,10 @@ jobs:
                   classname = tc.attrib.get('classname', '')
                   simple_cls = classname.split('.')[-1]
                   name = tc.attrib.get('name', '')
-                  executed_tests.add(f'{simple_cls}#{name}')
-                  executed_tests.add(f'{classname}#{name}')
+                  is_skipped = tc.find('skipped') is not None
+                  if not is_skipped:
+                      executed_tests.add(f'{simple_cls}#{name}')
+                      executed_tests.add(f'{classname}#{name}')
                   for child_tag in ('failure', 'error'):
                       node = tc.find(child_tag)
                       if node is not None:
@@ -100,7 +102,8 @@ jobs:
                           if node.text:
                               print(f'--- {classname}#{name} ({child_tag}) ---')
                               print(node.text.strip())
-          print(f'Total Tests: {total}, Failures: {fail}, Errors: {err}, Skipped: {skip}')
+          passed = total - fail - err - skip
+          print(f'Total Tests: {total}, Passed: {passed}, Failures: {fail}, Errors: {err}, Skipped: {skip}')
           if fail > 0 or err > 0:
               sys.exit(1)
 
@@ -108,12 +111,12 @@ jobs:
           if os.path.exists('.github/test-census-floor'):
               with open('.github/test-census-floor', 'r') as ff:
                   floor = int(ff.read().strip())
-              if total < floor:
+              if passed < floor:
                   commit_msg = subprocess.check_output(['git', 'log', '-1', '--format=%B'], text=True)
                   if 'TEST-REMOVAL:' not in commit_msg:
-                      print(f'ERROR: Unit test total {total} is below census floor {floor} without TEST-REMOVAL: in commit message')
+                      print(f'ERROR: Passing (non-skipped) unit tests {passed} is below census floor {floor} without TEST-REMOVAL: in commit message')
                       sys.exit(1)
-              print(f'Census floor verified: {total} >= {floor}')
+              print(f'Census floor verified (excluding skipped): {passed} >= {floor}')
 
           with open('.github/plan-test-matrix.md', 'r') as f:
               matrix = f.read()
@@ -135,6 +138,10 @@ jobs:
       - name: Run Android Lint
         working-directory: mobile-app
         run: ./gradlew lintDebug
+
+      - name: Compile Android Instrumented Tests
+        working-directory: mobile-app
+        run: ./gradlew compileDebugAndroidTestKotlin
 
       - name: Assemble Debug APK
         working-directory: mobile-app
@@ -191,8 +198,10 @@ jobs:
     name: Backend Lint & Typecheck
     runs-on: ubuntu-latest
     env:
-      DATABASE_URL: ${{ secrets.DATABASE_URL || 'postgresql://postgres:password@localhost:5432/ridervoice_test' }}
-      DIRECT_URL: ${{ secrets.DIRECT_URL || secrets.DATABASE_URL || 'postgresql://postgres:password@localhost:5432/ridervoice_test' }}
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:password@localhost:5432/ridervoice_test
+      DIRECT_URL: postgresql://postgres:password@localhost:5432/ridervoice_test
+      LIVEKIT_URL: ''
 
     steps:
       - name: Checkout Repository
@@ -245,6 +254,18 @@ jobs:
       - name: Install Web App Dependencies
         working-directory: web-app
         run: npm ci
+
+      - name: Lint Web App
+        working-directory: web-app
+        run: npm run lint
+
+      - name: Typecheck Web App
+        working-directory: web-app
+        run: npx tsc --noEmit --incremental false
+
+      - name: Test Web App
+        working-directory: web-app
+        run: npm test
 
       - name: Build Web App
         working-directory: web-app

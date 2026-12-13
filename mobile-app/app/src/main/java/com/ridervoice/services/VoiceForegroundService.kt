@@ -358,11 +358,12 @@ open class VoiceForegroundService : Service() {
         }
     }
 
+    @android.annotation.SuppressLint("InlinedApi")
     internal fun getForegroundServiceTypeMask(): Int {
         val sdk = sdkIntProvider()
         if (sdk < Build.VERSION_CODES.Q) return 0
         var mask = 0
-        if (permissionChecker(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (sdk >= Build.VERSION_CODES.R && permissionChecker(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             mask = mask or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
         val hasFine = permissionChecker(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -374,11 +375,15 @@ open class VoiceForegroundService : Service() {
             true
         }
         if (sdk >= Build.VERSION_CODES.R && hasLocationPerm && locationStartAllowed) {
-            mask = mask or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            @Suppress("InlinedApi")
+            val locType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            mask = mask or locType
         }
         if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             if (permissionChecker(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
-                mask = mask or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                @Suppress("InlinedApi")
+                val connType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                mask = mask or connType
             }
         }
         return mask

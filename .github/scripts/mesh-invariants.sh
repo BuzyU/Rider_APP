@@ -43,7 +43,7 @@ fi
 
 grep -q "NET_CAPABILITY_VALIDATED" -r $M/mesh || { echo "VIOLATION: ValidatedInternetSource missing"; fail=1; }
 
-bash .github/scripts/mesh-commit-guard.sh || { echo "VIOLATION: mesh-commit-guard failed"; fail=1; }
+bash .github/scripts/mesh-commit-guard.sh "${FROZEN_BASE:-a37ef09}" || { echo "VIOLATION: mesh-commit-guard failed"; fail=1; }
 
 if [ ! -f ".github/test-census-floor" ]; then
   echo "VIOLATION: .github/test-census-floor missing"

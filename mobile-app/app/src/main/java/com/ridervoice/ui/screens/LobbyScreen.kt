@@ -1157,12 +1157,8 @@ fun OfflineConfigCard(
                                     val batteryCtx = LocalContext.current
                                     TextButton(
                                         onClick = {
-                                            val pkgIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                                data = android.net.Uri.parse("package:${batteryCtx.packageName}")
-                                            }
-                                            val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                            runCatching { batteryCtx.startActivity(pkgIntent) }
-                                                .onFailure { runCatching { batteryCtx.startActivity(fallbackIntent) } }
+                                            val settingsIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            runCatching { batteryCtx.startActivity(settingsIntent) }
                                         },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                     ) {

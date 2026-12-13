@@ -1045,6 +1045,7 @@ class AndroidBleChainLinkController(
         return !adapter.isEnabled || adapter.bluetoothLeAdvertiser != null || adapter.isMultipleAdvertisementSupported
     }
 
+    @android.annotation.SuppressLint("InlinedApi")
     private fun hasRequiredPermissions(): Boolean {
         return if (sdkInt >= Build.VERSION_CODES.S) {
             ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&

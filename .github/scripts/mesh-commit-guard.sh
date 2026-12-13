@@ -47,6 +47,19 @@ is_allowlisted() {
 }
 
 BASE="${RANGE:-$FROZEN_BASE}"
+
+# WP-28: In CI, refuse a degenerate BASE == HEAD diff that would silently skip all frozen-path checks.
+if [ "${CI:-}" = "true" ] && [ "${MESH_GUARD_ALLOW_HEAD_BASE:-0}" != "1" ]; then
+  if [[ "$BASE" != *".."* ]]; then
+    BASE_SHA="$(git rev-parse --verify "${BASE}^{commit}" 2>/dev/null || true)"
+    HEAD_SHA="$(git rev-parse --verify "HEAD^{commit}" 2>/dev/null || true)"
+    if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$BASE_SHA" = "$HEAD_SHA" ]; then
+      echo "ERROR: Frozen-path guard BASE ($BASE -> $BASE_SHA) equals HEAD in CI; pass an explicit base commit (e.g. a37ef09 or PR base SHA)."
+      exit 1
+    fi
+  fi
+fi
+
 violations=0
 
 while IFS= read -r -d '' file; do

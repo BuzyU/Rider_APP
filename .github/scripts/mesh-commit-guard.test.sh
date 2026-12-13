@@ -57,7 +57,7 @@ echo "Test 4: Default mode (no args) rejects uncommitted frozen file change..."
   cd "$tmp"
   git reset --hard HEAD~1 -q
   echo "// guard test default mode uncommitted" >> "mobile-app/app/src/main/java/com/ridervoice/network/ConnectionState.kt"
-  if bash "$REPO_ROOT/.github/scripts/mesh-commit-guard.sh" >/dev/null 2>&1; then
+  if MESH_GUARD_ALLOW_HEAD_BASE=1 bash "$REPO_ROOT/.github/scripts/mesh-commit-guard.sh" >/dev/null 2>&1; then
     echo "FAIL: Expected default mode to reject uncommitted ConnectionState modification"
     exit 1
   fi
@@ -69,7 +69,7 @@ echo "Test 5: Default mode (no args) accepts uncommitted mesh file change..."
   cd "$tmp"
   git checkout -f "mobile-app/app/src/main/java/com/ridervoice/network/ConnectionState.kt"
   echo "// guard test mesh uncommitted" >> "mobile-app/app/src/main/java/com/ridervoice/mesh/MeshConfig.kt"
-  if ! bash "$REPO_ROOT/.github/scripts/mesh-commit-guard.sh" >/dev/null 2>&1; then
+  if ! MESH_GUARD_ALLOW_HEAD_BASE=1 bash "$REPO_ROOT/.github/scripts/mesh-commit-guard.sh" >/dev/null 2>&1; then
     echo "FAIL: Expected default mode to accept uncommitted mesh modification"
     exit 1
   fi
@@ -82,11 +82,21 @@ echo "Test 6: Default mode (no args) accepts allowlisted file modification..."
   git checkout -f "mobile-app/app/src/main/java/com/ridervoice/mesh/MeshConfig.kt"
   echo "mobile-app/app/src/main/java/com/ridervoice/network/ConnectionState.kt" >> ".github/frozen-allowlist"
   echo "// guard test allowlist" >> "mobile-app/app/src/main/java/com/ridervoice/network/ConnectionState.kt"
-  if ! bash "$REPO_ROOT/.github/scripts/mesh-commit-guard.sh" >/dev/null 2>&1; then
+  if ! MESH_GUARD_ALLOW_HEAD_BASE=1 bash "$REPO_ROOT/.github/scripts/mesh-commit-guard.sh" >/dev/null 2>&1; then
     echo "FAIL: Expected default mode to accept allowlisted ConnectionState modification"
     exit 1
   fi
 )
 
-echo "PASS: mesh-commit-guard.test.sh passed all 6 isolation tests (frozen rejected, backend rejected, mesh accepted, default frozen rejected, default mesh accepted, default allowlist accepted)."
+# Test 7: WP-28 CI mode rejects BASE == HEAD no-op check
+echo "Test 7: CI mode rejects BASE == HEAD no-op check..."
+(
+  cd "$tmp"
+  if CI=true MESH_GUARD_ALLOW_HEAD_BASE=0 bash "$REPO_ROOT/.github/scripts/mesh-commit-guard.sh" HEAD >/dev/null 2>&1; then
+    echo "FAIL: Expected CI mode to reject BASE == HEAD no-op check"
+    exit 1
+  fi
+)
+
+echo "PASS: mesh-commit-guard.test.sh passed all 7 isolation tests."
 exit 0

@@ -1,155 +1,149 @@
 package com.ridervoice.mesh
 
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ridervoice.mesh.audio.AndroidAudioRecordSource
+import com.ridervoice.mesh.audio.AndroidAudioTrackSink
+import com.ridervoice.mesh.audio.CaptureStart
+import com.ridervoice.mesh.audio.MultiSourceJitterBufferManager
+import com.ridervoice.mesh.audio.OfflineAudioCapture
+import com.ridervoice.mesh.audio.OfflineAudioPlayback
+import com.ridervoice.mesh.audio.calculateAudioRecordBufferSize
+import com.ridervoice.mesh.audio.calculateAudioTrackBufferSize
+import com.ridervoice.mesh.protocol.AudioFormatId
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Android Audio HAL lifecycle verification.
- *
- * UNVERIFIED (needs devices): Exercises real hardware AudioRecord and AudioTrack HAL implementations
- * for 16 kHz mono PCM-16 voice pipeline, validating start/stop/start transitions and guaranteed
- * release on error paths.
+ * Instrumented verification of real [OfflineAudioCapture] and [OfflineAudioPlayback]
+ * driving Android [AudioRecord] and [AudioTrack] HAL wrappers for 16 kHz mono PCM-16.
  */
 @RunWith(AndroidJUnit4::class)
 class AudioHalLifecycleTest {
 
-    companion object {
-        private const val SAMPLE_RATE_HZ = 16_000
-        private const val CHANNEL_IN = AudioFormat.CHANNEL_IN_MONO
-        private const val CHANNEL_OUT = AudioFormat.CHANNEL_OUT_MONO
-        private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
-    }
-
     @Test
-    fun audioRecord_lifecycle_startStopRestart_andSampleRateMatch() {
-        // UNVERIFIED (needs devices)
-        val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE_HZ, CHANNEL_IN, ENCODING)
-        assertTrue("Min buffer size must be valid", minBufferSize > 0)
+    fun offlineAudioCapture_startStopRestart_releasesHardwareCleanly() {
+        val minBuf = AudioRecord.getMinBufferSize(
+            MeshConfig.SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        assertTrue("Min capture buffer size must be positive", minBuf > 0)
+        val bufSize = calculateAudioRecordBufferSize(minBuf)
 
-        val bufferSize = minBufferSize.coerceAtLeast(SAMPLE_RATE_HZ * 2 / 50 * 2) // 20ms frames * 2 headroom
-
-        var record: AudioRecord? = null
-        try {
-            record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE_HZ,
-                CHANNEL_IN,
-                ENCODING,
-                bufferSize
-            )
-
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                // If device HAL doesn't grant hardware mic in headless test container, fail-soft with note
-                return
-            }
-
-            assertEquals(SAMPLE_RATE_HZ, record.sampleRate)
-            assertEquals(AudioRecord.RECORDSTATE_STOPPED, record.recordingState)
-
-            // Start recording
-            record.startRecording()
-            assertEquals(AudioRecord.RECORDSTATE_RECORDING, record.recordingState)
-
-            // Stop recording
-            record.stop()
-            assertEquals(AudioRecord.RECORDSTATE_STOPPED, record.recordingState)
-
-            // Restart recording (verifying HAL handles restart without leak or stall)
-            record.startRecording()
-            assertEquals(AudioRecord.RECORDSTATE_RECORDING, record.recordingState)
-
-            record.stop()
-        } finally {
-            record?.release()
-        }
-    }
-
-    @Test
-    fun audioTrack_lifecycle_startStopRestart_andBufferSizing() {
-        // UNVERIFIED (needs devices)
-        val minBufferSize = AudioTrack.getMinBufferSize(SAMPLE_RATE_HZ, CHANNEL_OUT, ENCODING)
-        assertTrue("Min buffer size for track must be valid", minBufferSize > 0)
-
-        var track: AudioTrack? = null
-        try {
-            track = AudioTrack(
-                AudioManager.STREAM_VOICE_CALL,
-                SAMPLE_RATE_HZ,
-                CHANNEL_OUT,
-                ENCODING,
-                minBufferSize * 2,
-                AudioTrack.MODE_STREAM
-            )
-
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                return
-            }
-
-            assertEquals(SAMPLE_RATE_HZ, track.sampleRate)
-            assertEquals(AudioTrack.PLAYSTATE_STOPPED, track.playState)
-
-            // Start playback
-            track.play()
-            assertEquals(AudioTrack.PLAYSTATE_PLAYING, track.playState)
-
-            // Write 20ms silence frame (640 bytes = 320 16-bit samples)
-            val silence = ByteArray(640)
-            val written = track.write(silence, 0, silence.size)
-            assertTrue("AudioTrack write must succeed", written >= 0)
-
-            // Stop playback
-            track.stop()
-            assertEquals(AudioTrack.PLAYSTATE_STOPPED, track.playState)
-
-            // Restart playback
-            track.play()
-            assertEquals(AudioTrack.PLAYSTATE_PLAYING, track.playState)
-
-            track.stop()
-        } finally {
-            track?.release()
-        }
-    }
-
-    @Test
-    fun audioRecord_releaseOnErrorPath_cleansUpHardware() {
-        // UNVERIFIED (needs devices)
-        val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE_HZ, CHANNEL_IN, ENCODING)
-        if (minBufferSize <= 0) return
-
-        var record: AudioRecord? = null
-        try {
-            record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE_HZ,
-                CHANNEL_IN,
-                ENCODING,
-                minBufferSize * 2
-            )
-            if (record.state == AudioRecord.STATE_INITIALIZED) {
-                record.startRecording()
-            }
-            throw IllegalStateException("Simulated mid-pipeline audio error")
-        } catch (e: Exception) {
-            assertNotNull(e)
-        } finally {
-            // Guaranteed cleanup
-            record?.runCatching {
-                if (recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    stop()
+        val framesCaptured = AtomicInteger(0)
+        val createdRecords = mutableListOf<AudioRecord>()
+        val capture = OfflineAudioCapture(
+            gateAllowed = { true },
+            canClaimAudio = { true },
+            hasMicPermission = { true },
+            audioRecordFactory = {
+                val rec = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MeshConfig.SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize
+                )
+                createdRecords.add(rec)
+                if (rec.state == AudioRecord.STATE_INITIALIZED) AndroidAudioRecordSource(rec) else {
+                    rec.release()
+                    null
                 }
-                release()
+            },
+            onPcmFrame = { framesCaptured.incrementAndGet() }
+        )
+
+        try {
+            val firstStart = capture.start()
+            if (firstStart is CaptureStart.HardwareFailed) {
+                // Headless container without audio input HAL: fail-soft only after exercising real OfflineAudioCapture path
+                assertFalse(capture.isCapturing.value)
+                return
             }
+            assertEquals(CaptureStart.Started, firstStart)
+            assertTrue(capture.isCapturing.value)
+
+            capture.stop()
+            assertFalse("OfflineAudioCapture must clear isCapturing on stop", capture.isCapturing.value)
+
+            // Restart must re-initialize cleanly without leaking prior HAL handle
+            val secondStart = capture.start()
+            assertEquals(CaptureStart.Started, secondStart)
+            assertTrue(capture.isCapturing.value)
+            capture.stop()
+            assertFalse(capture.isCapturing.value)
+        } finally {
+            capture.stop()
+        }
+    }
+
+    @Test
+    fun offlineAudioPlayback_startWriteStopRestart_releasesAudioTrackCleanly() {
+        val minBuf = AudioTrack.getMinBufferSize(
+            MeshConfig.SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        assertTrue("Min playback buffer size must be positive", minBuf > 0)
+        val bufSize = calculateAudioTrackBufferSize(minBuf)
+
+        val jitterManager = MultiSourceJitterBufferManager(clock = { System.currentTimeMillis() })
+        val playback = OfflineAudioPlayback(
+            jitterManager = jitterManager,
+            gateAllowed = { true },
+            audioTrackFactory = {
+                val track = AudioTrack.Builder()
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(MeshConfig.SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                if (track.state == AudioTrack.STATE_INITIALIZED) AndroidAudioTrackSink(track) else {
+                    track.release()
+                    null
+                }
+            }
+        )
+
+        try {
+            // Seed a silence PCM frame so the jitter pipeline runs through playout
+            jitterManager.onVoicePacket(
+                sourceId = "peer-hal-test",
+                sequence = 1,
+                pcmBytes = ByteArray(MeshConfig.BYTES_PER_FRAME),
+                audioFormat = AudioFormatId.PCM16_16K_MONO
+            )
+
+            val started1 = playback.start()
+            if (!started1) {
+                assertFalse(playback.isPlaying.value)
+                return
+            }
+            assertTrue(playback.isPlaying.value)
+
+            playback.stop()
+            assertFalse("OfflineAudioPlayback must clear isPlaying on stop", playback.isPlaying.value)
+
+            val started2 = playback.start()
+            assertTrue("OfflineAudioPlayback must restart cleanly", started2)
+            assertTrue(playback.isPlaying.value)
+            playback.stop()
+            assertFalse(playback.isPlaying.value)
+        } finally {
+            playback.stop()
         }
     }
 }
-

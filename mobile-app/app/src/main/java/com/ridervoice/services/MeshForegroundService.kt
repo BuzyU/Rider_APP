@@ -126,6 +126,7 @@ class MeshForegroundService : Service() {
          * so API 34+ never throws a SecurityException for an ungranted FGS type.
          * Returns -1 when no valid FGS type can be started under the current permissions.
          */
+        @android.annotation.SuppressLint("InlinedApi")
         fun computeForegroundServiceType(
             sdkInt: Int,
             hasMicPerm: Boolean,

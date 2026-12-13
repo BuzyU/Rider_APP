@@ -117,7 +117,7 @@ class AudioDeviceRouter(
         return type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
             type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
-            type == AudioDeviceInfo.TYPE_HEARING_AID
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID)
     }
 
     private val deviceCallback = object : AudioDeviceCallback() {
@@ -372,8 +372,8 @@ class AudioDeviceRouter(
         if (!skipBluetooth && manualOverrideRoute != "SPEAKER" && manualOverrideRoute != "WIRED") {
             availableDevices.filter {
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                it.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && it.type == AudioDeviceInfo.TYPE_HEARING_AID) ||
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
             }.forEach {
                 candidateDescriptors += it to CandidateDevice.Bluetooth(it.id, it.productName)
@@ -670,8 +670,8 @@ class AudioDeviceRouter(
         if (btAdapter == null || !btAdapter.isEnabled) return false
 
         return try {
-            val a2dp = btAdapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
-            val headset = btAdapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
+            val a2dp = btAdapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothAdapter.STATE_CONNECTED
+            val headset = btAdapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothAdapter.STATE_CONNECTED
             a2dp || headset
         } catch (_: SecurityException) {
             false

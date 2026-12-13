@@ -66,7 +66,7 @@ class EncryptedPrefsConvoyBackend internal constructor(
         ): SharedPreferences? {
             return try {
                 prefsFactory(context)
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 try {
                     val parent = context.filesDir?.parentFile
                     if (parent != null) {
@@ -79,7 +79,7 @@ class EncryptedPrefsConvoyBackend internal constructor(
                         ks.deleteEntry(CONVOY_MASTER_KEY_ALIAS)
                     }
                     prefsFactory(context)
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
                     null
                 }
             }

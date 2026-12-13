@@ -81,9 +81,27 @@ describe('WP-141: Room, invite, sharing, lifecycle & concurrency', () => {
 
     after(async () => {
         if (server) await new Promise((r) => server.close(r))
-        Object.entries(originals).forEach(([k, fn]) => {
-            if (fn !== undefined) prisma[k] = fn
-        })
+        if (originals.roomFindUnique !== undefined) prisma.room.findUnique = originals.roomFindUnique
+        if (originals.roomCreate !== undefined) prisma.room.create = originals.roomCreate
+        if (originals.roomUpdate !== undefined) prisma.room.update = originals.roomUpdate
+        if (originals.roomUpdateMany !== undefined) prisma.room.updateMany = originals.roomUpdateMany
+        if (originals.roomFindFirst !== undefined) prisma.room.findFirst = originals.roomFindFirst
+        if (originals.userFindUnique !== undefined) prisma.user.findUnique = originals.userFindUnique
+        if (originals.rideInviteFindFirst !== undefined) prisma.rideInvite.findFirst = originals.rideInviteFindFirst
+        if (originals.rideInviteFindMany !== undefined) prisma.rideInvite.findMany = originals.rideInviteFindMany
+        if (originals.rideInviteFindUnique !== undefined) prisma.rideInvite.findUnique = originals.rideInviteFindUnique
+        if (originals.rideInviteCreate !== undefined) prisma.rideInvite.create = originals.rideInviteCreate
+        if (originals.rideInviteUpdate !== undefined) prisma.rideInvite.update = originals.rideInviteUpdate
+        if (originals.rideInviteUpdateMany !== undefined) prisma.rideInvite.updateMany = originals.rideInviteUpdateMany
+        if (originals.rideInviteCount !== undefined) prisma.rideInvite.count = originals.rideInviteCount
+        if (originals.roomJoinTokenFindUnique !== undefined && prisma.roomJoinToken) prisma.roomJoinToken.findUnique = originals.roomJoinTokenFindUnique
+        if (originals.roomJoinTokenUpdateMany !== undefined && prisma.roomJoinToken) prisma.roomJoinToken.updateMany = originals.roomJoinTokenUpdateMany
+        if (originals.roomJoinTokenCount !== undefined && prisma.roomJoinToken) prisma.roomJoinToken.count = originals.roomJoinTokenCount
+        if (originals.$transaction !== undefined) prisma.$transaction = originals.$transaction
+        if (originals.diagnosticRunFindFirst !== undefined && prisma.diagnosticRun) prisma.diagnosticRun.findFirst = originals.diagnosticRunFindFirst
+        if (originals.rideCreateRequestFindUnique !== undefined && prisma.rideCreateRequest) prisma.rideCreateRequest.findUnique = originals.rideCreateRequestFindUnique
+        if (originals.rideCreateRequestCreate !== undefined && prisma.rideCreateRequest) prisma.rideCreateRequest.create = originals.rideCreateRequestCreate
+        if (originals.deviceTokenFindMany !== undefined && prisma.deviceToken) prisma.deviceToken.findMany = originals.deviceTokenFindMany
     })
 
     beforeEach(() => {

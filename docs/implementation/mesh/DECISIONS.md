@@ -40,7 +40,7 @@ Superseded decisions are marked **Superseded** rather than deleted so the histor
 ### D-13: Pure-Kotlin Spectral/Pitch VAD + Howling & Playback Echo Guards — **Active**
 - **Context:** Motorcycle wind and engine rumble false-trigger energy-only VOX; loudspeaker playout causes echo/howling loops.
 - **Options Considered:** (1) Pure-Kotlin Goertzel speech-band (300–3400 Hz) + decimated pitch autocorrelation + howling/echo guards (`0 KB` APK); (2) Bundled Silero/ONNX neural VAD (`>5 MB`).
-- **Choice:** **Option 1.** Playback echo guard (`VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED = true`), howling auto-mute (`VOX_HOWLING_AUTO_MUTE_ENABLED = true`), and 1 s ADM 0-fps watchdog ship **ON**. `VOX_SPECTRAL_VAD_ENABLED` and `OFFLINE_PTT_HANGOVER_ENABLED` ship **OFF** pending real helmet/wind WAV calibration. Option 2 is parked.
+- **Choice:** **Option 1.** Playback echo guard (`VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED = true`) and 1 s ADM 0-fps watchdog ship **ON**. Howling auto-mute (`VOX_HOWLING_AUTO_MUTE_ENABLED = false`), `VOX_SPECTRAL_VAD_ENABLED`, and `OFFLINE_PTT_HANGOVER_ENABLED` ship **OFF** pending real helmet/wind/loudspeaker calibration. Option 2 is parked.
 
 ### D-14: Multi-Leg Convoy Navigation via Pure-Kotlin `RouteLegStateMachine` — **Active**
 - **Context:** Riders start rides from different locations before meeting at the convoy Start Point, and lose connectivity mid-ride.

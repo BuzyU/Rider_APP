@@ -1,13 +1,26 @@
+# =============================================================================
+# DEV ONLY — DO NOT USE IN PRODUCTION
+# =============================================================================
+# This local LiveKit server configuration is strictly for local development and
+# loopback testing. Production deployments MUST use LiveKit Cloud (or a TLS-
+# terminated self-hosted cluster) with:
+#   - Unique high-entropy API keys injected via environment variables
+#     (LIVEKIT_KEYS="your_api_key: your_high_entropy_secret"), never hardcoded
+#   - Valid TLS certificates (wss://)
+#   - Webhook delivery configured to https://<YOUR-BACKEND-DOMAIN>/api/livekit/webhook
+#     signed with the matching LIVEKIT_API_KEY / LIVEKIT_API_SECRET
+# =============================================================================
 port: 7880
 rtc:
   tcp_port: 7881
   port_range_start: 50000
   port_range_end: 60000
-  use_external_ip: true
+  use_external_ip: false
   stun_servers:
     - stun:stun.l.google.com:19302
 room:
   auto_create: false
   empty_timeout: 600
-keys:
-  devkey: secret
+# Provide keys via LIVEKIT_KEYS env var in docker-compose.yml (never commit prod secrets).
+# Example local dev command:
+#   LIVEKIT_KEYS="devkey: devsecret_local_only_change_me" docker compose up

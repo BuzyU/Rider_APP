@@ -7,7 +7,7 @@
  *
  * Authorization: caller must be owner or ACCEPTED member.
  * Room must be non-ENDED.
- * Token TTL: 2 hours. Metadata: { roomId, role }.
+ * Token TTL: 30 minutes (30m / 1800 seconds). Metadata: { roomId, role }.
  * roomCreate: false — a token can NEVER create a LiveKit room.
  */
 

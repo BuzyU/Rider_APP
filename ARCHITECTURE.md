@@ -2,7 +2,7 @@
 
 > Verified against commit `f2a169e` (2026-12-02).
 
-This document is the single authoritative architectural reference for RiderVoice (`mobile-app/` and `backend/`). Detailed subsystem specifications are linked from each section so constants and wire formats live in one place.
+This document is the single authoritative architectural reference for RiderVoice (`mobile-app/`, `backend/`, and `web-app/`). Detailed subsystem specifications are linked from each section so constants and wire formats live in one place.
 
 ---
 
@@ -110,7 +110,7 @@ Every constant in `Routes.kt` is registered in `NavGraph.kt` (22 routes total; 0
 
 ## 4. Online Voice Path End-to-End
 
-1. **Token & Room Entry:** Client requests a room JWT (`POST /api/rooms/room/token` or lobby start/join flow). Server verifies membership (`ACCEPTED`), issues a 2-hour LiveKit `AccessToken` bound to canonical room `rv_<roomId>`.
+1. **Token & Room Entry:** Client requests a room JWT (`POST /api/rooms/room/token` or lobby start/join flow). Server verifies membership (`ACCEPTED`), issues a 30-minute (`30m` / 1800 s) LiveKit `AccessToken` bound to canonical room `rv_<roomId>`.
 2. **Audio Routing & Focus:** `AudioDeviceRouter` + `AudioRouteDecisionEngine` select the active route (`BT_LE` / `BT_SCO` / `WIRED` / `PHONE`). `AudioFocusManager` acquires communication audio focus; `AudioProfile.forRoute(route, filterLevel)` configures NS/AEC/AGC, high-pass cutoff, bitrate, DTX, and VOX ratio.
 3. **Foreground Lifecycle:** `VoiceForegroundService` holds `FOREGROUND_SERVICE_TYPE_MICROPHONE` (+ `LOCATION` + `CONNECTED_DEVICE` dynamically per runtime permissions) and a `PARTIAL_WAKE_LOCK` capped at `4 hours` (`4 * 60 * 60 * 1000L`, `VoiceForegroundService.kt:281`).
 4. **Capture, PTT & VOX:** `LiveKitManager` publishes local Opus audio via WebRTC ADM. In VOX mode, `VoxEngine` consumes live transmit PCM from `JavaAudioDeviceModule.setSamplesReadyCallback` (with a `1 s` 0-fps watchdog falling back to `AudioRecord`) and gates transmission through `VoxDetector` (adaptive floor, optional spectral/pitch VAD, playback echo guard, and howling auto-mute).

@@ -1,7 +1,7 @@
 # RiderVoice Settings & Preferences Contract
 
 > Verified against commit `f2a169e` (2026-12-02).
-> **Storage Backend:** `SecurePreferences` (`mobile-app/app/src/main/java/com/ridervoice/security/SecurePreferences.kt`) backed by `EncryptedSharedPreferences` (`AES256_SIV` keys / `AES256_GCM` values, file `secure_prefs`) with self-healing corruption recovery to `secure_prefs_unencrypted_fallback`.
+> **Storage Backend:** `SecurePreferences` (`mobile-app/app/src/main/java/com/ridervoice/security/SecurePreferences.kt`) backed by `EncryptedSharedPreferences` (`AES256_SIV` keys / `AES256_GCM` values, file `secure_prefs`) with fail-closed ephemeral in-memory recovery (setting `keystoreRecoveryRequired = true` instead of downgrading to plaintext disk storage) plus a separate non-sensitive display mirror (`rv_display_prefs`) for early-boot theme/language reads.
 > **Decorative Settings Audit:** **0 decorative settings remain.** Dead `autoHudMode` and `gloveMode` toggles were removed in commit `494d04e`; every user-facing setting below is actively read by production code.
 
 ---

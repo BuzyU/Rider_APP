@@ -1,11 +1,21 @@
+# =============================================================================
+# DEV ONLY — DO NOT USE IN PRODUCTION
+# =============================================================================
+# Requires LIVEKIT_KEYS to be set in your shell or local .env (untracked):
+#   LIVEKIT_KEYS="devkey: devsecret_local_only_change_me" docker compose up
+# For production, deploy LiveKit Cloud or a TLS-terminated server with webhook
+# delivery pointed at https://<YOUR-BACKEND-DOMAIN>/api/livekit/webhook.
+# =============================================================================
 version: '3'
 services:
   livekit:
     image: livekit/livekit-server
     command: --config /etc/livekit.yaml
+    environment:
+      - LIVEKIT_KEYS=${LIVEKIT_KEYS:?Set LIVEKIT_KEYS="key: secret" for local dev only}
     ports:
-      - "7880:7880"
-      - "7881:7881"
+      - "127.0.0.1:7880:7880"
+      - "127.0.0.1:7881:7881"
       - "50000-60000:50000-60000/udp"
     volumes:
-      - ./livekit.yaml:/etc/livekit.yaml
+      - ./livekit.yaml:/etc/livekit.yaml:ro

@@ -48,7 +48,7 @@ All runtime flags below live in [`mobile-app/app/src/main/java/com/ridervoice/me
 | **Auth & Push** | Firebase BOM `32.7.2` (Auth, FCM, Crashlytics) | `mobile-app/app/build.gradle` |
 | **Networking** | Retrofit `2.9.0`, OkHttp `4.11.0` (REST + SSE) | `mobile-app/app/build.gradle` |
 | **Backend** | Node.js `>=20.0.0`, Express `^4.18.2`, Prisma `^5.14.0`, PostgreSQL (Supabase), `firebase-admin ^13.10.0`, `livekit-server-sdk ^2.8.0` | `backend/package.json` |
-| **Web Site (Out of Scope)** | Next.js marketing site (`web-app/`, separate project) | `web-app/package.json` |
+| **Web App & Admin** | Next.js `16.2.1`, React `19.2.3`, TypeScript, Vitest, Supabase Admin + Firebase Admin Auth | `web-app/package.json` |
 
 ---
 
@@ -58,8 +58,8 @@ All runtime flags below live in [`mobile-app/app/src/main/java/com/ridervoice/me
 Rider_APP/
 ├── mobile-app/              # Android application (Kotlin, Compose, Hilt, Room, LiveKit, Mesh)
 ├── backend/                 # Express + Prisma + PostgreSQL REST/SSE API and FCM dispatcher
-├── livekit-server/          # LiveKit server configuration
-├── web-app/                 # Marketing site (Next.js, out of mobile/backend scope)
+├── livekit-server/          # DEV-ONLY local LiveKit server config (use LiveKit Cloud / TLS in prod)
+├── web-app/                 # Next.js 16 marketing site, tester intake, and /admin operations dashboard
 ├── docs/                    # Authoritative project documentation (start at docs/README.md)
 ├── .github/                 # CI workflows, guard scripts, test floor, plan test matrix
 ├── ARCHITECTURE.md          # Single authoritative system architecture reference
@@ -107,22 +107,46 @@ Rider_APP/
    npm start
    ```
 
+### Web App Setup (`web-app/`)
+1. Install dependencies:
+   ```bash
+   cd web-app
+   npm ci
+   ```
+2. Configure environment variables in `web-app/.env.local` (names only — never commit values):
+   - **Public / Client:** `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_FIREBASE_*` (optional client Firebase login config).
+   - **Server / Admin:** `SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_SERVICE_ACCOUNT` (or `FIREBASE_PROJECT_ID` / `FIREBASE_CLIENT_EMAIL` / `FIREBASE_PRIVATE_KEY`), `ADMIN_EMAILS`, `ADMIN_BOOTSTRAP_EMAIL`, `SMTP_*` / `RESEND_API_KEY`.
+3. Run locally and verify:
+   ```bash
+   npm run dev
+   npm run lint
+   npx tsc --noEmit --incremental false
+   npm test
+   npm run build
+   ```
+
 ---
 
 ## Running Tests & Verification
 
 ```bash
-# Android unit tests (must stay >= .github/test-census-floor, currently 1175)
+# Android unit tests (must stay >= .github/test-census-floor)
 cd mobile-app
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:verifyReleaseOfflineMeshFlags
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:compileDebugAndroidTestKotlin :app:verifyReleaseOfflineMeshFlags
 
-# Backend lint and test suite (187 tests)
+# Backend lint and test suite
 cd backend
 npm run lint
 npm test
 
+# Web app lint, typecheck, and Vitest suite
+cd web-app
+npm run lint
+npx tsc --noEmit --incremental false
+npm test
+
 # CI contract and invariant guards (from repo root, bash / Git Bash)
-bash .github/scripts/mesh-commit-guard.sh
+bash .github/scripts/mesh-commit-guard.sh a37ef09
 bash .github/scripts/mesh-commit-guard.test.sh
 bash .github/scripts/mesh-invariants.sh
 ```

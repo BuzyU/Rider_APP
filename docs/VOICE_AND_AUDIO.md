@@ -7,7 +7,7 @@
 ```mermaid
 flowchart LR
     Mic["Helmet / Phone Mic"] --> HP["130 Hz High-Pass Filter\n(cuts engine rumble)"]
-    HP --> Vox["VOX Gate (VoxDetector)\n• Adaptive noise floor\n• Playback echo guard (2.4x / 1.35x)\n• Howling auto-mute (600 ms → 2 s)\n• Optional Spectral/Pitch VAD (flag)"]
+    HP --> Vox["VOX Gate (VoxDetector)\n• Adaptive noise floor\n• Playback echo guard (1.75x / 1.35x)\n• Howling auto-mute (600 ms → 2 s, flag)\n• Optional Spectral/Pitch VAD (flag)"]
     Vox -->|"Online"| LK["LiveKit WebRTC SFU\n(Route AudioProfile)"]
     Vox -->|"Offline"| Opus["Concentus Opus\n20 ms · 20 kbps VBR\nFEC ON · DTX OFF · c=4"]
     Opus --> Pkt["MeshPacketV4\nAES-256-GCM (<= 150 B)"]
@@ -58,11 +58,11 @@ Source: `VoxDetector.kt`, `VoxEngine.kt`, `FeatureFlags.kt`, `MicController.kt`.
 
 ### Energy & Adaptive Noise Floor (`VoxConfig`, `VoxDetector.kt:3-25`)
 - `analysisMs = 20`, `attackMs = 60`, `holdMs = 900`, `openRatio = 3.0f`, `closeRatio = 1.8f`, `hpCutoffHz = 130f` (2nd-order Butterworth `BiquadHighPass`, `Q = 0.707`).
-- `NoiseFloorTracker`: 5-second rolling window (`floorWindowMs = 5000`), `20th` percentile (`floorPercentile = 0.2f`), `minFloor = 120f`, `maxFloor = 4000f`, `initialFloor = 800f`, `floorUpTauMs = 2500`, `floorDownTauMs = 500`, digital-mute guard (`rms < 8f` skipped). Stuck-open safety cap: `maxOpenWithoutSpeechMs = 8000`.
+- `NoiseFloorTracker`: 5-second rolling window (`floorWindowMs = 5000`), `20th` percentile (`floorPercentile = 0.2f`), `minFloor = 120f`, `maxFloor = 4000f`, `initialFloor = 800f`, `floorUpTauMs = 2500`, `floorDownTauMs = 500`, digital-mute guard (`rms < 1f` skipped). Stuck-open safety cap: `maxOpenWithoutSpeechMs = 8000`. Note: `VoxEngine` constructs `VoxDetector` with runtime overrides `initialFloor = 260f`, `lpCutoffHz = 3400f`, `minOpenThreshold = 760f`.
 
 ### Guards & Watchdogs
 1. **Spectral/Pitch VAD (`SpectralVoiceClassifier`, `VOX_SPECTRAL_VAD_ENABLED = false`):** Pure-Kotlin Goertzel speech-band energy (`300–3400 Hz`) vs low-frequency engine rumble (`<250 Hz`) and high-frequency wind (`>4 kHz`) plus decimated pitch autocorrelation (`85–350 Hz`) and zero-crossing rate. Ships **OFF** until tuned on real helmet/wind WAV clips.
-2. **Playback Feedback / Echo Guard (`VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED = true`):** Wired into both `LiveKitManager` and `OfflineMeshVoiceTransport`. Elevates VOX open threshold by `2.4×` (`playbackGuardSpeakerMultiplier`) on speakerphone or `1.35×` (`playbackGuardHeadsetMultiplier`) on headset, plus a `150 ms` echo tail (`playbackGuardEchoTailMs`).
+2. **Playback Feedback / Echo Guard (`VOX_PLAYBACK_FEEDBACK_GUARD_ENABLED = true`):** Wired into both `LiveKitManager` and `OfflineMeshVoiceTransport`. Elevates VOX open threshold by `1.75×` (`playbackGuardSpeakerMultiplier`) on speakerphone or `1.35×` (`playbackGuardHeadsetMultiplier`) on headset, plus a `150 ms` echo tail (`playbackGuardEchoTailMs`).
 3. **Howling Auto-Mute (`HowlingDetector`, `VOX_HOWLING_AUTO_MUTE_ENABLED = false`):** Detects sustained (`>= 600 ms`) narrowband tonal oscillation (`500–4000 Hz`, autocorrelation `>= 0.86`, sinusoidal crest factor `1.15..1.85`), auto-mutes with a `2,000 ms` cooldown (`howlingCooldownMs`), and triggers `AnnouncementEvent.FeedbackMuted`. Ships **OFF** until validated on real helmets/loudspeakers so horns, chimes, or sustained vowels cannot silently mute a rider.
 4. **ADM 0-fps Watchdog (`VoxEngine.kt`):** If WebRTC `JavaAudioDeviceModule.setSamplesReadyCallback` delivers 0 frames for `3` consecutive seconds (`ADM_ZERO_FPS_GRACE_SECONDS = 3`), automatically falls back to direct `AudioRecord` capture under synchronized lifecycle locking.
 5. **Offline PTT Hangover (`OFFLINE_PTT_HANGOVER_ENABLED = false`):** Optional `200 ms` (`OFFLINE_PTT_HANGOVER_MS`) tail on offline PTT release; ships OFF to preserve immediate cutoff contract until field tested.

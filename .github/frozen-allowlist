@@ -142,3 +142,6 @@ mobile-app/app/src/main/java/com/ridervoice/ui/screens/room/AudioVuMeter.kt
 web-app/src/app/page.tsx
 web-app/src/components/Roadmap.tsx
 web-app/src/app/layout.tsx
+backend/README.md
+livekit-server/livekit.yaml
+livekit-server/docker-compose.yml

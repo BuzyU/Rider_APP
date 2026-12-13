@@ -41,6 +41,8 @@
 }
 -keep class com.ridervoice.data.local.entities.** { *; }
 -keepclassmembers class com.ridervoice.data.local.entities.** { *; }
+-keep class com.ridervoice.state.ActiveRideRepository$PersistedConvoyMember { *; }
+-keepclassmembers class com.ridervoice.state.ActiveRideRepository$PersistedConvoyMember { *; }
 
 # Retrofit
 -keep interface com.ridervoice.network.** { *; }

@@ -637,7 +637,10 @@ class ActiveRideRepository @Inject constructor(
         )
     }
 
-    private data class PersistedConvoyMember(val id: String, val role: String)
+    internal data class PersistedConvoyMember(
+        @com.google.gson.annotations.SerializedName("id") val id: String,
+        @com.google.gson.annotations.SerializedName("role") val role: String
+    )
 
     private fun loadPersistedMembershipSnapshot(roomId: String): com.ridervoice.mesh.convoy.ConvoyMembershipSnapshot? {
         val raw = prefs?.getString("active_ride_convoy_members_json", "")?.takeIf { it.isNotBlank() } ?: return null

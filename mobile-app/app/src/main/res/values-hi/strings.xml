@@ -1071,4 +1071,5 @@
     <string name="account_delete_reauth_title">अपना पासवर्ड पुष्टि करें</string>
     <string name="account_delete_reauth_body">सुरक्षा के लिए खाता हटाने की पुष्टि करने हेतु अपना पासवर्ड दर्ज करें।</string>
     <string name="account_delete_reauth_password_label">पासवर्ड</string>
+    <string name="map_api_key_missing_banner">इस बिल्ड में MAPS_API_KEY कॉन्फ़िगर न होने के कारण मैप टाइलें अनुपलब्ध हैं।</string>
 </resources>

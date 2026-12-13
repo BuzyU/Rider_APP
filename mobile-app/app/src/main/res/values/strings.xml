@@ -1071,5 +1071,6 @@
     <string name="account_delete_reauth_title">Confirm Your Password</string>
     <string name="account_delete_reauth_body">For your security, enter your password to confirm account deletion.</string>
     <string name="account_delete_reauth_password_label">Password</string>
+    <string name="map_api_key_missing_banner">Map tiles are unavailable because MAPS_API_KEY is not configured in this build.</string>
 </resources>
 

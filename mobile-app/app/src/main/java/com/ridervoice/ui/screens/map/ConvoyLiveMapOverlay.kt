@@ -396,6 +396,8 @@ fun ConvoyLiveMapScreen(
             }
 
             // Contextual non-blocking status & hosted route banners near the top of the map
+            val ctx = LocalContext.current
+            val hasMapsApiKey = remember(ctx) { isMapsApiKeyConfigured(ctx) }
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -403,6 +405,9 @@ fun ConvoyLiveMapScreen(
                     .padding(horizontal = RvSpacing.md, vertical = RvSpacing.sm),
                 verticalArrangement = Arrangement.spacedBy(RvSpacing.sm)
             ) {
+                if (!hasMapsApiKey && mapViewportOverride == null) {
+                    MapsApiKeyMissingBanner()
+                }
                 if (state.route?.hasAnyRouteInfo == true) {
                     HostedRouteBanner(
                         route = state.route,
@@ -1412,10 +1417,19 @@ private fun ConvoyGoogleMapViewport(
                 .include(selfPos)
                 .include(targetPos)
                 .build()
-            cameraPositionState.animate(
-                update = CameraUpdateFactory.newLatLngBounds(bounds, 160),
-                durationMs = 450
-            )
+            try {
+                cameraPositionState.animate(
+                    update = CameraUpdateFactory.newLatLngBounds(bounds, 160),
+                    durationMs = 450
+                )
+            } catch (_: IllegalStateException) {
+                runCatching {
+                    cameraPositionState.animate(
+                        update = CameraUpdateFactory.newLatLngZoom(bounds.center, 15.0f),
+                        durationMs = 450
+                    )
+                }
+            }
         } else if (targetPos != null) {
             cameraPositionState.animate(
                 update = CameraUpdateFactory.newLatLngZoom(targetPos, 15.5f),
@@ -1736,10 +1750,70 @@ private suspend fun animateCameraToConvoy(
         return
     }
     val bounds = ConvoyMapViewModel.buildBoundsForRiders(ridersWithLocation, route) ?: return
-    cameraPositionState.animate(
-        update = CameraUpdateFactory.newLatLngBounds(bounds, 150),
-        durationMs = 500
-    )
+    try {
+        cameraPositionState.animate(
+            update = CameraUpdateFactory.newLatLngBounds(bounds, 150),
+            durationMs = 500
+        )
+    } catch (_: IllegalStateException) {
+        runCatching {
+            cameraPositionState.animate(
+                update = CameraUpdateFactory.newLatLngZoom(bounds.center, 15.0f),
+                durationMs = 500
+            )
+        }
+    }
+}
+
+internal fun isMapsApiKeyConfigured(context: android.content.Context): Boolean {
+    return try {
+        val appInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getApplicationInfo(
+                context.packageName,
+                android.content.pm.PackageManager.ApplicationInfoFlags.of(android.content.pm.PackageManager.GET_META_DATA.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getApplicationInfo(
+                context.packageName,
+                android.content.pm.PackageManager.GET_META_DATA
+            )
+        }
+        !appInfo.metaData?.getString("com.google.android.geo.API_KEY").isNullOrBlank()
+    } catch (_: Exception) {
+        false
+    }
+}
+
+@Composable
+private fun MapsApiKeyMissingBanner() {
+    Surface(
+        shape = RoundedCornerShape(RvRadius.md),
+        color = StatusWarnContainer,
+        border = BorderStroke(1.dp, StatusWarn),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("map_api_key_missing_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = RvSpacing.md, vertical = RvSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RvSpacing.sm)
+        ) {
+            Icon(
+                imageVector = RvIcons.Warning,
+                contentDescription = null,
+                tint = StatusWarn,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = stringResource(R.string.map_api_key_missing_banner),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = Ink
+            )
+        }
+    }
 }
 
 private fun createRiderBadgeDescriptor(

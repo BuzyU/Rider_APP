@@ -14,7 +14,7 @@ import java.security.GeneralSecurityException
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = android.app.Application::class)
 class ConvoyStateStoreWp27Test {
 
     @Test

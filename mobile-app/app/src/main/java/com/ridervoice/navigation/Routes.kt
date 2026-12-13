@@ -17,7 +17,7 @@ object Routes {
     const val INVITES_INBOX  = "invites_inbox"
     const val REGISTER       = "register"
 
-    const val DEVICE_SETUP   = "device_setup/{convoyName}/{isHost}"
+    const val DEVICE_SETUP   = "device_setup/{convoyName}/{isHost}?callsign={callsign}"
     const val ACTIVE_RIDE_HUD = "active_ride_hud/{roomName}/{userName}"
     const val SOS            = "sos/{roomName}"
     const val POST_RIDE_SUMMARY = "post_ride_summary"
@@ -41,9 +41,13 @@ object Routes {
         }
     }
 
-    fun deviceSetupPath(convoyName: String, isHost: Boolean): String {
+    fun deviceSetupPath(convoyName: String, isHost: Boolean, callsign: String? = null): String {
         val safe = convoyName.ifBlank { "Convoy" }
-        return "device_setup/${android.net.Uri.encode(safe)}/$isHost"
+        return if (!callsign.isNullOrBlank()) {
+            "device_setup/${android.net.Uri.encode(safe)}/$isHost?callsign=${android.net.Uri.encode(callsign)}"
+        } else {
+            "device_setup/${android.net.Uri.encode(safe)}/$isHost"
+        }
     }
 
     fun activeRideHudPath(roomName: String, userName: String): String {

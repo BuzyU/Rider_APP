@@ -38,6 +38,18 @@ import com.ridervoice.ui.components.RvFeedbackController
 import com.ridervoice.ui.components.RvSnackbarHost
 import com.ridervoice.ui.components.rememberRvFeedbackController
 
+internal fun shouldConsumePendingDeepLink(
+    pendingToken: String?,
+    currentRoute: String?,
+    hasUser: Boolean
+): Boolean {
+    if (pendingToken.isNullOrBlank() || !hasUser) return false
+    if (currentRoute == null) return false
+    return currentRoute != Routes.SPLASH &&
+        currentRoute != Routes.LOGIN &&
+        currentRoute != Routes.REGISTER
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NavGraph(
@@ -55,36 +67,43 @@ fun NavGraph(
         }
     }
 
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route
+
     val pendingDeepLink by DeepLinkHolder.pendingToken.collectAsStateWithLifecycle()
-    LaunchedEffect(pendingDeepLink) {
+    LaunchedEffect(pendingDeepLink, currentRoute) {
         val token = pendingDeepLink
-        if (!token.isNullOrBlank()) {
-            val hasUser = try {
-                FirebaseAuth.getInstance().currentUser != null
-            } catch (_: Exception) { false }
-            if (hasUser) {
-                DeepLinkHolder.consume()
-                navController.navigate(Routes.joinViaTokenPath(token))
+        val hasUser = try {
+            FirebaseAuth.getInstance().currentUser != null
+        } catch (_: Exception) { false }
+        if (shouldConsumePendingDeepLink(token, currentRoute, hasUser)) {
+            val consumed = DeepLinkHolder.consume()
+            if (!consumed.isNullOrBlank()) {
+                navController.navigate(Routes.joinViaTokenPath(consumed)) {
+                    launchSingleTop = true
+                }
             }
         }
     }
 
     val pendingNavRoute by DeepLinkHolder.pendingNavRoute.collectAsStateWithLifecycle()
-    LaunchedEffect(pendingNavRoute) {
+    LaunchedEffect(pendingNavRoute, currentRoute) {
         val targetRoute = pendingNavRoute
-        if (DeepLinkHolder.isAllowedNavRoute(targetRoute) && targetRoute != null) {
+        if (DeepLinkHolder.isAllowedNavRoute(targetRoute) && targetRoute != null &&
+            currentRoute != null && currentRoute != Routes.SPLASH && currentRoute != Routes.LOGIN && currentRoute != Routes.REGISTER
+        ) {
             val hasUser = try {
                 FirebaseAuth.getInstance().currentUser != null
             } catch (_: Exception) { false }
             if (hasUser) {
-                DeepLinkHolder.consumeNavRoute()
-                runCatching { navController.navigate(targetRoute) { launchSingleTop = true } }
+                val consumed = DeepLinkHolder.consumeNavRoute()
+                if (!consumed.isNullOrBlank()) {
+                    runCatching { navController.navigate(consumed) { launchSingleTop = true } }
+                }
             }
         }
     }
 
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
     val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val showBottomBar = shouldShowBottomBar(currentRoute, isImeVisible)
 
@@ -185,19 +204,19 @@ fun NavGraph(
                     android.util.Log.e("NavGraph", "FirebaseAuth currentUser check failed: ${e.message}")
                     false
                 }
-                val dest = if (startRoute != null && hasUser) {
-                    startRoute
-                } else if (hasUser) {
-                    Routes.HOME
-                } else {
-                    Routes.LOGIN
-                }
-                runCatching {
-                    navController.navigate(dest) {
+                if (hasUser) {
+                    navController.navigate(Routes.HOME) {
                         popUpTo(Routes.SPLASH) { inclusive = true }
                     }
-                }.onFailure {
-                    navController.navigate(if (hasUser) Routes.HOME else Routes.LOGIN) {
+                    if (!startRoute.isNullOrBlank() && startRoute != Routes.HOME) {
+                        runCatching {
+                            navController.navigate(startRoute) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                } else {
+                    navController.navigate(Routes.LOGIN) {
                         popUpTo(Routes.SPLASH) { inclusive = true }
                     }
                 }
@@ -209,13 +228,7 @@ fun NavGraph(
                 onGoogleSignInClick = {},
                 onPhoneOtpClick = null,
                 onLoginSuccess = {
-                    val pendingToken = DeepLinkHolder.consume()
-                    val dest = if (!pendingToken.isNullOrBlank()) {
-                        Routes.joinViaTokenPath(pendingToken)
-                    } else {
-                        Routes.HOME
-                    }
-                    navController.navigate(dest) {
+                    navController.navigate(Routes.HOME) {
                         popUpTo(Routes.LOGIN) { inclusive = true }
                     }
                 },
@@ -229,13 +242,7 @@ fun NavGraph(
             RegisterScreen(
                 onBackClick = { navController.popBackStack() },
                 onRegisterSuccess = {
-                    val pendingToken = DeepLinkHolder.consume()
-                    val dest = if (!pendingToken.isNullOrBlank()) {
-                        Routes.joinViaTokenPath(pendingToken)
-                    } else {
-                        Routes.HOME
-                    }
-                    navController.navigate(dest) {
+                    navController.navigate(Routes.HOME) {
                         popUpTo(0) { inclusive = true }
                     }
                 }
@@ -319,12 +326,13 @@ fun NavGraph(
                 navArgument("name") { type = NavType.StringType; defaultValue = ""; nullable = true }
             )
         ) { back ->
-            val rawConvoyName = back.arguments?.getString("convoyName") ?: ""
-            val convoyName = try { android.net.Uri.decode(rawConvoyName) } catch (e: Exception) { rawConvoyName }
+            // Navigation-Compose already decodes path/query arguments; do NOT double Uri.decode().
+            val convoyName = back.arguments?.getString("convoyName") ?: ""
+            val callsign = back.arguments?.getString("name")?.takeIf { it.isNotBlank() }
             LobbyScreen(
                 convoyName   = convoyName,
                 onStartRide  = { isHost ->
-                    navController.navigate(Routes.deviceSetupPath(convoyName, isHost = isHost)) {
+                    navController.navigate(Routes.deviceSetupPath(convoyName, isHost = isHost, callsign = callsign)) {
                         popUpTo(Routes.LOBBY) { inclusive = true }
                     }
                 },
@@ -346,12 +354,13 @@ fun NavGraph(
             route = Routes.DEVICE_SETUP,
             arguments = listOf(
                 navArgument("convoyName") { type = NavType.StringType },
-                navArgument("isHost") { type = NavType.BoolType }
+                navArgument("isHost") { type = NavType.BoolType },
+                navArgument("callsign") { type = NavType.StringType; defaultValue = ""; nullable = true }
             )
         ) { back ->
-            val rawConvoyName = back.arguments?.getString("convoyName") ?: ""
-            val convoyName = try { android.net.Uri.decode(rawConvoyName) } catch (e: Exception) { rawConvoyName }
+            val convoyName = back.arguments?.getString("convoyName") ?: ""
             val isHost     = back.arguments?.getBoolean("isHost") ?: false
+            val callsign   = back.arguments?.getString("callsign")?.takeIf { it.isNotBlank() }
             DeviceSetupScreen(
                 convoyName  = convoyName,
                 isHost      = isHost,
@@ -360,7 +369,7 @@ fun NavGraph(
                         navController.popBackStack()
                     } else {
                         val rawName = FirebaseAuth.getInstance().currentUser?.displayName
-                        val userName = if (!rawName.isNullOrBlank()) rawName else "Rider"
+                        val userName = callsign ?: rawName?.takeIf { it.isNotBlank() } ?: "Rider"
                         val safeConvoy = if (convoyName.isNotBlank()) convoyName else "Convoy"
                         navController.popBackStack(Routes.HOME, inclusive = false)
                         navController.navigate(Routes.activeRideHudPath(safeConvoy, userName))
@@ -378,10 +387,8 @@ fun NavGraph(
             )
         ) { back ->
             com.ridervoice.ui.theme.KeepRideScreenOnEffect()
-            val rawRoomName = back.arguments?.getString("roomName") ?: ""
-            val rawUserName = back.arguments?.getString("userName") ?: ""
-            val roomName = try { android.net.Uri.decode(rawRoomName) } catch (e: Exception) { rawRoomName }
-            val userName = try { android.net.Uri.decode(rawUserName) } catch (e: Exception) { rawUserName }
+            val roomName = back.arguments?.getString("roomName") ?: ""
+            val userName = back.arguments?.getString("userName") ?: ""
             val meshSettings by com.ridervoice.mesh.OfflineMeshGate.settingsFlow.collectAsStateWithLifecycle()
             val showOfflineOverlay = com.ridervoice.mesh.selectRoomHost(
                 com.ridervoice.mesh.OfflineMeshGate.decision(offlineMeshEnabled = meshSettings.offlineMeshEnabled)
@@ -531,8 +538,8 @@ fun NavGraph(
         }
         composable(Routes.JOIN_ROOM) {
             JoinRoomScreen(
-                onJoin = { roomCode, _ ->
-                    navController.navigate(Routes.lobbyPath(roomCode))
+                onJoin = { roomCode, callsign ->
+                    navController.navigate(Routes.lobbyPath(roomCode, name = callsign.takeIf { it.isNotBlank() }))
                 },
                 onBackClick = { navController.popBackStack() }
             )
@@ -544,8 +551,8 @@ fun NavGraph(
             val token = backStackEntry.arguments?.getString("token") ?: ""
             JoinRoomScreen(
                 initialToken = token,
-                onJoin = { roomCode, _ ->
-                    navController.navigate(Routes.lobbyPath(roomCode))
+                onJoin = { roomCode, callsign ->
+                    navController.navigate(Routes.lobbyPath(roomCode, name = callsign.takeIf { it.isNotBlank() }))
                 },
                 onBackClick = { navController.popBackStack() }
             )

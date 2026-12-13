@@ -23,14 +23,16 @@ enum class LocationGateStatus {
 object MandatoryLocationGate {
 
     fun evaluate(context: Context): LocationGateStatus {
-        val hasPermission = ContextCompat.checkSelfPermission(
+        // Require ACCESS_FINE_LOCATION consistently with LocationService.startTracking() so
+        // granting only "Approximate" (ACCESS_COARSE_LOCATION) prompts an upgrade instead of looping.
+        val hasFine = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
 
         val locationEnabled = try {
             val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -39,7 +41,20 @@ object MandatoryLocationGate {
             false
         }
 
-        return evaluateStatus(hasPermission = hasPermission, locationEnabled = locationEnabled)
+        return evaluatePermissions(
+            hasFineLocation = hasFine,
+            hasCoarseLocation = hasCoarse,
+            locationEnabled = locationEnabled
+        )
+    }
+
+    @VisibleForTesting
+    fun evaluatePermissions(
+        hasFineLocation: Boolean,
+        hasCoarseLocation: Boolean,
+        locationEnabled: Boolean
+    ): LocationGateStatus {
+        return evaluateStatus(hasPermission = hasFineLocation, locationEnabled = locationEnabled)
     }
 
     @VisibleForTesting

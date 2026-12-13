@@ -98,17 +98,22 @@ class AuthViewModel internal constructor(
 
     private var _verificationId: String? = null
 
-    private suspend fun ensureProfile(customHandle: String? = null) {
-        val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return
-        try {
-            com.ridervoice.services.FcmTokenManager.registerCurrentToken(apiService)
+    internal suspend fun ensureProfile(customHandle: String? = null): String? {
+        val user = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser }.getOrNull()
+        val uid = user?.uid ?: "local"
+        val cleanHandle = customHandle?.trim()?.takeIf { it.isNotBlank() }
+        if (user == null && cleanHandle == null) return null
+        return try {
+            if (user != null) {
+                com.ridervoice.services.FcmTokenManager.registerCurrentToken(apiService)
+            }
             val existing = apiService.getMyProfile()
-            if (existing.isSuccessful && existing.body()?.handle != null && customHandle == null) return
+            if (existing.isSuccessful && existing.body()?.handle != null && cleanHandle == null) return null
 
-            val baseHandle = if (!customHandle.isNullOrBlank()) customHandle else ("rider" + user.uid.takeLast(6).lowercase())
-            val resolvedName = user.displayName?.takeIf { it.isNotBlank() }
-                ?: if (user.isAnonymous || user.email?.endsWith("@guest.ridervoice.local") == true) "Guest Rider"
-                else (user.email?.substringBefore("@") ?: "Rider")
+            val baseHandle = cleanHandle ?: ("rider" + uid.takeLast(6).lowercase())
+            val resolvedName = user?.displayName?.takeIf { it.isNotBlank() }
+                ?: if (user?.isAnonymous == true || user?.email?.endsWith("@guest.ridervoice.local") == true) "Guest Rider"
+                else (user?.email?.substringBefore("@") ?: cleanHandle ?: "Rider")
 
             val res = apiService.upsertProfile(
                 ProfileRequest(
@@ -116,17 +121,29 @@ class AuthViewModel internal constructor(
                     displayName = resolvedName
                 )
             )
-            if (!res.isSuccessful && res.code() == 409 && customHandle == null) {
-                val fallbackHandle = "rider" + (100000..999999).random()
-                apiService.upsertProfile(
-                    ProfileRequest(
-                        handle = fallbackHandle,
-                        displayName = resolvedName
+            if (!res.isSuccessful) {
+                if (res.code() == 409) {
+                    if (cleanHandle != null) {
+                        return "Handle '@$cleanHandle' is already taken. Please choose another callsign."
+                    }
+                    val fallbackHandle = "rider" + (100000..999999).random()
+                    apiService.upsertProfile(
+                        ProfileRequest(
+                            handle = fallbackHandle,
+                            displayName = resolvedName
+                        )
                     )
-                )
+                } else if (cleanHandle != null) {
+                    return "Unable to save handle '@$cleanHandle' (HTTP ${res.code()}). Please try again."
+                }
             }
+            null
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (cleanHandle != null) {
+                "Failed to save rider handle: ${e.localizedMessage ?: "network error"}"
+            } else {
+                null
+            }
         }
     }
 
@@ -386,10 +403,21 @@ class AuthViewModel internal constructor(
             _isLoading.value = true
             _errorMessage.value = null
 
-            val error = authRepository.createAccountWithEmail(email, password)
+            val currentEmail = runCatching {
+                com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.email
+            }.getOrNull()
+            val error = if (!currentEmail.isNullOrBlank() && currentEmail.equals(email.trim(), ignoreCase = true)) {
+                null
+            } else {
+                authRepository.createAccountWithEmail(email, password)
+            }
             if (error == null) {
-                ensureProfile(handle)
-                _loginSuccess.value = true
+                val profileError = ensureProfile(handle)
+                if (profileError != null) {
+                    _errorMessage.value = profileError
+                } else {
+                    _loginSuccess.value = true
+                }
             } else {
                 _errorMessage.value = error
             }

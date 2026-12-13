@@ -66,13 +66,19 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ridervoice" android:host="join" />
             </intent-filter>
-            <!-- HTTPS App Link Handler: https://<any>/j/{token} or /join/{token} -->
+            <!-- HTTPS App Link Handler: restricted to RiderVoice domains (WP-31) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="*" android:pathPrefix="/j/" />
-                <data android:scheme="https" android:host="*" android:pathPrefix="/join/" />
+                <data android:scheme="https" android:host="rider-app-sjxm.onrender.com" android:pathPrefix="/j/" />
+                <data android:scheme="https" android:host="rider-app-sjxm.onrender.com" android:pathPrefix="/join/" />
+                <data android:scheme="https" android:host="ridervoice.onrender.com" android:pathPrefix="/j/" />
+                <data android:scheme="https" android:host="ridervoice.onrender.com" android:pathPrefix="/join/" />
+                <data android:scheme="https" android:host="ridervoice.app" android:pathPrefix="/j/" />
+                <data android:scheme="https" android:host="ridervoice.app" android:pathPrefix="/join/" />
+                <data android:scheme="https" android:host="www.ridervoice.app" android:pathPrefix="/j/" />
+                <data android:scheme="https" android:host="www.ridervoice.app" android:pathPrefix="/join/" />
             </intent-filter>
         </activity>
         

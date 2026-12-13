@@ -11,6 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -47,19 +48,34 @@ data class ComputedDirections(
 )
 
 @Singleton
-class GooglePlacesRouteService @Inject constructor(
-    @ApplicationContext private val context: Context
+class GooglePlacesRouteService internal constructor(
+    private val context: Context,
+    private val injectedHttpClient: OkHttpClient? = null,
+    private val injectedApiKey: String? = null,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val allowDeviceGeocoder: Boolean = true
 ) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        context = context,
+        injectedHttpClient = null,
+        injectedApiKey = null,
+        nowMs = { System.currentTimeMillis() },
+        allowDeviceGeocoder = true
+    )
+
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        injectedHttpClient ?: OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
-    private val apiKey: String? by lazy { readManifestMapsApiKey(context) }
+    private val apiKey: String? by lazy { injectedApiKey ?: readManifestMapsApiKey(context) }
     private val androidCertSha1: String? by lazy { readAppSigningSha1Hex(context) }
+    private val nominatimLock = Any()
+    private var lastNominatimCallMs: Long = Long.MIN_VALUE / 2
 
     private fun googleRestRequest(url: String): Request {
         val builder = Request.Builder()
@@ -84,7 +100,8 @@ class GooglePlacesRouteService @Inject constructor(
     suspend fun autocompletePlaces(
         query: String,
         biasLat: Double? = null,
-        biasLng: Double? = null
+        biasLng: Double? = null,
+        allowNominatimFallback: Boolean = false
     ): List<PlaceSuggestion> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
@@ -112,13 +129,26 @@ class GooglePlacesRouteService @Inject constructor(
             }
         }
 
-        // Fallback 1: device Android Geocoder
+        // Fallback 1: device Android Geocoder (local / platform geocoder)
         val geocoderResults = geocodeSuggestionsFallback(trimmed)
         if (geocoderResults.isNotEmpty()) return@withContext geocoderResults
 
-        // Fallback 2: OpenStreetMap Nominatim search when Google Web REST returns REQUEST_DENIED on Android-restricted keys
+        // Fallback 2: Public OSM Nominatim strictly forbids live keystroke autocomplete.
+        // Only query Nominatim on explicit submit (allowNominatimFallback = true) with >= 1.1s debounce.
+        if (!allowNominatimFallback) return@withContext emptyList()
         return@withContext fetchNominatimSuggestions(trimmed, limit = 5, biasLat = biasLat, biasLng = biasLng)
     }
+
+    suspend fun searchPlacesOnSubmit(
+        query: String,
+        biasLat: Double? = null,
+        biasLng: Double? = null
+    ): List<PlaceSuggestion> = autocompletePlaces(
+        query = query,
+        biasLat = biasLat,
+        biasLng = biasLng,
+        allowNominatimFallback = true
+    )
 
     suspend fun resolveSuggestion(suggestion: PlaceSuggestion): ResolvedPlace? = withContext(Dispatchers.IO) {
         if (suggestion.lat != null && suggestion.lng != null) {
@@ -260,6 +290,13 @@ class GooglePlacesRouteService @Inject constructor(
         biasLat: Double? = null,
         biasLng: Double? = null
     ): List<PlaceSuggestion> {
+        synchronized(nominatimLock) {
+            val now = nowMs()
+            if (now - lastNominatimCallMs < MIN_NOMINATIM_INTERVAL_MS) {
+                return emptyList()
+            }
+            lastNominatimCallMs = now
+        }
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val viewbox = if (biasLat != null && biasLng != null) {
@@ -322,15 +359,17 @@ class GooglePlacesRouteService @Inject constructor(
         query: String,
         maxResults: Int = 5
     ): List<PlaceSuggestion> {
-        if (!Geocoder.isPresent()) return emptyList()
+        if (!allowDeviceGeocoder || !Geocoder.isPresent()) return emptyList()
         return try {
             val geocoder = Geocoder(context, Locale.getDefault())
             val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                suspendCancellableCoroutine<List<android.location.Address>> { cont ->
-                    geocoder.getFromLocationName(query, maxResults) { list ->
-                        if (cont.isActive) cont.resume(list)
+                withTimeoutOrNull(3_000L) {
+                    suspendCancellableCoroutine<List<android.location.Address>> { cont ->
+                        geocoder.getFromLocationName(query, maxResults) { list ->
+                            if (cont.isActive) cont.resume(list)
+                        }
                     }
-                }
+                } ?: emptyList()
             } else {
                 @Suppress("DEPRECATION")
                 geocoder.getFromLocationName(query, maxResults) ?: emptyList()
@@ -384,6 +423,7 @@ class GooglePlacesRouteService @Inject constructor(
 
     companion object {
         private const val TAG = "GooglePlacesRoute"
+        private const val MIN_NOMINATIM_INTERVAL_MS = 1_100L
 
         private fun readManifestMapsApiKey(context: Context): String? {
             return try {

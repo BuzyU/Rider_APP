@@ -96,10 +96,12 @@ class MainActivity : ComponentActivity() {
 
         val deepLinkToken = com.ridervoice.navigation.DeepLinkHolder.parseDeepLinkToken(intent?.data)
         if (!deepLinkToken.isNullOrBlank()) {
+            // Single-source deep-link handoff: NavGraph consumes DeepLinkHolder once after Splash
+            // finishes so cold-start deep links never double-navigate and always keep HOME underneath.
             com.ridervoice.navigation.DeepLinkHolder.set(deepLinkToken)
         }
         val initialRoute = if (!deepLinkToken.isNullOrBlank()) {
-            com.ridervoice.navigation.Routes.joinViaTokenPath(deepLinkToken)
+            null
         } else {
             com.ridervoice.navigation.DeepLinkHolder.sanitizeNavRoute(
                 intent?.getStringExtra("NAV_ROUTE")

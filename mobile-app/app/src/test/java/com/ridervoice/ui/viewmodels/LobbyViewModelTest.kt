@@ -343,7 +343,7 @@ class LobbyViewModelTest {
         }
         val repo = ActiveRideRepository(prefs = null, api = api)
         val sessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(kdfIterations = 1)
-        val vm = LobbyViewModel(api, repo, sessionHolder)
+        val vm = LobbyViewModel(api, repo, sessionHolder).apply { kdfDispatcher = testDispatcher }
 
         vm.startPolling("room-offline-1")
         advanceTimeBy(100)
@@ -403,7 +403,7 @@ class LobbyViewModelTest {
         val api = FakeApiService()
         val repo = ActiveRideRepository(prefs = null, api = api)
         val sessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(kdfIterations = 1)
-        val vm = LobbyViewModel(api, repo, sessionHolder)
+        val vm = LobbyViewModel(api, repo, sessionHolder).apply { kdfDispatcher = testDispatcher }
 
         // Given Room A with provisioned backup
         repo.enterLobby(roomId = "room-A", name = "Room A", isHost = false)
@@ -442,7 +442,7 @@ class LobbyViewModelTest {
             transportReadinessChecker = object : com.ridervoice.mesh.offline.TransportReadinessChecker { override fun canBindMeshTransport() = true },
             dispatcher = testDispatcher
         )
-        val vm = LobbyViewModel(api, repo, sessionHolder, coordinator)
+        val vm = LobbyViewModel(api, repo, sessionHolder, coordinator).apply { kdfDispatcher = testDispatcher }
 
         vm.startPolling("room-leave-1")
         advanceTimeBy(100)
@@ -465,7 +465,7 @@ class LobbyViewModelTest {
     }
 
     @Test
-    fun retryChainLink_retriesPermissionsStepWhenConfigWasNeedsPermission() = runTest {
+    fun retryChainLink_retriesPermissionsStepWhenConfigWasNeedsPermission() = runTest(testDispatcher) {
         val api = FakeApiService()
         api.defaultStatusResponse = {
             Response.success(
@@ -500,7 +500,7 @@ class LobbyViewModelTest {
             },
             dispatcher = testDispatcher
         )
-        val vm = LobbyViewModel(api, repo, sessionHolder, coordinator)
+        val vm = LobbyViewModel(api, repo, sessionHolder, coordinator).apply { kdfDispatcher = testDispatcher }
 
         vm.startPolling("room-perm-1")
         advanceTimeBy(100)

@@ -2,6 +2,7 @@
 
 const { describe, it, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
+const crypto = require('crypto')
 const http = require('node:http')
 const express = require('express')
 
@@ -109,7 +110,8 @@ describe('WP-173 Flows (h) and (j)', () => {
         const origTx = prisma.$transaction
 
         process.env.NODE_ENV = 'production'
-        cacheService.set('auth_token:flow_j_tok', { uid: 'u_flow_j', email: 'j@test.com', name: 'RiderJ' }, 60000)
+        const flowJHash = crypto.createHash('sha256').update('flow_j_tok').digest('hex')
+        cacheService.set(`auth_token:${flowJHash}`, { uid: 'u_flow_j', email: 'j@test.com', name: 'RiderJ' }, 60000)
         prisma.user.upsert = async () => ({ id: 'u_flow_j', email: 'j@test.com' })
         prisma.user.findUnique = async () => ({ id: 'u_flow_j', handle: 'riderj', displayName: 'RiderJ', bikeModel: null, bio: null, email: 'j@test.com', phone: null, createdAt: new Date() })
         prisma.room.findFirst = async ({ where }) => {

@@ -170,11 +170,11 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             )
         } finally {
             try {
-                await Promise.race([
-                    pg.stop(),
-                    new Promise(resolve => setTimeout(resolve, 2000))
-                ])
+                await pg.stop()
             } catch (e) {}
+            if (process.platform === 'win32') {
+                try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch (_) {}
+            }
             try {
                 if (fs.existsSync(testDataDir)) {
                     fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -233,11 +233,11 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             )
         } finally {
             try {
-                await Promise.race([
-                    pg.stop(),
-                    new Promise(resolve => setTimeout(resolve, 2000))
-                ])
+                await pg.stop()
             } catch (_) {}
+            if (process.platform === 'win32') {
+                try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch (_) {}
+            }
             try {
                 if (fs.existsSync(testDataDir)) {
                     fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })

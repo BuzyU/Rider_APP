@@ -455,19 +455,25 @@ open class SecurePreferences internal constructor(
     }
 
     fun isHapticFeedbackEnabled(): Boolean {
-        return getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+        return prefs?.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+            ?: displayPrefs?.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+            ?: getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
     }
 
     fun setHapticFeedbackEnabled(enabled: Boolean) {
         saveBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, enabled)
+        runCatching { displayPrefs?.edit()?.putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, enabled)?.apply() }
     }
 
     fun isKeepScreenOnDuringRide(): Boolean {
-        return getBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, true)
+        return prefs?.getBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, true)
+            ?: displayPrefs?.getBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, true)
+            ?: getBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, true)
     }
 
     fun setKeepScreenOnDuringRide(enabled: Boolean) {
         saveBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, enabled)
+        runCatching { displayPrefs?.edit()?.putBoolean(KEY_KEEP_SCREEN_ON_DURING_RIDE, enabled)?.apply() }
     }
 
     open fun isAnnouncementsEnabled(): Boolean =

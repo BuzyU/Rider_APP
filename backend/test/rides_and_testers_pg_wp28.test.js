@@ -82,6 +82,9 @@ describe('WP-28: Rides & Testers real PostgreSQL integration', { timeout: 120000
         if (server) await new Promise((r) => server.close(r))
         if (prisma) await prisma.$disconnect().catch(() => {})
         if (pg) await pg.stop().catch(() => {})
+        if (process.platform === 'win32') {
+            try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch { /* ignore */ }
+        }
         for (let i = 0; i < 5; i++) {
             try {
                 if (fs.existsSync(testDataDir)) fs.rmSync(testDataDir, { recursive: true, force: true })

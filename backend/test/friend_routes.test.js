@@ -83,6 +83,9 @@ describe('WP-05: friendRoutes real PostgreSQL integration', { timeout: 120000 },
         if (server) await new Promise(resolve => server.close(resolve))
         if (prisma) await prisma.$disconnect().catch(() => {})
         if (pg) await pg.stop().catch(() => {})
+        if (process.platform === 'win32') {
+            try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch { /* ignore */ }
+        }
         if (fs.existsSync(testDataDir)) {
             try { fs.rmSync(testDataDir, { recursive: true, force: true }) } catch { /* ignore windows lock */ }
         }

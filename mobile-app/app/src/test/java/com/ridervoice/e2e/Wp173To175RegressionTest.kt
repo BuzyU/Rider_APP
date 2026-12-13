@@ -163,6 +163,9 @@ class Wp173To175RegressionTest {
 
         val liveKit = mockk<LiveKitManager>(relaxed = true)
         val authRepo = mockk<AuthRepository>(relaxed = true)
+        io.mockk.coEvery { authRepo.verifyDeleteEligibility(any()) } returns AuthRepository.DeleteAccountResult.Success
+        io.mockk.coEvery { authRepo.deleteFirebaseAccount() } returns AuthRepository.DeleteAccountResult.Success
+        io.mockk.coEvery { authRepo.deleteAccount() } returns null
         val authVm = AuthViewModel(authRepo, api, securePrefs, rideRepo, liveKit, holder, app)
 
         var signOutDone = false
@@ -212,13 +215,16 @@ class Wp173To175RegressionTest {
 
         var deletedDone = false
         val onDeleteComplete: () -> Unit = { deletedDone = true }
-        // Invoke deleteAccount(forceHostEnd=true, onHostConfirmationRequired=null, onDeleteComplete=...)
-        vmDelete!!.invoke(authVm, true, null, onDeleteComplete)
+        authVm.deleteAccount(
+            forceHostEnd = true,
+            onHostConfirmationRequired = null,
+            onDeleteComplete = onDeleteComplete
+        )
         advanceUntilIdle()
 
         assertTrue("deleteAccount completion callback must fire", deletedDone)
         io.mockk.coVerify(exactly = 1) { api.deleteAccount() }
-        io.mockk.coVerify(exactly = 1) { authRepo.deleteAccount() }
+        io.mockk.coVerify(exactly = 1) { authRepo.deleteFirebaseAccount() }
         assertFalse(
             "mesh_identity_prefs must be cleared on account deletion",
             app.getSharedPreferences("mesh_identity_prefs", Context.MODE_PRIVATE).all.isNotEmpty()
@@ -333,6 +339,9 @@ class Wp173To175RegressionTest {
         // Fake PackageManager to verify RequestUnknownSourcesPermission -> Installing state transitions
         var allowUnknownSources = false
         val fakePm = mockk<PackageManager>(relaxed = true)
+        val fakeSig = android.content.pm.Signature(byteArrayOf(0x30, 0x82.toByte(), 0x01, 0x01))
+        val fakeSigningInfo = mockk<android.content.pm.SigningInfo>(relaxed = true)
+        every { fakeSigningInfo.apkContentsSigners } returns arrayOf(fakeSig)
         val installedPkgInfo = PackageInfo().apply {
             packageName = app.packageName
             versionName = "0.0.3.20"
@@ -340,6 +349,10 @@ class Wp173To175RegressionTest {
             versionCode = 1
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 longVersionCode = 1L
+                signingInfo = fakeSigningInfo
+            } else {
+                @Suppress("DEPRECATION")
+                signatures = arrayOf(fakeSig)
             }
         }
         val archivePkgInfo = PackageInfo().apply {
@@ -349,6 +362,10 @@ class Wp173To175RegressionTest {
             versionCode = 99
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 longVersionCode = 99L
+                signingInfo = fakeSigningInfo
+            } else {
+                @Suppress("DEPRECATION")
+                signatures = arrayOf(fakeSig)
             }
         }
         every { fakePm.canRequestPackageInstalls() } answers { allowUnknownSources }

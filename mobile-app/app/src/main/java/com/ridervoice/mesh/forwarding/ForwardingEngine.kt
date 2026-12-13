@@ -215,21 +215,26 @@ class ForwardingEngine(
             return soloFmt
         }
 
-        // Default peers whose capability HELLO hasn't arrived yet to Opus (no 4.5s outgoing TX blackout);
-        // downgrade to PCM only if a peer explicitly advertises PCM-only (without BITMASK_OPUS).
-        var intersection = ownMask
-        for (m in otherMembers.values) {
-            val peerMask = m.supportedFormats
-            if (peerMask != null) {
-                intersection = intersection and peerMask
+        val unknownMembers = otherMembers.values.filter { it.supportedFormats == null }
+        val candidateFormat = if (unknownMembers.isNotEmpty()) {
+            val anyRecent = unknownMembers.any { (now - it.firstSeenAt) < 3 * MeshConfig.HELLO_INTERVAL_MS }
+            if (anyRecent) {
+                null
+            } else {
+                AudioFormatId.PCM16_16K_MONO
             }
-        }
-        val candidateFormat = if ((intersection and AudioFormatId.BITMASK_OPUS) != 0) {
-            AudioFormatId.OPUS_16K_MONO_20MS
-        } else if ((intersection and AudioFormatId.BITMASK_PCM) != 0) {
-            AudioFormatId.PCM16_16K_MONO
         } else {
-            null
+            var intersection = ownMask
+            for (m in otherMembers.values) {
+                intersection = intersection and (m.supportedFormats ?: 0)
+            }
+            if ((intersection and AudioFormatId.BITMASK_OPUS) != 0) {
+                AudioFormatId.OPUS_16K_MONO_20MS
+            } else if ((intersection and AudioFormatId.BITMASK_PCM) != 0) {
+                AudioFormatId.PCM16_16K_MONO
+            } else {
+                null
+            }
         }
 
         if (candidateFormat == null) {

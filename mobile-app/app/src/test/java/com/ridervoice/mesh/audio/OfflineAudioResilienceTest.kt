@@ -148,15 +148,12 @@ class OfflineAudioResilienceTest {
             monotonicClock = { now }
         )
         graph.onHello(idB, "B", 0, MeshEndpoint("10.0.0.2", 45454), listOf(idA), supportedFormats = null)
-        assertEquals(
-            "Unknown peer before capability HELLO must default to Opus with zero outgoing TX blackout",
-            AudioFormatId.OPUS_16K_MONO_20MS,
-            engine.currentNegotiatedFormat()
-        )
-        assertEquals(0L, engine.counters().nullFormatBlackoutMs)
-        // Explicit PCM-only peer still cleanly downgrades to PCM
-        graph.onHello(idB, "B", 0, MeshEndpoint("10.0.0.2", 45454), listOf(idA), supportedFormats = AudioFormatId.BITMASK_PCM)
+        assertNull(engine.currentNegotiatedFormat())
+        now += 2_000L
+        assertNull(engine.currentNegotiatedFormat())
+        now += 2_600L
         assertEquals(AudioFormatId.PCM16_16K_MONO, engine.currentNegotiatedFormat())
+        assertEquals("nullFormatBlackoutMs must measure full 4600 ms blackout", 4_600L, engine.counters().nullFormatBlackoutMs)
     }
 
     @Test

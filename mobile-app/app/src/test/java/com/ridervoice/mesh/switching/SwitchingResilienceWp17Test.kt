@@ -92,9 +92,12 @@ class SwitchingResilienceWp17Test {
         executor.onHandoffFinished(dec.decisionId, success = false, nowMs = 2_000L)
         assertTrue(executor.hasExhaustedRetries())
 
-        // Once retries are exhausted, pollNextCommand MUST return null even far in the future
-        val cmd3 = executor.pollNextCommand(99_000L, canFallbackToMesh = true, canRecoverToLiveKit = false)
-        assertNull("SingleFlightHandoffExecutor must honor hasExhaustedRetries()", cmd3)
+        // While backoff window is active, pollNextCommand MUST suppress retries;
+        // once capped backoff elapses, periodic retry is permitted (never permanently locked out).
+        val blockedDuringBackoff = executor.pollNextCommand(2_100L, canFallbackToMesh = true, canRecoverToLiveKit = false)
+        assertNull("SingleFlightHandoffExecutor must enforce retry backoff window", blockedDuringBackoff)
+        val retryAfterBackoff = executor.pollNextCommand(99_000L, canFallbackToMesh = true, canRecoverToLiveKit = false)
+        assertNotNull("SingleFlightHandoffExecutor must allow periodic retry after capped backoff", retryAfterBackoff)
     }
 
     @Test

@@ -173,7 +173,24 @@ class AudioProfileAndVoxWp14Test {
             override suspend fun setAudioRoute(route: OfflineAudioRouteChoice) {}
         }
 
-        val liveKitManager = mockk<LiveKitManager>(relaxed = true)
+        val liveKitManager = mockk<LiveKitManager>(relaxed = true) {
+            io.mockk.every { isMicEnabled } returns MutableStateFlow(false)
+            io.mockk.every { isUserMuted } returns MutableStateFlow(false)
+            io.mockk.every { deafened } returns MutableStateFlow(false)
+            io.mockk.every { connectionState } returns MutableStateFlow(com.ridervoice.network.ConnectionState.DISCONNECTED)
+            io.mockk.every { participants } returns MutableStateFlow(emptyList())
+            io.mockk.every { remoteLocations } returns MutableStateFlow(emptyMap())
+            io.mockk.every { activeSpeaker } returns MutableStateFlow(null)
+            io.mockk.every { convoyEnded } returns MutableStateFlow(false)
+            io.mockk.every { inRideSosAlert } returns MutableStateFlow(null)
+            io.mockk.every { roomFault } returns kotlinx.coroutines.flow.MutableSharedFlow()
+        }
+        val locationService = mockk<LocationService>(relaxed = true) {
+            io.mockk.every { currentLocation } returns MutableStateFlow(null)
+        }
+        val netResilience = mockk<NetworkResilienceManager>(relaxed = true) {
+            io.mockk.every { networkHealth } returns MutableStateFlow(com.ridervoice.network.NetworkHealth.CONNECTED)
+        }
         val router = AudioDeviceRouter(gateway = FakeAudioManagerGateway(), scope = CoroutineScope(Dispatchers.Unconfined))
         val voxEngine = VoxEngine(audioDeviceRouter = router)
         val activeRideRepo = ActiveRideRepository(prefs, mockk(relaxed = true))
@@ -181,10 +198,10 @@ class AudioProfileAndVoxWp14Test {
         RoomViewModel(
             apiService = mockk<ApiService>(relaxed = true),
             liveKitManager = liveKitManager,
-            locationService = mockk<LocationService>(relaxed = true),
+            locationService = locationService,
             audioDeviceRouter = router,
             voxEngine = voxEngine,
-            networkResilienceManager = mockk<NetworkResilienceManager>(relaxed = true),
+            networkResilienceManager = netResilience,
             rideRecorder = mockk<RideRecorder>(relaxed = true),
             thermalManager = mockk<ThermalManager>(relaxed = true),
             serviceWatchdog = mockk<ServiceWatchdog>(relaxed = true),

@@ -76,6 +76,9 @@ describe('WP-07: Idempotent RLS and anon/authenticated privilege revocation', { 
     after(async () => {
         if (client) await client.end().catch(() => {})
         if (pg) await pg.stop().catch(() => {})
+        if (process.platform === 'win32') {
+            try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch { /* ignore */ }
+        }
         if (fs.existsSync(testDataDir)) {
             try { fs.rmSync(testDataDir, { recursive: true, force: true }) } catch { /* ignore windows lock */ }
         }

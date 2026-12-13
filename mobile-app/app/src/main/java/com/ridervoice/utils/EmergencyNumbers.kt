@@ -90,8 +90,8 @@ object EmergencyNumbers {
     }
 
     fun resolve(context: Context? = null, overrideIso: String? = null): Info {
-        // 1. User manual override (passed directly or read from volatile cache synced by singleton SecurePreferences)
-        val userOverride = overrideIso ?: cachedUserOverrideIso
+        // 1. User manual override (explicit parameter, or cached override when a Context is provided)
+        val userOverride = overrideIso ?: if (context != null) cachedUserOverrideIso else null
 
         if (!userOverride.isNullOrBlank()) {
             val iso = userOverride.trim().uppercase(Locale.ROOT)

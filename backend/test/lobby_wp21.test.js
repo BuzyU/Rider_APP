@@ -97,6 +97,9 @@ describe('WP-21: Lobby offlineMeshEnabled, PENDING SELF_JOIN, transfer-host, kic
         if (server) await new Promise(resolve => server.close(resolve))
         if (prisma) await prisma.$disconnect().catch(() => {})
         if (pg) await pg.stop().catch(() => {})
+        if (process.platform === 'win32') {
+            try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch (_) {}
+        }
         if (fs.existsSync(testDataDir)) {
             try { fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch (_) {}
         }

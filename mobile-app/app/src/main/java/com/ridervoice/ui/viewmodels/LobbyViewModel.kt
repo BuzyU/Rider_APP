@@ -39,6 +39,8 @@ class LobbyViewModel @Inject constructor(
     private val bleChainLinkController: com.ridervoice.mesh.link.ble.BleChainLinkController = com.ridervoice.mesh.link.ble.NoOpBleChainLinkController
 ) : ViewModel() {
 
+    internal var kdfDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Default
+
     val offlineConfigState = configCoordinator.state
     val wifiAwareStatus: StateFlow<com.ridervoice.mesh.link.aware.WifiAwareStatus> = wifiAwareLinkController.status
     val wifiAwareActivePeerCount: StateFlow<Int> = wifiAwareLinkController.activePeerCount
@@ -381,7 +383,7 @@ class LobbyViewModel @Inject constructor(
                         val hostMeshEnabled = body.offlineMeshEnabled
                         val normalizedStatusCode = statusBackupCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
                         if (normalizedStatusCode != null) {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            kotlinx.coroutines.withContext(kdfDispatcher) {
                                 sessionHolder.provisionFromBackupCode(normalizedStatusCode, roomId = resolvedRoomId)
                             }
                         }
@@ -438,7 +440,7 @@ class LobbyViewModel @Inject constructor(
                                         val targetRoom = tb.roomId ?: body.roomId ?: roomName
                                         val normCode = rawCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
                                         if (normCode != null) {
-                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                            kotlinx.coroutines.withContext(kdfDispatcher) {
                                                 sessionHolder.provisionFromBackupCode(normCode, roomId = targetRoom)
                                             }
                                         }
@@ -753,7 +755,7 @@ class LobbyViewModel @Inject constructor(
                 if (res.isSuccessful && body != null) {
                     val normCode = body.offlineBackupCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
                     if (normCode != null) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        kotlinx.coroutines.withContext(kdfDispatcher) {
                             sessionHolder.provisionFromBackupCode(normCode, roomId = body.roomId ?: roomName)
                         }
                     }

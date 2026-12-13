@@ -28,7 +28,10 @@ object OfflineMeshGate {
     @Volatile private var standaloneSessionActive: Boolean = false
     val settingsFlow: StateFlow<MeshSettingsSnapshot> get() = settings.settingsFlow
 
-    fun install(s: MeshRuntimeSettings) { settings = s }
+    fun install(s: MeshRuntimeSettings) {
+        settings = s
+        standaloneSessionActive = false
+    }
 
     /** Marks whether the user explicitly launched a standalone offline mesh session. */
     fun setStandaloneSessionActive(active: Boolean) {

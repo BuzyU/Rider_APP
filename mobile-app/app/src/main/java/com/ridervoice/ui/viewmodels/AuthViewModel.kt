@@ -203,20 +203,27 @@ class AuthViewModel internal constructor(
         }
 
         // 2. Unregister FCM push token and leave / end active room via backend API before credential invalidation
-        runCatching {
+        com.ridervoice.mesh.util.runCatchingCancellable {
             com.ridervoice.services.FcmTokenManager.unregisterCurrentToken(apiService)
+        }.onFailure { e ->
+            android.util.Log.w("AuthViewModel", "FCM token unregister skipped during teardown: ${e.message}")
         }
         if (activeRide != null) {
-            runCatching {
+            com.ridervoice.mesh.util.runCatchingCancellable {
                 if (activeRide.isHost) {
                     apiService.endRideForEveryone(activeRide.roomId)
                 } else {
                     apiService.leaveLobby(activeRide.roomId)
                 }
+            }.onFailure { e ->
+                android.util.Log.w("AuthViewModel", "Room leave/end skipped during teardown: ${e.message}")
             }
         }
         if (callDeleteAccountEndpoint) {
-            runCatching { apiService.deleteAccount() }
+            com.ridervoice.mesh.util.runCatchingCancellable { apiService.deleteAccount() }
+                .onFailure { e ->
+                    android.util.Log.w("AuthViewModel", "Delete account API error: ${e.message}")
+                }
         }
 
         // 3. Stop foreground services and location tracking
@@ -231,8 +238,10 @@ class AuthViewModel internal constructor(
         }
 
         // 4. Disconnect LiveKit
-        runCatching {
+        com.ridervoice.mesh.util.runCatchingCancellable {
             liveKitManager.disconnect()
+        }.onFailure { e ->
+            android.util.Log.w("AuthViewModel", "LiveKit disconnect warning during teardown: ${e.message}")
         }
 
         // 5. Clear ActiveRideRepository (SIGNED_OUT)

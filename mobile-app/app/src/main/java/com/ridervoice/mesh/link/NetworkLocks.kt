@@ -7,6 +7,9 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import java.net.DatagramSocket
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Manages Wi-Fi and Multicast locks required for low-latency mesh communication.
@@ -29,10 +32,18 @@ object NoNetworkLocks : NetworkLocks {
 }
 
 class AndroidNetworkLocks(private val context: Context) : NetworkLocks {
+    companion object {
+        const val WIFI_LOCK_MAX_HOLD_MS = 4 * 60 * 60 * 1000L // 4 hours safety timeout (WP-29)
+    }
+
     private val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private var multicast: WifiManager.MulticastLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private var loggedNoWifiClient = false
+    private val wifiLockTimeoutExec = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "rv-wifi-lock-timeout").apply { isDaemon = true }
+    }
+    private var wifiLockTimeoutFuture: ScheduledFuture<*>? = null
 
     override fun bindSocketToWifi(socket: DatagramSocket): Boolean {
         if (UdpMeshLink.hasActiveP2pInterface()) {
@@ -89,11 +100,22 @@ class AndroidNetworkLocks(private val context: Context) : NetworkLocks {
                 setReferenceCounted(false)
                 acquire()
             }
+            wifiLockTimeoutFuture?.cancel(false)
+            wifiLockTimeoutFuture = wifiLockTimeoutExec.schedule(
+                {
+                    Log.w("NetworkLocks", "WifiLock reached 4h safety cap; auto-releasing")
+                    release()
+                },
+                WIFI_LOCK_MAX_HOLD_MS,
+                TimeUnit.MILLISECONDS
+            )
         }
     }
 
     @Synchronized
     override fun release() {
+        wifiLockTimeoutFuture?.cancel(false)
+        wifiLockTimeoutFuture = null
         runCatching { wifi?.release() }
         wifi = null
     }

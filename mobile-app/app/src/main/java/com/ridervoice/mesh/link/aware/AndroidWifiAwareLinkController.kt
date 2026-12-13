@@ -98,6 +98,7 @@ class AndroidWifiAwareLinkController(
         private const val HAL_TEARDOWN_SETTLE_MS = 250L
         private const val INSTANT_COMM_FALLBACK_MS = 12_000L
         private const val IDLE_RESUBSCRIBE_MIN_MS = 45_000L
+        private const val WIFI_LOCK_MAX_HOLD_MS = 4 * 60 * 60 * 1000L // 4 hours safety cap (WP-29)
         private const val RESPONDER_ARM_YIELD_MS = MeshConfig.AWARE_RESPONDER_ARM_YIELD_MS
         private val TERMINAL_PRESERVED_STATUSES = setOf(
             WifiAwareStatus.UNSUPPORTED,
@@ -544,6 +545,8 @@ class AndroidWifiAwareLinkController(
         _activePeerEndpoints.value = emptyList()
     }
 
+    private var wifiLockTimeoutJob: Job? = null
+
     private fun acquireWifiLockLocked() {
         val wm = wifiManager ?: return
         if (wifiLock?.isHeld == true) return
@@ -558,10 +561,20 @@ class AndroidWifiAwareLinkController(
                 setReferenceCounted(false)
                 acquire()
             }
+            wifiLockTimeoutJob?.cancel()
+            wifiLockTimeoutJob = scope.launch {
+                delay(WIFI_LOCK_MAX_HOLD_MS)
+                synchronized(stateLock) {
+                    MeshLog.w(TAG, "Wi-Fi Aware WifiLock reached 4h safety cap; auto-releasing")
+                    releaseWifiLockLocked()
+                }
+            }
         }
     }
 
     private fun releaseWifiLockLocked() {
+        wifiLockTimeoutJob?.cancel()
+        wifiLockTimeoutJob = null
         runCatching {
             if (wifiLock?.isHeld == true) wifiLock?.release()
         }

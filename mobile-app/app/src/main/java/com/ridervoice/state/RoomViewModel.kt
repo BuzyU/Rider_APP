@@ -481,10 +481,12 @@ class RoomViewModel private constructor(
     init {
         liveKitManager.resetConvoyEnded()
         viewModelScope.launch {
-            runCatching { liveKitManager.isUserMuted.collect { _onlineUserMuted.value = it } }
+            com.ridervoice.mesh.util.runCatchingCancellable {
+                liveKitManager.isUserMuted.collect { _onlineUserMuted.value = it }
+            }
         }
         viewModelScope.launch {
-            runCatching {
+            com.ridervoice.mesh.util.runCatchingCancellable {
                 audioDeviceRouter.activeDevice.collect { dev ->
                     if (audioDeviceRouter.routerState.value == RouterState.ACTIVE) {
                         lastKnownOnlineAudioDevice = dev
@@ -496,10 +498,14 @@ class RoomViewModel private constructor(
         syncSettingsToOfflinePort(pushVoxEnabled = true)
         offlinePort?.let { port ->
             viewModelScope.launch {
-                runCatching { port.userMuted.collect { _offlineUserMuted.value = it } }
+                com.ridervoice.mesh.util.runCatchingCancellable {
+                    port.userMuted.collect { _offlineUserMuted.value = it }
+                }
             }
             viewModelScope.launch {
-                runCatching { port.noiseFloor.collect { _offlineNoiseFloor.value = it } }
+                com.ridervoice.mesh.util.runCatchingCancellable {
+                    port.noiseFloor.collect { _offlineNoiseFloor.value = it }
+                }
             }
         }
         liveKitManager.participants
@@ -588,7 +594,9 @@ class RoomViewModel private constructor(
                 offlinePort?.updateLocalLocation(loc)
 
                 val myIdentity = currentUserIdProvider() ?: return@onEach
-                offlinePort?.broadcastPositionNow(myIdentity)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    offlinePort?.broadcastPositionNow(myIdentity)
+                }
 
                 if (liveKitManager.connectionState.value == ConnectionState.CONNECTED) {
                     liveKitManager.publishLocation(

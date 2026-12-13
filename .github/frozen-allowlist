@@ -136,3 +136,9 @@ backend/test/supabase_egress_reduction.test.js
 web-app/src/app/admin/(app)/users/page.tsx
 web-app/src/app/admin/(app)/testers/page.tsx
 mobile-app/app/src/main/java/com/ridervoice/network/NetworkResilienceManager.kt
+backend/src/services/cacheService.js
+backend/test/perf_hygiene_wp29.test.js
+mobile-app/app/src/main/java/com/ridervoice/ui/screens/room/AudioVuMeter.kt
+web-app/src/app/page.tsx
+web-app/src/components/Roadmap.tsx
+web-app/src/app/layout.tsx

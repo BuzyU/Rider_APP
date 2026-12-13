@@ -45,7 +45,10 @@ class LocalHealthSignalsProvider(
     private val isInternetValidated: (() -> Boolean)? = null,
     private val clock: Clock = SystemClock,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val validatedSource: ValidatedInternetSource? = null
+    private val validatedSource: ValidatedInternetSource? = null,
+    private val healthyBackgroundProbeIntervalMs: Long =
+        if (healthProbe == null) PRODUCTION_HEALTHY_PROBE_INTERVAL_MS
+        else MeshConfig.HEALTHY_BACKGROUND_PROBE_INTERVAL_MS
 ) {
     private val probeDispatcher: CoroutineDispatcher = dispatcher
     private val watcherScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -114,7 +117,7 @@ class LocalHealthSignalsProvider(
         //   trips STALE_LIVEKIT_OVERRIDE_MS while LiveKit media is healthy.
         val probeOk: Boolean = if (validatedInternet && isLkConnected) {
             if (wasHealthyWhenLastSampled) {
-                val intervalMs = if (consecutiveProbeFailures > 0) 600L else MeshConfig.HEALTHY_BACKGROUND_PROBE_INTERVAL_MS
+                val intervalMs = if (consecutiveProbeFailures > 0) 600L else healthyBackgroundProbeIntervalMs
                 if (now - lastProbeTimeMs >= intervalMs &&
                     probeInFlight.compareAndSet(false, true)
                 ) {
@@ -257,6 +260,8 @@ class LocalHealthSignalsProvider(
     private suspend fun executeActiveProbe(): Boolean = executeActiveProbeCancellable()
 
     companion object {
+        const val PRODUCTION_HEALTHY_PROBE_INTERVAL_MS = 30_000L
+
         fun buildHealthUrl(baseUrl: String = Constants.BASE_URL): String =
             baseUrl.trimEnd('/') + "/health"
 

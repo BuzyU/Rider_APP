@@ -247,9 +247,9 @@ class OfflineAudioCapture(
                     }
                     if (offset == frameBuf.size && micEnabled) {
                         val allowed = frameGate?.invoke(frameBuf) ?: true
-                        val nanos = runCatching { android.os.SystemClock.elapsedRealtimeNanos() }.getOrNull()?.takeIf { it != 0L } ?: System.nanoTime()
-                        val frameCopy = frameBuf.copyOf()
                         if (allowed) {
+                            val nanos = runCatching { android.os.SystemClock.elapsedRealtimeNanos() }.getOrNull()?.takeIf { it != 0L } ?: System.nanoTime()
+                            val frameCopy = frameBuf.copyOf()
                             val cb = onFrameWithTimestamp
                             if (cb != null) {
                                 cb(frameCopy, nanos)
@@ -257,7 +257,11 @@ class OfflineAudioCapture(
                                 onPcmFrame(frameCopy)
                             }
                         } else {
-                            onGatedFrame?.invoke(frameCopy, nanos)
+                            val gatedCb = onGatedFrame
+                            if (gatedCb != null) {
+                                val nanos = runCatching { android.os.SystemClock.elapsedRealtimeNanos() }.getOrNull()?.takeIf { it != 0L } ?: System.nanoTime()
+                                gatedCb.invoke(frameBuf.copyOf(), nanos)
+                            }
                         }
                     }
                 }

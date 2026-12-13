@@ -169,7 +169,9 @@ async function deleteLiveKitRoom(lkName, roomId = null, client = null) {
                         }
                     }
                 }
-            } catch (_) {}
+            } catch (listErr) {
+                console.warn(`[roomSweeper] listParticipants cleanup skipped for ${lkName}:`, listErr?.message || listErr)
+            }
         }
         await livekitClient.deleteRoom(lkName)
         pendingCleanups.delete(lkName)
@@ -224,7 +226,28 @@ async function retryPendingCleanups(client = null) {
     return retried
 }
 
+const SWEEP_CONCURRENCY = 5
+let isSweepRunning = false
+
+async function runWithConcurrency(items, concurrency, worker) {
+    if (!Array.isArray(items) || items.length === 0) return
+    const limit = Math.max(1, Math.min(concurrency, items.length))
+    let nextIndex = 0
+    const runners = Array.from({ length: limit }, async () => {
+        while (nextIndex < items.length) {
+            const current = nextIndex++
+            await worker(items[current])
+        }
+    })
+    await Promise.all(runners)
+}
+
 async function sweepStaleRooms(deps = {}) {
+    if (isSweepRunning) {
+        console.warn('[roomSweeper] Previous sweep still running; skipping overlapping cycle')
+        return []
+    }
+    isSweepRunning = true
     const livekitClient = deps.roomServiceClient || getRoomServiceClient()
     const now = new Date()
     const lobbyIdleAgo = new Date(now.getTime() - timeLimits.LOBBY_IDLE_MS)
@@ -284,7 +307,7 @@ async function sweepStaleRooms(deps = {}) {
                 ]
             })
 
-            for (const room of ancientActive) {
+            await runWithConcurrency(ancientActive, SWEEP_CONCURRENCY, async (room) => {
                 const targetName = resolveLkRoomName(room)
                 let connectedCount = null
                 let livekitErrored = false
@@ -306,13 +329,13 @@ async function sweepStaleRooms(deps = {}) {
 
                 // WP-21: Never end a potentially active room when LiveKit is unreachable/erroring
                 if (livekitErrored) {
-                    continue
+                    return
                 }
 
                 // F-18: If riders are currently connected in LiveKit, skip ending this active room
                 if (connectedCount !== null && connectedCount > 0) {
                     console.log(`[roomSweeper] Active room ${room.id} (${room.name}) is older than ceiling but has ${connectedCount} connected participants; skipping sweep.`)
-                    continue
+                    return
                 }
 
                 const updated = await prisma.room.updateMany({
@@ -323,7 +346,7 @@ async function sweepStaleRooms(deps = {}) {
                     await finalizeSweptRoom(room, 'ABANDONED', livekitClient)
                     swept.push({ id: room.id, reason: 'ABANDONED' })
                 }
-            }
+            })
 
             // 3. ACTIVE with listParticipants empty or lastEmptyAt older than threshold (FX-09):
             // Rooms with an active offline mesh session/backup code have an 8h offline continuity lease.
@@ -333,7 +356,7 @@ async function sweepStaleRooms(deps = {}) {
                 { lastEmptyAt: true, offlineBackupCode: true, offlineMeshEnabled: true }
             )
 
-            for (const room of activeRooms) {
+            await runWithConcurrency(activeRooms, SWEEP_CONCURRENCY, async (room) => {
                 const targetName = resolveLkRoomName(room)
                 let participants = null
                 try {
@@ -342,6 +365,7 @@ async function sweepStaleRooms(deps = {}) {
                     }
                 } catch (e) {
                     // If LiveKit is unreachable, do nothing
+                    console.warn(`[roomSweeper] LiveKit listParticipants error for active room ${room.id}:`, e?.message || e)
                     participants = null
                 }
 
@@ -391,10 +415,12 @@ async function sweepStaleRooms(deps = {}) {
                         }
                     }
                 }
-            }
+            })
         }
     } catch (err) {
         console.warn('[roomSweeper] sweep cycle error:', err.message)
+    } finally {
+        isSweepRunning = false
     }
 
     return swept

@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -51,6 +52,7 @@ class MeshForegroundService : Service() {
     private var stateJob: Job? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private var wifiLockTimeoutJob: Job? = null
 
     private fun acquireWakeAndWifiLocks() {
         if (wakeLock == null) {
@@ -78,10 +80,20 @@ class MeshForegroundService : Service() {
                     acquire()
                 }
             }.getOrNull()
+            if (wifiLock != null) {
+                wifiLockTimeoutJob?.cancel()
+                wifiLockTimeoutJob = serviceScope.launch {
+                    delay(4 * 60 * 60 * 1000L) // 4 hours safety cap (WP-29)
+                    MeshLog.w(TAG, "MeshFGS WifiLock reached 4h safety cap; auto-releasing")
+                    releaseWakeLock()
+                }
+            }
         }
     }
 
     private fun releaseWakeLock() {
+        wifiLockTimeoutJob?.cancel()
+        wifiLockTimeoutJob = null
         try {
             wakeLock?.let {
                 if (it.isHeld) {
@@ -89,13 +101,17 @@ class MeshForegroundService : Service() {
                     com.ridervoice.diagnostics.PowerProbe.recordWakeLockReleased("MeshFGS")
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            MeshLog.w(TAG, "WakeLock release error: ${e.javaClass.simpleName}")
+        }
         wakeLock = null
         try {
             wifiLock?.let {
                 if (it.isHeld) it.release()
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            MeshLog.w(TAG, "WifiLock release error: ${e.javaClass.simpleName}")
+        }
         wifiLock = null
     }
 

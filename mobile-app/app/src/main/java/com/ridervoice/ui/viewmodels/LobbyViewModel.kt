@@ -381,7 +381,9 @@ class LobbyViewModel @Inject constructor(
                         val hostMeshEnabled = body.offlineMeshEnabled
                         val normalizedStatusCode = statusBackupCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
                         if (normalizedStatusCode != null) {
-                            sessionHolder.provisionFromBackupCode(normalizedStatusCode, roomId = resolvedRoomId)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                sessionHolder.provisionFromBackupCode(normalizedStatusCode, roomId = resolvedRoomId)
+                            }
                         }
 
                         if (activeRideRepository.state.value?.meshConfig == null) {
@@ -436,7 +438,9 @@ class LobbyViewModel @Inject constructor(
                                         val targetRoom = tb.roomId ?: body.roomId ?: roomName
                                         val normCode = rawCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
                                         if (normCode != null) {
-                                            sessionHolder.provisionFromBackupCode(normCode, roomId = targetRoom)
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                                sessionHolder.provisionFromBackupCode(normCode, roomId = targetRoom)
+                                            }
                                         }
                                         activeRideRepository.applyTokenPayload(
                                             com.ridervoice.models.TokenPayload(
@@ -749,7 +753,9 @@ class LobbyViewModel @Inject constructor(
                 if (res.isSuccessful && body != null) {
                     val normCode = body.offlineBackupCode?.let { com.ridervoice.mesh.session.OfflineSession.normalize(it) }
                     if (normCode != null) {
-                        sessionHolder.provisionFromBackupCode(normCode, roomId = body.roomId ?: roomName)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            sessionHolder.provisionFromBackupCode(normCode, roomId = body.roomId ?: roomName)
+                        }
                     }
                     activeRideRepository.applyTokenPayload(
                         com.ridervoice.models.TokenPayload(

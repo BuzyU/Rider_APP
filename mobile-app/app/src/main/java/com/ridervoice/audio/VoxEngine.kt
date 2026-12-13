@@ -160,6 +160,8 @@ open class VoxEngine @Inject constructor(
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val evalLock = Any()
     private val recordLock = Any()
+    private val txFrameLock = Any()
+    private var txScratchFrame = ShortArray(FRAME)
 
     var onMicStateChange: ((Boolean) -> Unit)? = null
     var onPttOverrideCleared: (() -> Unit)? = null
@@ -180,22 +182,34 @@ open class VoxEngine @Inject constructor(
     private fun recordPreRollFrame(pcmBytes: ByteArray) {
         if (pcmBytes.isEmpty()) return
         synchronized(preRollLock) {
-            if (preRollBuffer.size >= PRE_ROLL_FRAMES) {
-                preRollBuffer.removeFirst()
+            val slot = if (preRollBuffer.size >= PRE_ROLL_FRAMES) {
+                val recycled = preRollBuffer.removeFirst()
+                if (recycled.size == pcmBytes.size) recycled else ByteArray(pcmBytes.size)
+            } else {
+                ByteArray(pcmBytes.size)
             }
-            preRollBuffer.addLast(pcmBytes.copyOf())
+            System.arraycopy(pcmBytes, 0, slot, 0, pcmBytes.size)
+            preRollBuffer.addLast(slot)
         }
     }
 
     private fun recordPreRollShorts(frame: ShortArray, count: Int) {
         if (count <= 0) return
-        val bytes = ByteArray(count * 2)
-        for (i in 0 until count) {
-            val s = frame[i].toInt()
-            bytes[i * 2] = (s and 0xFF).toByte()
-            bytes[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+        val byteLen = count * 2
+        synchronized(preRollLock) {
+            val bytes = if (preRollBuffer.size >= PRE_ROLL_FRAMES) {
+                val recycled = preRollBuffer.removeFirst()
+                if (recycled.size == byteLen) recycled else ByteArray(byteLen)
+            } else {
+                ByteArray(byteLen)
+            }
+            for (i in 0 until count) {
+                val s = frame[i].toInt()
+                bytes[i * 2] = (s and 0xFF).toByte()
+                bytes[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
+            }
+            preRollBuffer.addLast(bytes)
         }
-        recordPreRollFrame(bytes)
     }
 
     private fun flushPreRollFrames(): List<ByteArray> = synchronized(preRollLock) {
@@ -558,45 +572,51 @@ open class VoxEngine @Inject constructor(
 
         val numSamples = pcmBytes.size / 2
         if (numSamples <= 0) return
-        val frame = ShortArray(numSamples)
-        var i = 0
-        var j = 0
-        while (i < pcmBytes.size - 1 && j < numSamples) {
-            val b0 = pcmBytes[i].toInt() and 0xFF
-            val b1 = pcmBytes[i + 1].toInt()
-            frame[j] = ((b1 shl 8) or b0).toShort()
-            i += 2
-            j++
-        }
 
         // Only drive the shared detector from ADM when ADM owns capture OR own AudioRecord is released
         // (prevents 48 kHz ADM and 16 kHz own AudioRecord from thrashing filter state during 3 s recovery).
         if (evaluator.activePath != "adm" && audioRecord != null) return
 
-        val rms = detector.rms(frame, j, sampleRate)
-        _currentAmplitude.value = rms
+        var decisionToRun: VoxDetector.Decision? = null
+        synchronized(txFrameLock) {
+            if (txScratchFrame.size < numSamples) {
+                txScratchFrame = ShortArray(numSamples)
+            }
+            val frame = txScratchFrame
+            var i = 0
+            var j = 0
+            while (i < pcmBytes.size - 1 && j < numSamples) {
+                val b0 = pcmBytes[i].toInt() and 0xFF
+                val b1 = pcmBytes[i + 1].toInt()
+                frame[j] = ((b1 shl 8) or b0).toShort()
+                i += 2
+                j++
+            }
 
-        if (!pttOverride && voxEnabled) {
-            val frameMs = ((numSamples * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
-            if (rms >= 1f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value, now)) {
-                _noiseFloor.value = detector.floor
-            }
-            if (!_isMicOpen.value) {
-                // Allow ADM frames to open VOX whenever ADM owns capture OR own AudioRecord is released
-                // (prevents post-utterance deafness while activePath == "own" and audioRecord == null).
-                if (evaluator.activePath == "adm" || audioRecord == null) {
-                    recordPreRollFrame(pcmBytes)
-                    when (detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = false, frameDurationMs = frameMs)) {
-                        VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
-                        else -> {}
+            val rms = detector.rms(frame, j, sampleRate)
+            _currentAmplitude.value = rms
+
+            if (!pttOverride && voxEnabled) {
+                val frameMs = ((numSamples * 1000L) / sampleRate.coerceAtLeast(1)).coerceAtLeast(1L)
+                if (rms >= 1f && detector.maybeUpdateFloor(rms, frameMs.toInt(), _isMicOpen.value, now)) {
+                    _noiseFloor.value = detector.floor
+                }
+                if (!_isMicOpen.value) {
+                    // Allow ADM frames to open VOX whenever ADM owns capture OR own AudioRecord is released
+                    // (prevents post-utterance deafness while activePath == "own" and audioRecord == null).
+                    if (evaluator.activePath == "adm" || audioRecord == null) {
+                        recordPreRollFrame(pcmBytes)
+                        decisionToRun = detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = false, frameDurationMs = frameMs)
                     }
-                }
-            } else {
-                when (detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = true, frameDurationMs = frameMs)) {
-                    VoxDetector.Decision.CLOSE -> closeMic()
-                    else -> {}
+                } else {
+                    decisionToRun = detector.evaluateWithFrame(frame, j, sampleRate, rms, now, isOpen = true, frameDurationMs = frameMs)
                 }
             }
+        }
+        when (decisionToRun) {
+            VoxDetector.Decision.OPEN -> openMic(isFromVox = true)
+            VoxDetector.Decision.CLOSE -> closeMic()
+            else -> {}
         }
     }
 

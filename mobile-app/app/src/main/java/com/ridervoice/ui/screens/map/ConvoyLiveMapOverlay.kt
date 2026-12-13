@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,9 +87,9 @@ import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
 import com.google.maps.android.compose.MapUiSettings
 import com.google.maps.android.compose.Marker
-import com.google.maps.android.compose.MarkerState
 import com.google.maps.android.compose.Polyline
 import com.google.maps.android.compose.rememberCameraPositionState
+import com.google.maps.android.compose.rememberMarkerState
 import com.ridervoice.R
 import com.ridervoice.navigation.RouteLegState
 import com.ridervoice.ui.theme.Ink
@@ -1564,8 +1565,10 @@ private fun ConvoyGoogleMapViewport(
                         isHighlighted = false
                     )
                 }
+                val startMarkerState = rememberMarkerState(key = "route_start", position = startLatLng)
+                LaunchedEffect(startLatLng) { startMarkerState.position = startLatLng }
                 Marker(
-                    state = MarkerState(position = startLatLng),
+                    state = startMarkerState,
                     title = activeRoute.originName ?: startSnippet,
                     snippet = startSnippet,
                     icon = startIcon,
@@ -1592,8 +1595,10 @@ private fun ConvoyGoogleMapViewport(
                         isHighlighted = true
                     )
                 }
+                val meetupMarkerState = rememberMarkerState(key = "route_meetup", position = meetupLatLng)
+                LaunchedEffect(meetupLatLng) { meetupMarkerState.position = meetupLatLng }
                 Marker(
-                    state = MarkerState(position = meetupLatLng),
+                    state = meetupMarkerState,
                     title = activeRoute.meetupPoint ?: meetupSnippet,
                     snippet = meetupSnippet,
                     icon = meetupIcon,
@@ -1620,8 +1625,10 @@ private fun ConvoyGoogleMapViewport(
                         isHighlighted = true
                     )
                 }
+                val destMarkerState = rememberMarkerState(key = "route_dest", position = destLatLng)
+                LaunchedEffect(destLatLng) { destMarkerState.position = destLatLng }
                 Marker(
-                    state = MarkerState(position = destLatLng),
+                    state = destMarkerState,
                     title = activeRoute.destinationName ?: destSnippet,
                     snippet = destSnippet,
                     icon = destIcon,
@@ -1665,64 +1672,69 @@ private fun ConvoyGoogleMapViewport(
         // 3. Distinct Rider Blips (Blue for Self, Unique Non-Blue Colors for Remote Riders)
         state.ridersWithLocation.forEach { rider ->
             val pos = rider.latLng ?: return@forEach
-            val markerTitle = if (rider.isSelf) youLabel else rider.displayName
-            val markerSnippet = buildString {
-                if (rider.isSpeaking) {
-                    append(speakingLabel)
-                    append(" · ")
-                }
-                append("${rider.speedKmh} km/h")
-                if (!rider.isSelf) {
-                    append(" · ")
-                    append(if (rider.isLocationRecent) liveLabel else "")
-                }
-            }.trimEnd(' ', '·')
+            key(rider.riderId) {
+                val markerTitle = if (rider.isSelf) youLabel else rider.displayName
+                val markerSnippet = buildString {
+                    if (rider.isSpeaking) {
+                        append(speakingLabel)
+                        append(" · ")
+                    }
+                    append("${rider.speedKmh} km/h")
+                    if (!rider.isSelf) {
+                        append(" · ")
+                        append(if (rider.isLocationRecent) liveLabel else "")
+                    }
+                }.trimEnd(' ', '·')
 
-            val fillArgb = ConvoyMapViewModel.riderBlipColorArgb(rider)
-            val borderArgb = if (rider.isSpeaking) ConvoyMapViewModel.SPEAKING_RING_COLOR_ARGB else markerBorderArgb
+                val fillArgb = ConvoyMapViewModel.riderBlipColorArgb(rider)
+                val borderArgb = if (rider.isSpeaking) ConvoyMapViewModel.SPEAKING_RING_COLOR_ARGB else markerBorderArgb
 
-            val markerIcon = remember(
-                rider.riderId,
-                markerTitle,
-                fillArgb,
-                borderArgb,
-                rider.isSelectedHighlight(state.selectedRiderId),
-                rider.isSpeaking
-            ) {
-                createRiderBadgeDescriptor(
-                    initial = if (rider.isSelf) youLabel.take(1).uppercase() else riderInitial(markerTitle),
-                    fillColorArgb = fillArgb,
-                    borderColorArgb = borderArgb,
-                    textColorArgb = markerTextArgb,
-                    isHighlighted = rider.riderId == state.selectedRiderId || rider.isSpeaking
+                val markerIcon = remember(
+                    rider.riderId,
+                    markerTitle,
+                    fillArgb,
+                    borderArgb,
+                    rider.isSelectedHighlight(state.selectedRiderId),
+                    rider.isSpeaking
+                ) {
+                    createRiderBadgeDescriptor(
+                        initial = if (rider.isSelf) youLabel.take(1).uppercase() else riderInitial(markerTitle),
+                        fillColorArgb = fillArgb,
+                        borderColorArgb = borderArgb,
+                        textColorArgb = markerTextArgb,
+                        isHighlighted = rider.riderId == state.selectedRiderId || rider.isSpeaking
+                    )
+                }
+
+                val riderMarkerState = rememberMarkerState(key = rider.riderId, position = pos)
+                LaunchedEffect(pos) { riderMarkerState.position = pos }
+
+                Marker(
+                    state = riderMarkerState,
+                    title = markerTitle,
+                    snippet = markerSnippet,
+                    icon = markerIcon,
+                    zIndex = when {
+                        rider.riderId == state.selectedRiderId -> 5f
+                        rider.isSpeaking -> 4f
+                        rider.isSelf -> 3.5f
+                        else -> 2.5f
+                    },
+                    onClick = {
+                        onMarkerClick(rider.riderId)
+                        scope.launch {
+                            cameraPositionState.animate(
+                                update = CameraUpdateFactory.newLatLngZoom(
+                                    pos,
+                                    maxOf(cameraPositionState.position.zoom, 15.5f)
+                                ),
+                                durationMs = 350
+                            )
+                        }
+                        false
+                    }
                 )
             }
-
-            Marker(
-                state = MarkerState(position = pos),
-                title = markerTitle,
-                snippet = markerSnippet,
-                icon = markerIcon,
-                zIndex = when {
-                    rider.riderId == state.selectedRiderId -> 5f
-                    rider.isSpeaking -> 4f
-                    rider.isSelf -> 3.5f
-                    else -> 2.5f
-                },
-                onClick = {
-                    onMarkerClick(rider.riderId)
-                    scope.launch {
-                        cameraPositionState.animate(
-                            update = CameraUpdateFactory.newLatLngZoom(
-                                pos,
-                                maxOf(cameraPositionState.position.zoom, 15.5f)
-                            ),
-                            durationMs = 350
-                        )
-                    }
-                    false
-                }
-            )
         }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,28 +46,28 @@ fun RoomScreen(
     val context = LocalContext.current
     val isDark = ThemeState.isDarkTheme
 
-    val connectionState by viewModel.connectionState.collectAsState()
-    val participants by viewModel.participants.collectAsState()
-    val activeSpeaker by viewModel.activeSpeaker.collectAsState()
-    val remoteLocations by viewModel.remoteLocations.collectAsState()
-    val currentLocation by viewModel.currentLocation.collectAsState()
-    val isMicEnabled by viewModel.isMicEnabled.collectAsState()
-    val isVoxOpen by viewModel.isVoxOpen.collectAsState()
-    val activeDevice by viewModel.activeAudioDevice.collectAsState()
-    val routerState by viewModel.audioRouterState.collectAsState()
-    val requestedDevice by viewModel.requestedAudioDevice.collectAsState()
-    val routedInput by viewModel.routedInput.collectAsState()
-    val routedOutput by viewModel.routedOutput.collectAsState()
-    val audioStatusLine by viewModel.audioStatusLine.collectAsState()
-    val error by viewModel.error.collectAsState()
-    val inRideSosAlert by viewModel.inRideSosAlert.collectAsState()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val participants by viewModel.participants.collectAsStateWithLifecycle()
+    val activeSpeaker by viewModel.activeSpeaker.collectAsStateWithLifecycle()
+    val remoteLocations by viewModel.remoteLocations.collectAsStateWithLifecycle()
+    val currentLocation by viewModel.currentLocation.collectAsStateWithLifecycle()
+    val isMicEnabled by viewModel.isMicEnabled.collectAsStateWithLifecycle()
+    val isVoxOpen by viewModel.isVoxOpen.collectAsStateWithLifecycle()
+    val activeDevice by viewModel.activeAudioDevice.collectAsStateWithLifecycle()
+    val routerState by viewModel.audioRouterState.collectAsStateWithLifecycle()
+    val requestedDevice by viewModel.requestedAudioDevice.collectAsStateWithLifecycle()
+    val routedInput by viewModel.routedInput.collectAsStateWithLifecycle()
+    val routedOutput by viewModel.routedOutput.collectAsStateWithLifecycle()
+    val audioStatusLine by viewModel.audioStatusLine.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val inRideSosAlert by viewModel.inRideSosAlert.collectAsStateWithLifecycle()
 
     var isVoiceChannelExpanded by remember { mutableStateOf(false) }
     var isPttPressed by remember { mutableStateOf(false) }
-    val isDeafened by viewModel.deafened.collectAsState()
-    val convoyEnded by viewModel.convoyEnded.collectAsState()
-    val removedFromConvoy by viewModel.removedFromConvoy.collectAsState()
-    val uiMessage by viewModel.uiMessage.collectAsState()
+    val isDeafened by viewModel.deafened.collectAsStateWithLifecycle()
+    val convoyEnded by viewModel.convoyEnded.collectAsStateWithLifecycle()
+    val removedFromConvoy by viewModel.removedFromConvoy.collectAsStateWithLifecycle()
+    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
     val feedback = com.ridervoice.ui.components.LocalRvFeedback.current
     val removedMessageText = androidx.compose.ui.res.stringResource(com.ridervoice.R.string.lobby_term_removed_body)
     val duplicateIdentityText = androidx.compose.ui.res.stringResource(com.ridervoice.R.string.room_duplicate_identity_notice)
@@ -74,11 +75,11 @@ fun RoomScreen(
     var showAudioRoutePicker by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showConsentDialog by remember { mutableStateOf(false) }
-    val latestSelfMetric by viewModel.latestSelfMetric.collectAsState()
-    val diagSampleCount by viewModel.diagSampleCount.collectAsState()
-    val isCollectingDiag by viewModel.isCollectingDiagnostics.collectAsState()
+    val latestSelfMetric by viewModel.latestSelfMetric.collectAsStateWithLifecycle()
+    val diagSampleCount by viewModel.diagSampleCount.collectAsStateWithLifecycle()
+    val isCollectingDiag by viewModel.isCollectingDiagnostics.collectAsStateWithLifecycle()
 
-    val activeRide by viewModel.activeRide.collectAsState()
+    val activeRide by viewModel.activeRide.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         if (activeRide?.diagnosticsEnabled == true && !viewModel.isDiagnosticsConsentShown()) {

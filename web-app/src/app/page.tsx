@@ -1,11 +1,13 @@
 import React from "react";
+import nextDynamic from "next/dynamic";
 import Hero from "@/components/Hero";
 import TrustLogos from "@/components/TrustLogos";
 import TrustBanner from "@/components/TrustBanner";
 import Features from "@/components/Features";
-import MapPreview from "@/components/MapPreview";
 import Roadmap from "@/components/Roadmap";
 import Footer from "@/components/Footer";
+
+const MapPreview = nextDynamic(() => import("@/components/MapPreview"));
 
 export default function Home() {
   return (

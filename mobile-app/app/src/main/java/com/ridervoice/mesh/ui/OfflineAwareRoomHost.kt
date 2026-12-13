@@ -155,6 +155,19 @@ fun OfflineAwareRoomHost(
     }
 }
 
+internal fun shouldRunMeshForegroundService(
+    isMeshGateOpen: Boolean,
+    transportState: VoiceTransportState,
+    localTransportState: LocalTransportState,
+    autoSwitchState: AutoSwitchState
+): Boolean {
+    if (!isMeshGateOpen || transportState != VoiceTransportState.CONNECTED) return false
+    return localTransportState == LocalTransportState.STARTING_OFFLINE ||
+        localTransportState == LocalTransportState.OFFLINE_ACTIVE ||
+        autoSwitchState == AutoSwitchState.STARTING_OFFLINE_MESH ||
+        autoSwitchState == AutoSwitchState.OFFLINE_ACTIVE
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun OfflineAwareRoomOverlay(
@@ -177,17 +190,21 @@ fun OfflineAwareRoomOverlay(
 
     val settingsSnapshot by OfflineMeshGate.settingsFlow.collectAsStateWithLifecycle()
     val isMeshGateOpen = OfflineMeshGate.isOfflineAllowed(offlineMeshEnabled = settingsSnapshot.offlineMeshEnabled)
+    val transportState by viewModel.transportState.collectAsStateWithLifecycle()
+    val needsMeshFgs = shouldRunMeshForegroundService(
+        isMeshGateOpen = isMeshGateOpen,
+        transportState = transportState,
+        localTransportState = localTransportState,
+        autoSwitchState = autoSwitchState
+    )
 
-    // Keep MeshForegroundService (PARTIAL_WAKE_LOCK + WIFI_MODE_FULL_LOW_LATENCY + connectedDevice)
-    // active whenever the mesh transport is warm/live in ACTIVE_RIDE_HUD so background Wi-Fi / BLE do not sleep.
-    LaunchedEffect(viewModel.meshTransport, isMeshGateOpen) {
-        viewModel.transportState.collect { st ->
-            when {
-                isMeshGateOpen && st == VoiceTransportState.CONNECTED ->
-                    MeshForegroundService.start(context)
-                !isMeshGateOpen || st == VoiceTransportState.FAILED || st == VoiceTransportState.STOPPED ->
-                    MeshForegroundService.stop(context)
-            }
+    // WP-29: Start MeshForegroundService lazily ONLY when mesh owns or is starting offline audio
+    // (never during online warm standby where VoiceForegroundService already holds FGS + WakeLock).
+    LaunchedEffect(needsMeshFgs) {
+        if (needsMeshFgs) {
+            MeshForegroundService.start(context)
+        } else {
+            MeshForegroundService.stop(context)
         }
     }
 

@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 export default async function AdminDashboardPage() {
   await requireAdminPage();
-  const [roomsCount, usersCount, inviteCount, rides] = await Promise.all([
+  const [roomsCount, usersCount, inviteCount, rides, activeRides] = await Promise.all([
     supabaseAdmin.from("Room").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("User").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("RideInvite").select("id", { count: "exact", head: true }),
@@ -14,12 +14,11 @@ export default async function AdminDashboardPage() {
       .select("id, startTime, endTime, distanceKm, riderId")
       .order("startTime", { ascending: false })
       .limit(6),
+    supabaseAdmin
+      .from("RideSession")
+      .select("id", { count: "exact", head: true })
+      .is("endTime", null),
   ]);
-
-  const activeRides = await supabaseAdmin
-    .from("RideSession")
-    .select("id", { count: "exact", head: true })
-    .is("endTime", null);
 
   const riderIds = rides.data?.map((ride) => ride.riderId).filter(Boolean) ?? [];
   const { data: riders } = riderIds.length

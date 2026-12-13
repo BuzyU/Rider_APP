@@ -35,6 +35,8 @@ class SourceJitterBuffer(
     private val clock: () -> Long
 ) {
     companion object {
+        internal val EMPTY_PLC_BYTES = ByteArray(0)
+
         fun seqDiff(a: Int, b: Int, bits: Int = 32): Int {
             if (bits == 32) return a - b
             val mask = (1 shl bits) - 1
@@ -220,7 +222,7 @@ class SourceJitterBuffer(
     }
 
     @Synchronized
-    fun pollFrame(): PlayoutFrame {
+    fun pollFrame(synthesizePlc: Boolean = true): PlayoutFrame {
         if (!primed) {
             return PlayoutFrame.Buffering
         }
@@ -242,7 +244,7 @@ class SourceJitterBuffer(
                 val calculated = (Math.ceil((2.0 * jitterEmaMs) / 20.0).toInt() + 1).coerceIn(2, 6)
                 currentTargetFrames = maxOf(currentTargetFrames + 1, calculated).coerceIn(2, 6)
                 stableArrivalsStartMs = clock()
-                val concealed = synthesizePlcFrame(consecutiveMissing)
+                val concealed = if (synthesizePlc) synthesizePlcFrame(consecutiveMissing) else EMPTY_PLC_BYTES
                 return PlayoutFrame.Concealed(prevSeq(newHead, seqBits), concealed, isMidTalkspurt = true)
             }
         }
@@ -303,7 +305,7 @@ class SourceJitterBuffer(
             currentTargetFrames = maxOf(currentTargetFrames + 1, calculated).coerceIn(2, 6)
             stableArrivalsStartMs = clock()
         }
-        val concealed = synthesizePlcFrame(consecutiveMissing)
+        val concealed = if (synthesizePlc) synthesizePlcFrame(consecutiveMissing) else EMPTY_PLC_BYTES
         return PlayoutFrame.Concealed(seq, concealed, isMidTalkspurt = isMidTalkspurt)
     }
 
@@ -557,7 +559,7 @@ class MultiSourceJitterBufferManager(
         var hasRealAudio = false
 
         for ((sourceId, buffer) in buffers) {
-            when (val frame = buffer.pollFrame()) {
+            when (val frame = buffer.pollFrame(synthesizePlc = false)) {
                 is PlayoutFrame.Audio -> {
                     if (frame.pcmBytes.size <= 2) {
                         // Silence marker, does not contribute to audio or active speakers

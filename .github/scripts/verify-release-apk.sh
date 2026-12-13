@@ -102,39 +102,50 @@ for APK in "${APK_TARGETS[@]}"; do
     exit 1
   fi
 
-  # Check certificate DN for debug signer (supports legacy "Signer #1", "Signer #1 (...)", and build-tools 35+ "Signer (minSdkVersion=...)")
-  if echo "$CERT_OUTPUT" | grep -Eiq "^Signer[[:space:]]+(#[0-9]+([[:space:]]+\([^)]*\))?|\([^)]*\))[[:space:]]+certificate DN:.*(CN=Android Debug|CN=RiderVoice Debug)"; then
+  # Matches legacy ("Signer #1"), build-tools 35/36 ("Signer (minSdkVersion=...)"), and build-tools 37+ ("V1/V2/V3 Signer:")
+  SIGNER_PREFIX_REGEX='^(V[0-9]+(\.[0-9]+)?[[:space:]]+)?Signer([[:space:]]+#[0-9]+)?([[:space:]]+\([^)]*\))?:?[[:space:]]+'
+
+  # Check certificate DN for debug signer
+  if echo "$CERT_OUTPUT" | grep -Eiq "${SIGNER_PREFIX_REGEX}certificate DN:.*(CN=Android Debug|CN=RiderVoice Debug)"; then
     echo "::error::Release verification failed: APK $APK is signed with a debug certificate DN." >&2
     exit 1
   fi
 
-  # Check signer count: exactly one authorized signer is permitted for RiderVoice releases
-  # Supports legacy ("Signer #1 certificate SHA-256 digest:") and build-tools 35+ ("Signer (minSdkVersion=...) certificate SHA-256 digest:")
-  SIGNER_LINES=$(echo "$CERT_OUTPUT" | grep -E "^Signer[[:space:]]+(#[0-9]+([[:space:]]+\([^)]*\))?|\([^)]*\))[[:space:]]+certificate SHA-256 digest:" || true)
+  # Extract all primary signer SHA-256 digest lines (excludes "Source Stamp Signer")
+  SIGNER_LINES=$(echo "$CERT_OUTPUT" | grep -E "${SIGNER_PREFIX_REGEX}certificate SHA-256 digest:" || true)
   if [ -z "$SIGNER_LINES" ]; then
-    SIGNER_COUNT=0
-  else
-    SIGNER_COUNT=$(printf '%s\n' "$SIGNER_LINES" | wc -l | tr -d '[:space:]')
-  fi
-  if [ "$SIGNER_COUNT" -eq 0 ]; then
     CERT_PREVIEW="$(printf '%s' "$CERT_OUTPUT" | tr '\r\n' ' ' | cut -c1-240)"
     echo "::error::Release verification failed: No signers found in certificate output for $APK (tool: $APKSIGNER_CMD; preview: $CERT_PREVIEW)." >&2
     exit 1
   fi
 
-  if [ "$SIGNER_COUNT" -gt 1 ]; then
-    echo "::error::Release verification failed: Multiple signers detected ($SIGNER_COUNT) in $APK. Release APK must have exactly one authorized signer." >&2
+  # Reject explicit multi-signer numbering (Signer #2, #3, ...)
+  if printf '%s\n' "$SIGNER_LINES" | grep -Eq '#([2-9]|[1-9][0-9]+)'; then
+    echo "::error::Release verification failed: Multiple signers detected in $APK. Release APK must have exactly one authorized signer." >&2
     exit 1
   fi
 
-  # Extract and normalize actual SHA-256 digest (with || true to avoid unhandled pipefail exit)
-  ACTUAL_DIGEST=$(printf '%s\n' "$SIGNER_LINES" | head -n 1 | awk '{print $NF}' || true)
-  ACTUAL_NORM="$(echo "$ACTUAL_DIGEST" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+  # Normalize and validate every extracted SHA-256 digest line; require exactly one distinct signer certificate
+  NORMALIZED_DIGESTS=""
+  while IFS= read -r LINE; do
+    [ -z "$LINE" ] && continue
+    RAW_DIGEST=$(printf '%s\n' "$LINE" | awk '{print $NF}' || true)
+    NORM_DIGEST="$(echo "$RAW_DIGEST" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+    if [ -z "$NORM_DIGEST" ] || [[ ! "$NORM_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "::error::Release verification failed: Could not extract valid SHA-256 certificate digest from $APK." >&2
+      exit 1
+    fi
+    NORMALIZED_DIGESTS="${NORMALIZED_DIGESTS}${NORM_DIGEST}"$'\n'
+  done <<< "$SIGNER_LINES"
 
-  if [ -z "$ACTUAL_NORM" ] || [[ ! "$ACTUAL_NORM" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "::error::Release verification failed: Could not extract valid SHA-256 certificate digest from $APK." >&2
+  UNIQUE_DIGESTS=$(printf '%s' "$NORMALIZED_DIGESTS" | sort -u)
+  UNIQUE_COUNT=$(printf '%s\n' "$UNIQUE_DIGESTS" | wc -l | tr -d '[:space:]')
+  if [ "$UNIQUE_COUNT" -ne 1 ]; then
+    echo "::error::Release verification failed: Multiple distinct signers detected ($UNIQUE_COUNT) in $APK. Release APK must have exactly one authorized signer." >&2
     exit 1
   fi
+
+  ACTUAL_NORM="$UNIQUE_DIGESTS"
 
   # Explicitly reject debug-fallback fingerprint
   if [ "$ACTUAL_NORM" = "$DEBUG_FALLBACK_SHA256" ]; then

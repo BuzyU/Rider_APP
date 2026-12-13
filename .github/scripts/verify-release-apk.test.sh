@@ -59,6 +59,26 @@ case "$MODE" in
     echo "Source Stamp Signer certificate DN: CN=Android, O=Google Inc., C=US"
     echo "Source Stamp Signer certificate SHA-256 digest: 3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d"
     ;;
+  valid_release_bt37_v2)
+    echo "V2 Signer: certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
+    echo "V2 Signer: certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    ;;
+  valid_release_bt37_v1_v2_same_cert)
+    echo "V2 Signer: certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
+    echo "V2 Signer: certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    echo "V1 Signer: certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
+    echo "V1 Signer: certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    ;;
+  bt37_v1_v2_different_certs)
+    echo "V2 Signer: certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
+    echo "V2 Signer: certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    echo "V1 Signer: certificate DN: CN=Attacker Key, O=Evil Corp, C=US"
+    echo "V1 Signer: certificate SHA-256 digest: 2222222222222222222222222222222222222222222222222222222222222222"
+    ;;
+  debug_bt37_v2)
+    echo "V2 Signer: certificate DN: CN=RiderVoice Debug, O=RiderVoice, C=US"
+    echo "V2 Signer: certificate SHA-256 digest: 1111111111111111111111111111111111111111111111111111111111111111"
+    ;;
   debug_fallback)
     echo "Signer #1 certificate DN: CN=RiderVoice Debug, O=RiderVoice, C=US"
     echo "Signer #1 certificate SHA-256 digest: 5135015f0c926a50b4605c1ac65250a87c63509aee92daa46a2d2ea0cf377f46"
@@ -327,6 +347,26 @@ run_test "24b. Build-Tools 35+ unnumbered v3 SDK-range debug DN rejected" 1 \
 # 24c. Build-Tools 35+ unnumbered signer with Source Stamp Signer accepted
 run_test "24c. Unnumbered signer with Source Stamp Signer accepted" 0 \
   env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release_with_source_stamp" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 25a. Build-Tools 37+ "V2 Signer:" format accepted
+run_test "25a. Build-Tools 37+ V2 Signer format accepted" 0 \
+  env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release_bt37_v2" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 25b. Build-Tools 37+ V1+V2 Signer lines with identical cert accepted
+run_test "25b. Build-Tools 37+ V1+V2 Signer identical cert accepted" 0 \
+  env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release_bt37_v1_v2_same_cert" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 25c. Build-Tools 37+ V1+V2 Signer lines with different certs rejected
+run_test "25c. Build-Tools 37+ V1+V2 Signer mismatched certs rejected" 1 \
+  env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="bt37_v1_v2_different_certs" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 25d. Build-Tools 37+ V2 Signer debug DN rejected
+run_test "25d. Build-Tools 37+ V2 Signer debug DN rejected" 1 \
+  env EXPECTED_SIGNER_SHA256="1111111111111111111111111111111111111111111111111111111111111111" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="debug_bt37_v2" \
   bash "$TARGET_SCRIPT" "$DUMMY_APK"
 
 echo ""

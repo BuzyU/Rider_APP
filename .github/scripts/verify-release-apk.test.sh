@@ -45,6 +45,20 @@ case "$MODE" in
     echo "Signer #1 (minSdkVersion=26, maxSdkVersion=2147483647) certificate DN: CN=RiderVoice Debug, O=RiderVoice, C=US"
     echo "Signer #1 (minSdkVersion=26, maxSdkVersion=2147483647) certificate SHA-256 digest: 1111111111111111111111111111111111111111111111111111111111111111"
     ;;
+  valid_release_v3_unnumbered)
+    echo "Signer (minSdkVersion=26, maxSdkVersion=2147483647) certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
+    echo "Signer (minSdkVersion=26, maxSdkVersion=2147483647) certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    ;;
+  debug_v3_unnumbered)
+    echo "Signer (minSdkVersion=26, maxSdkVersion=2147483647) certificate DN: CN=RiderVoice Debug, O=RiderVoice, C=US"
+    echo "Signer (minSdkVersion=26, maxSdkVersion=2147483647) certificate SHA-256 digest: 1111111111111111111111111111111111111111111111111111111111111111"
+    ;;
+  valid_release_with_source_stamp)
+    echo "Signer (minSdkVersion=26, maxSdkVersion=2147483647) certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
+    echo "Signer (minSdkVersion=26, maxSdkVersion=2147483647) certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    echo "Source Stamp Signer certificate DN: CN=Android, O=Google Inc., C=US"
+    echo "Source Stamp Signer certificate SHA-256 digest: 3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d"
+    ;;
   debug_fallback)
     echo "Signer #1 certificate DN: CN=RiderVoice Debug, O=RiderVoice, C=US"
     echo "Signer #1 certificate SHA-256 digest: 5135015f0c926a50b4605c1ac65250a87c63509aee92daa46a2d2ea0cf377f46"
@@ -298,6 +312,21 @@ run_test "23a. Build-Tools 35+ v3 SDK-range signer format accepted" 0 \
 # 23b. Build-Tools 35+ v3 SDK-range debug DN still rejected
 run_test "23b. Build-Tools 35+ v3 SDK-range debug DN rejected" 1 \
   env EXPECTED_SIGNER_SHA256="1111111111111111111111111111111111111111111111111111111111111111" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="debug_v3_sdk_range" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 24a. Build-Tools 35+ unnumbered Signer (minSdkVersion=...) format accepted
+run_test "24a. Build-Tools 35+ unnumbered v3 SDK-range signer format accepted" 0 \
+  env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release_v3_unnumbered" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 24b. Build-Tools 35+ unnumbered Signer (minSdkVersion=...) debug DN rejected
+run_test "24b. Build-Tools 35+ unnumbered v3 SDK-range debug DN rejected" 1 \
+  env EXPECTED_SIGNER_SHA256="1111111111111111111111111111111111111111111111111111111111111111" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="debug_v3_unnumbered" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 24c. Build-Tools 35+ unnumbered signer with Source Stamp Signer accepted
+run_test "24c. Unnumbered signer with Source Stamp Signer accepted" 0 \
+  env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release_with_source_stamp" \
   bash "$TARGET_SCRIPT" "$DUMMY_APK"
 
 echo ""

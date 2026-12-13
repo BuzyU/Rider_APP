@@ -102,23 +102,23 @@ for APK in "${APK_TARGETS[@]}"; do
     exit 1
   fi
 
-  # Check certificate DN for debug signer (supports both legacy and build-tools 35+ "(minSdkVersion=...)" formats)
-  if echo "$CERT_OUTPUT" | grep -Eiq "^Signer #[0-9]+([[:space:]]+\([^)]*\))?[[:space:]]+certificate DN:.*(CN=Android Debug|CN=RiderVoice Debug)"; then
+  # Check certificate DN for debug signer (supports legacy "Signer #1", "Signer #1 (...)", and build-tools 35+ "Signer (minSdkVersion=...)")
+  if echo "$CERT_OUTPUT" | grep -Eiq "^Signer[[:space:]]+(#[0-9]+([[:space:]]+\([^)]*\))?|\([^)]*\))[[:space:]]+certificate DN:.*(CN=Android Debug|CN=RiderVoice Debug)"; then
     echo "::error::Release verification failed: APK $APK is signed with a debug certificate DN." >&2
     exit 1
   fi
 
   # Check signer count: exactly one authorized signer is permitted for RiderVoice releases
-  SIGNER_LINES=$(echo "$CERT_OUTPUT" | grep -E "^Signer #[0-9]+([[:space:]]+\([^)]*\))?[[:space:]]+certificate SHA-256 digest:" || true)
+  # Supports legacy ("Signer #1 certificate SHA-256 digest:") and build-tools 35+ ("Signer (minSdkVersion=...) certificate SHA-256 digest:")
+  SIGNER_LINES=$(echo "$CERT_OUTPUT" | grep -E "^Signer[[:space:]]+(#[0-9]+([[:space:]]+\([^)]*\))?|\([^)]*\))[[:space:]]+certificate SHA-256 digest:" || true)
   if [ -z "$SIGNER_LINES" ]; then
     SIGNER_COUNT=0
   else
     SIGNER_COUNT=$(printf '%s\n' "$SIGNER_LINES" | wc -l | tr -d '[:space:]')
   fi
   if [ "$SIGNER_COUNT" -eq 0 ]; then
-    echo "::error::Release verification failed: No signers found in certificate output for $APK." >&2
-    echo "apksigner output was:" >&2
-    echo "$CERT_OUTPUT" >&2
+    CERT_PREVIEW="$(printf '%s' "$CERT_OUTPUT" | tr '\r\n' ' ' | cut -c1-240)"
+    echo "::error::Release verification failed: No signers found in certificate output for $APK (tool: $APKSIGNER_CMD; preview: $CERT_PREVIEW)." >&2
     exit 1
   fi
 

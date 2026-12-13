@@ -102,16 +102,23 @@ for APK in "${APK_TARGETS[@]}"; do
     exit 1
   fi
 
-  # Check certificate DN for debug signer
-  if echo "$CERT_OUTPUT" | grep -Eiq "Signer #[0-9]+ certificate DN:.*(CN=Android Debug|CN=RiderVoice Debug)"; then
+  # Check certificate DN for debug signer (supports both legacy and build-tools 35+ "(minSdkVersion=...)" formats)
+  if echo "$CERT_OUTPUT" | grep -Eiq "^Signer #[0-9]+([[:space:]]+\([^)]*\))?[[:space:]]+certificate DN:.*(CN=Android Debug|CN=RiderVoice Debug)"; then
     echo "::error::Release verification failed: APK $APK is signed with a debug certificate DN." >&2
     exit 1
   fi
 
   # Check signer count: exactly one authorized signer is permitted for RiderVoice releases
-  SIGNER_COUNT=$(echo "$CERT_OUTPUT" | grep -c "Signer #[0-9]\+ certificate SHA-256 digest:" || true)
+  SIGNER_LINES=$(echo "$CERT_OUTPUT" | grep -E "^Signer #[0-9]+([[:space:]]+\([^)]*\))?[[:space:]]+certificate SHA-256 digest:" || true)
+  if [ -z "$SIGNER_LINES" ]; then
+    SIGNER_COUNT=0
+  else
+    SIGNER_COUNT=$(printf '%s\n' "$SIGNER_LINES" | wc -l | tr -d '[:space:]')
+  fi
   if [ "$SIGNER_COUNT" -eq 0 ]; then
     echo "::error::Release verification failed: No signers found in certificate output for $APK." >&2
+    echo "apksigner output was:" >&2
+    echo "$CERT_OUTPUT" >&2
     exit 1
   fi
 
@@ -121,7 +128,7 @@ for APK in "${APK_TARGETS[@]}"; do
   fi
 
   # Extract and normalize actual SHA-256 digest (with || true to avoid unhandled pipefail exit)
-  ACTUAL_DIGEST=$(echo "$CERT_OUTPUT" | grep "Signer #1 certificate SHA-256 digest:" | head -n 1 | awk '{print $NF}' || true)
+  ACTUAL_DIGEST=$(printf '%s\n' "$SIGNER_LINES" | head -n 1 | awk '{print $NF}' || true)
   ACTUAL_NORM="$(echo "$ACTUAL_DIGEST" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
 
   if [ -z "$ACTUAL_NORM" ] || [[ ! "$ACTUAL_NORM" =~ ^[0-9a-f]{64}$ ]]; then

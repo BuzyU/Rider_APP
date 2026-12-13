@@ -37,6 +37,14 @@ case "$MODE" in
     echo "Signer #1 certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
     echo "Signer #1 certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
     ;;
+  valid_release_v3_sdk_range)
+    echo "Signer #1 (minSdkVersion=26, maxSdkVersion=2147483647) certificate DN: CN=RiderVoice Production Release, O=RiderVoice, C=US"
+    echo "Signer #1 (minSdkVersion=26, maxSdkVersion=2147483647) certificate SHA-256 digest: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    ;;
+  debug_v3_sdk_range)
+    echo "Signer #1 (minSdkVersion=26, maxSdkVersion=2147483647) certificate DN: CN=RiderVoice Debug, O=RiderVoice, C=US"
+    echo "Signer #1 (minSdkVersion=26, maxSdkVersion=2147483647) certificate SHA-256 digest: 1111111111111111111111111111111111111111111111111111111111111111"
+    ;;
   debug_fallback)
     echo "Signer #1 certificate DN: CN=RiderVoice Debug, O=RiderVoice, C=US"
     echo "Signer #1 certificate SHA-256 digest: 5135015f0c926a50b4605c1ac65250a87c63509aee92daa46a2d2ea0cf377f46"
@@ -281,6 +289,16 @@ run_test "22a. Multiple release assets: all valid" 0 \
 run_test "22b. Multiple release assets: one invalid/missing" 1 \
   env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release" \
   bash "$TARGET_SCRIPT" "$DUMMY_APK" "$TMP_DIR/missing.apk"
+
+# 23a. Build-Tools 35+ v3 minSdkVersion/maxSdkVersion parenthetical format accepted
+run_test "23a. Build-Tools 35+ v3 SDK-range signer format accepted" 0 \
+  env EXPECTED_SIGNER_SHA256="$VALID_RELEASE_SHA" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release_v3_sdk_range" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
+
+# 23b. Build-Tools 35+ v3 SDK-range debug DN still rejected
+run_test "23b. Build-Tools 35+ v3 SDK-range debug DN rejected" 1 \
+  env EXPECTED_SIGNER_SHA256="1111111111111111111111111111111111111111111111111111111111111111" APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="debug_v3_sdk_range" \
+  bash "$TARGET_SCRIPT" "$DUMMY_APK"
 
 echo ""
 echo "=== SUMMARY: $PASSED_TESTS passed, $FAILED_TESTS failed ==="

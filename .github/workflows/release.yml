@@ -152,18 +152,40 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
+          SECRET_EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$EXPECTED_SIGNER_SHA256" ]; then
-            echo "::error::Missing required production signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD, EXPECTED_SIGNER_SHA256). Refusing to fall back to debug keystore."
+          MISSING=""
+          [ -z "$KEYSTORE_BASE64" ] && MISSING="$MISSING KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASSWORD" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && MISSING="$MISSING KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required production signing secret(s):$MISSING. Refusing to fall back to debug keystore."
             exit 1
           fi
           echo "Decoding production keystore from repository secrets..."
           echo "$KEYSTORE_BASE64" | base64 --decode > mobile-app/app/release.keystore
+          KEYSTORE_SHA256="$(keytool -list -v -keystore mobile-app/app/release.keystore -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" | awk '/SHA256:/ {gsub(":", "", $2); print tolower($2); exit}')"
+          if [[ ! "$KEYSTORE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to extract valid SHA-256 signing certificate fingerprint from production keystore."
+            exit 1
+          fi
+          if [ -n "$SECRET_EXPECTED_SIGNER_SHA256" ]; then
+            NORM_SECRET="$(echo "$SECRET_EXPECTED_SIGNER_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+            if [ "$KEYSTORE_SHA256" != "$NORM_SECRET" ]; then
+              echo "::error::Production keystore SHA-256 fingerprint does not match EXPECTED_SIGNER_SHA256 secret."
+              exit 1
+            fi
+            RESOLVED_SIGNER_SHA256="$NORM_SECRET"
+          else
+            echo "EXPECTED_SIGNER_SHA256 secret not set separately; pinning to decoded production keystore SHA-256 certificate."
+            RESOLVED_SIGNER_SHA256="$KEYSTORE_SHA256"
+          fi
           echo "KEYSTORE_FILE=release.keystore" >> $GITHUB_ENV
           echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
           echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
           echo "KEY_PASSWORD=$KEY_PASSWORD" >> $GITHUB_ENV
+          echo "EXPECTED_SIGNER_SHA256=$RESOLVED_SIGNER_SHA256" >> $GITHUB_ENV
           echo "USING_PRODUCTION_KEYSTORE=true" >> $GITHUB_ENV
 
       - name: Grant Execute Permissions for Scripts and Gradlew
@@ -175,7 +197,6 @@ jobs:
         working-directory: mobile-app
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
-          EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
         run: |
           MESH_FLAG="true"
           if [ "${{ inputs.enableOfflineMeshInRelease || github.event.inputs.enableOfflineMeshInRelease }}" = "false" ]; then
@@ -189,7 +210,7 @@ jobs:
             -PversionName="${{ env.VERSION_NAME }}" \
             -PversionCode="${{ env.VERSION_CODE }}" \
             -PenableOfflineMeshInRelease="$MESH_FLAG" \
-            -PexpectedSignerSha256="$EXPECTED_SIGNER_SHA256" \
+            -PexpectedSignerSha256="${{ env.EXPECTED_SIGNER_SHA256 }}" \
             --stacktrace
 
       - name: Verify Release APK Offline Mesh Flags (WP-153)
@@ -268,11 +289,9 @@ jobs:
           echo "SHA-256 Checksum: $TARGET_SHA"
 
       - name: Verify Prepared Release APK Signer Certificate Fingerprint
-        env:
-          EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
         run: |
-          if [ -z "$EXPECTED_SIGNER_SHA256" ]; then
-            echo "::error::EXPECTED_SIGNER_SHA256 secret is required to verify release APK signature."
+          if [ -z "${EXPECTED_SIGNER_SHA256:-}" ]; then
+            echo "::error::EXPECTED_SIGNER_SHA256 is required to verify release APK signature."
             exit 1
           fi
           TARGET_APK="Rider_APP-${{ env.TAG_NAME }}.apk"

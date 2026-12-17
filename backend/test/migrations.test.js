@@ -79,6 +79,11 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             const postPhase1MigrationPath = path.join(__dirname, '../prisma/migrations/20261024_post_phase1_fixups/migration.sql')
             const rideCreateRequestMigrationPath = path.join(__dirname, '../prisma/migrations/20261025_add_ride_create_request/migration.sql')
             const lkRoomNameMigrationPath = path.join(__dirname, '../prisma/migrations/20261025_add_lk_room_name/migration.sql')
+            const offlineBackupCodeMigrationPath = path.join(__dirname, '../prisma/migrations/20261111_add_offline_backup_code/migration.sql')
+            const offlineMeshGateMigrationPath = path.join(__dirname, '../prisma/migrations/20261113_add_offline_mesh_gate/migration.sql')
+            const sosClientAlertIdMigrationPath = path.join(__dirname, '../prisma/migrations/20261113_add_sos_client_alert_id/migration.sql')
+            const lastLobbyPollAtMigrationPath = path.join(__dirname, '../prisma/migrations/20261113_add_last_lobby_poll_at/migration.sql')
+            const webDefaultsMigrationPath = path.join(__dirname, '../prisma/migrations/20261213_web_db_defaults_and_unique_tester_email/migration.sql')
 
             async function setupDb(dbName) {
                 await runSqlFile(dbName, baseSchemaPath)
@@ -123,6 +128,10 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             await runSqlFile('ridervoice_prev', postPhase1MigrationPath)
             await runSqlFile('ridervoice_prev', rideCreateRequestMigrationPath)
             await runSqlFile('ridervoice_prev', lkRoomNameMigrationPath)
+            await runSqlFile('ridervoice_prev', offlineBackupCodeMigrationPath)
+            await runSqlFile('ridervoice_prev', offlineMeshGateMigrationPath)
+            await runSqlFile('ridervoice_prev', sosClientAlertIdMigrationPath)
+            await runSqlFile('ridervoice_prev', lastLobbyPollAtMigrationPath)
 
             // Verify columns now exist in ridervoice_prev
             const upgradedClient = new Client({ host: 'localhost', port: testPort, user: 'postgres', password: 'password', database: 'ridervoice_prev' })
@@ -142,6 +151,14 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             await runSqlFile('ridervoice_fresh', postPhase1MigrationPath)
             await runSqlFile('ridervoice_fresh', rideCreateRequestMigrationPath)
             await runSqlFile('ridervoice_fresh', lkRoomNameMigrationPath)
+            await runSqlFile('ridervoice_fresh', offlineBackupCodeMigrationPath)
+            await runSqlFile('ridervoice_fresh', offlineMeshGateMigrationPath)
+            await runSqlFile('ridervoice_fresh', sosClientAlertIdMigrationPath)
+            await runSqlFile('ridervoice_fresh', lastLobbyPollAtMigrationPath)
+            await runSqlFile('ridervoice_fresh', webDefaultsMigrationPath)
+            const expenses = path.join(__dirname, '../prisma/migrations/20261217_expense_groups/migration.sql')
+            await runSqlFile('ridervoice_prev', expenses)
+            await runSqlFile('ridervoice_fresh', expenses)
 
             // 3. Diff fresh DB against schema.prisma and assert no drift
             const dbUrl = `postgresql://postgres:password@localhost:${testPort}/ridervoice_fresh`
@@ -156,16 +173,79 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             )
         } finally {
             try {
-                await Promise.race([
-                    pg.stop(),
-                    new Promise(resolve => setTimeout(resolve, 2000))
-                ])
+                await pg.stop()
             } catch (e) {}
             if (process.platform === 'win32') {
-                try {
-                    require('child_process').execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' })
-                } catch (_) {}
+                try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch (_) {}
             }
+            try {
+                if (fs.existsSync(testDataDir)) {
+                    fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+                }
+            } catch (_) {}
+        }
+    })
+
+    it('WP-23: npx prisma migrate deploy succeeds on a completely blank DB and is idempotent with zero drift', { timeout: 120000 }, async () => {
+        const testPort = 5445
+        const testDataDir = path.join(__dirname, '../.pg_data_blank_deploy_test')
+        const pg = new EmbeddedPostgres({
+            databaseDir: testDataDir,
+            user: 'postgres',
+            password: 'password',
+            port: testPort,
+            persistent: false
+        })
+
+        try {
+            if (fs.existsSync(testDataDir)) {
+                fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+            }
+            await pg.initialise()
+            await pg.start()
+            await pg.createDatabase('ridervoice_blank')
+
+            const blankUrl = `postgresql://postgres:password@localhost:${testPort}/ridervoice_blank`
+            const env = { ...process.env, DATABASE_URL: blankUrl, DIRECT_URL: blankUrl }
+
+            // 1. Deploy all migrations from scratch on a completely empty database (no manual SQL replay)
+            const firstDeploy = execSync('npx prisma migrate deploy', {
+                cwd: path.join(__dirname, '..'),
+                encoding: 'utf8',
+                env
+            })
+            assert.match(firstDeploy, /migrations have been successfully applied|All migrations have been successfully applied/i)
+
+            // 2. Re-running migrate deploy must be cleanly idempotent
+            const secondDeploy = execSync('npx prisma migrate deploy', {
+                cwd: path.join(__dirname, '..'),
+                encoding: 'utf8',
+                env
+            })
+            assert.match(secondDeploy, /No pending migrations to apply/i)
+
+            // 3. Diff blank-deployed DB against schema.prisma -> zero drift
+            const diffOutput = execSync(`npx prisma migrate diff --from-url "${blankUrl}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
+                cwd: path.join(__dirname, '..'),
+                encoding: 'utf8',
+                env
+            })
+            assert.ok(
+                diffOutput.includes('No difference detected') || diffOutput.trim() === '',
+                `Blank migrate deploy must produce zero schema drift. Diff: ${diffOutput}`
+            )
+        } finally {
+            try {
+                await pg.stop()
+            } catch (_) {}
+            if (process.platform === 'win32') {
+                try { execSync('taskkill /F /IM postgres.exe /T', { stdio: 'ignore' }) } catch (_) {}
+            }
+            try {
+                if (fs.existsSync(testDataDir)) {
+                    fs.rmSync(testDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+                }
+            } catch (_) {}
         }
     })
 })

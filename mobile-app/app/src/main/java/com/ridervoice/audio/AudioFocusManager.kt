@@ -39,7 +39,8 @@ class AudioFocusManager @Inject constructor(
                 if (wasLost) onFocusRegained?.invoke()
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
-                Log.w(TAG, "Focus lost (permanent) — LiveKit stays unmuted")
+                Log.w(TAG, "Focus lost (permanent) — clearing focusRequest so re-acquisition can succeed")
+                focusRequest = null
                 _hasFocus.value = false
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
@@ -50,6 +51,10 @@ class AudioFocusManager @Inject constructor(
         }
     }
 
+    internal fun dispatchFocusChangeForTest(change: Int) {
+        focusChangeListener.onAudioFocusChange(change)
+    }
+
     fun requestFocus() {
         if (focusRequest != null) return
 
@@ -58,7 +63,7 @@ class AudioFocusManager @Inject constructor(
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attrs)
             .setAcceptsDelayedFocusGain(true)
             .setOnAudioFocusChangeListener(focusChangeListener)

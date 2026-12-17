@@ -1,100 +1,87 @@
 package com.ridervoice.ui.screens
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
+import com.ridervoice.R
 import com.ridervoice.ui.theme.*
 
+/**
+ * Event-driven Roadside Paper splash screen (zero fixed delays, zero audio focus, zero drawings).
+ * When [SplashSkipPolicy.shouldSkipSplash] returns true (including while res/raw/splash_ride.mp4 is
+ * absent), navigation triggers immediately without starting a player.
+ */
 @Composable
-fun SplashScreen(onSplashFinished: () -> Unit) {
-    var startAnimation by remember { mutableStateOf(false) }
+fun SplashScreen(
+    onSplashFinished: () -> Unit,
+    launchContext: SplashLaunchContext? = null,
+    playerHost: SplashPlayerHost? = null
+) {
+    val context = LocalContext.current
+    val resolvedContext = launchContext ?: remember(context) {
+        SplashSkipPolicy.detectLaunchContext(context)
+    }
+    val shouldSkip = remember(resolvedContext) {
+        SplashSkipPolicy.shouldSkipSplash(resolvedContext)
+    }
 
-    val alphaAnim by animateFloatAsState(
-        targetValue = if (startAnimation) 1f else 0f,
-        animationSpec = tween(durationMillis = 800),
-        label = "alpha"
-    )
+    var hasFinished by remember { mutableStateOf(false) }
+    val finishOnce: () -> Unit = {
+        if (!hasFinished) {
+            hasFinished = true
+            onSplashFinished()
+        }
+    }
 
-    val scaleAnim by animateFloatAsState(
-        targetValue = if (startAnimation) 1f else 0.85f,
-        animationSpec = tween(durationMillis = 800),
-        label = "scale"
-    )
-
-    LaunchedEffect(Unit) {
-        startAnimation = true
-        delay(1500)
-        onSplashFinished()
+    if (shouldSkip) {
+        LaunchedEffect(Unit) {
+            finishOnce()
+        }
+    } else {
+        val activeHost = playerHost ?: NoOpSplashPlayerHost
+        DisposableEffect(activeHost) {
+            activeHost.start(
+                onPrepared = {},
+                onCompleted = { finishOnce() },
+                onError = { finishOnce() }
+            )
+            onDispose {
+                activeHost.release()
+            }
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(GraphiteBase),
+            .background(Paper)
+            .rvTopSafeArea()
+            .rvBottomSafeArea(),
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier
-                .alpha(alphaAnim)
-                .scale(scaleAnim)
+            verticalArrangement = Arrangement.Center
         ) {
-
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = Gunmetal,
-                border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-                modifier = Modifier.padding(bottom = 16.dp)
-            ) {
-                Text(
-                    text = "HANDS-FREE GROUP VOICE FOR MOTORCYCLISTS",
-                    color = ElectricCyan,
-                    fontSize = 11.sp,
-                    fontFamily = SpaceMonoFamily,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                )
-            }
-
             Text(
-                text = "RIDERVOICE",
-                color = TextPrimary,
-                fontSize = 44.sp,
-                fontFamily = BarlowCondensedFamily,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 3.sp
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = "STAY CONNECTED. RIDE UNITED.",
-                color = NeonOrange,
-                fontSize = 13.sp,
-                fontFamily = SpaceMonoFamily,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp
+                text = stringResource(R.string.app_name),
+                color = Ink,
+                style = RvTypography.displayMetric,
+                fontWeight = FontWeight.Bold
             )
         }
 
@@ -103,27 +90,26 @@ fun SplashScreen(onSplashFinished: () -> Unit) {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 60.dp)
-                .alpha(alphaAnim)
         ) {
             Text(
-                text = "INITIALIZING RF HARDWARE & SENSORS...",
-                color = TextSecondary,
-                fontSize = 10.sp,
-                fontFamily = SpaceMonoFamily,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.5.sp
+                text = stringResource(R.string.splash_starting_up),
+                color = InkSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
+            val progressCd = stringResource(R.string.cd_splash_progress)
             LinearProgressIndicator(
-                color = NeonOrange,
-                trackColor = Gunmetal,
+                color = Pop,
+                trackColor = PaperSunken,
                 modifier = Modifier
-                    .width(220.dp)
+                    .width(200.dp)
                     .height(4.dp)
+                    .clip(RoundedCornerShape(RvRadius.pill))
                     .semantics {
-                        contentDescription = "Initializing systems progress"
+                        contentDescription = progressCd
                     }
             )
         }

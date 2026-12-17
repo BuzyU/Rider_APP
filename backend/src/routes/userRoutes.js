@@ -2,6 +2,8 @@ const express = require('express')
 const router = express.Router()
 const prisma = require('../db')
 const cacheService = require('../services/cacheService')
+const admin = require('../config/firebaseAdmin')
+const authMiddleware = require('../middleware/authMiddleware')
 
 router.post('/profile', async (req, res, next) => {
     const id = req.user.uid
@@ -36,8 +38,6 @@ router.post('/profile', async (req, res, next) => {
                 displayName: true,
                 bikeModel: true,
                 bio: true,
-                email: true,
-                phone: true,
                 createdAt: true
             }
         })
@@ -81,8 +81,6 @@ router.get('/search', async (req, res, next) => {
                 displayName: true,
                 bikeModel: true,
                 bio: true,
-                email: true,
-                phone: true,
                 createdAt: true
             }
         })
@@ -110,8 +108,6 @@ router.get('/me', async (req, res, next) => {
                 displayName: true,
                 bikeModel: true,
                 bio: true,
-                email: true,
-                phone: true,
                 createdAt: true
             }
         })
@@ -149,7 +145,7 @@ router.post('/fcm-token', async (req, res, next) => {
 
 router.delete('/fcm-token', async (req, res, next) => {
     const userId = req.user.uid
-    const { token } = req.body || {}
+    const token = req.body?.token || req.query?.token
 
     try {
         if (token) {
@@ -162,6 +158,89 @@ router.delete('/fcm-token', async (req, res, next) => {
             })
         }
         res.json({ success: true })
+    } catch (error) {
+        next(error)
+    }
+})
+
+router.delete('/account', async (req, res, next) => {
+    const id = req.user.uid
+    try {
+        await prisma.$transaction(async (tx) => {
+            const ownedRooms = await tx.room.findMany({
+                where: { ownerId: id },
+                select: { id: true }
+            })
+            const ownedRoomIds = ownedRooms.map(r => r.id)
+
+            await tx.deviceToken.deleteMany({ where: { userId: id } })
+            await tx.friendship.deleteMany({
+                where: { OR: [{ requesterId: id }, { addresseeId: id }] }
+            })
+            await tx.rideInvite.deleteMany({
+                where: {
+                    OR: [
+                        { inviterId: id },
+                        { inviteeId: id },
+                        ...(ownedRoomIds.length > 0 ? [{ roomId: { in: ownedRoomIds } }] : [])
+                    ]
+                }
+            })
+            await tx.emergencyAlert.deleteMany({
+                where: {
+                    OR: [
+                        { senderId: id },
+                        ...(ownedRoomIds.length > 0 ? [{ roomId: { in: ownedRoomIds } }] : [])
+                    ]
+                }
+            })
+
+            const sessions = await tx.rideSession.findMany({
+                where: { riderId: id },
+                select: { id: true }
+            })
+            const sessionIds = sessions.map(s => s.id)
+            if (sessionIds.length > 0) {
+                await tx.convoyEvent.deleteMany({ where: { rideId: { in: sessionIds } } })
+            }
+            await tx.rideSession.deleteMany({ where: { riderId: id } })
+            await tx.rideCreateRequest.deleteMany({ where: { ownerId: id } })
+            if (ownedRoomIds.length > 0) {
+                await tx.room.deleteMany({ where: { id: { in: ownedRoomIds } } })
+            }
+            if (typeof tx.diagnosticParticipant?.updateMany === 'function') {
+                await tx.diagnosticParticipant.updateMany({
+                    where: { riderId: id },
+                    data: { handle: 'deleted_rider' }
+                }).catch(() => {})
+            }
+            try {
+                await tx.user.delete({ where: { id } })
+            } catch (err) {
+                if (err.code !== 'P2025') throw err
+            }
+        })
+
+        // Also delete the Firebase Auth account (non-fatal if already deleted or in test mode)
+        if (typeof admin?.auth === 'function') {
+            try {
+                const authClient = admin.auth()
+                if (typeof authClient?.deleteUser === 'function') {
+                    await authClient.deleteUser(id).catch(err => {
+                        if (err?.code !== 'auth/user-not-found') {
+                            console.warn('[Users] Firebase deleteUser warning:', err?.message || err)
+                        }
+                    })
+                }
+            } catch { /* test/mock environment without firebase deleteUser */ }
+        }
+
+        if (typeof authMiddleware.evictUser === 'function') {
+            authMiddleware.evictUser(id)
+        }
+        cacheService.del(`user_me:${id}`)
+        cacheService.del(`user_name:${id}`)
+        res.json({ deleted: true })
     } catch (error) {
         next(error)
     }

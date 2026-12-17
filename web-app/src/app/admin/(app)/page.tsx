@@ -1,10 +1,11 @@
+import { requireAdminPage } from "@/lib/auth/requireAdminPage";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminDashboardPage() {
-  const [, roomsCount, usersCount, inviteCount, rides] = await Promise.all([
-    supabaseAdmin.from("RideSession").select("id", { count: "exact", head: true }),
+  await requireAdminPage();
+  const [roomsCount, usersCount, inviteCount, rides, activeRides] = await Promise.all([
     supabaseAdmin.from("Room").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("User").select("id", { count: "exact", head: true }),
     supabaseAdmin.from("RideInvite").select("id", { count: "exact", head: true }),
@@ -13,12 +14,11 @@ export default async function AdminDashboardPage() {
       .select("id, startTime, endTime, distanceKm, riderId")
       .order("startTime", { ascending: false })
       .limit(6),
+    supabaseAdmin
+      .from("RideSession")
+      .select("id", { count: "exact", head: true })
+      .is("endTime", null),
   ]);
-
-  const activeRides = await supabaseAdmin
-    .from("RideSession")
-    .select("id", { count: "exact", head: true })
-    .is("endTime", null);
 
   const riderIds = rides.data?.map((ride) => ride.riderId).filter(Boolean) ?? [];
   const { data: riders } = riderIds.length
@@ -104,7 +104,7 @@ export default async function AdminDashboardPage() {
           )}
         </div>
         <div className="admin-card">
-          <h2>Signal health</h2>
+          <h2>Recent ride distances (km)</h2>
           {rides.data?.length ? (
             <div className="admin-chart">
               {rides.data.map((ride, index) => {
@@ -119,7 +119,7 @@ export default async function AdminDashboardPage() {
               })}
             </div>
           ) : (
-            <div className="admin-empty">No telemetry data available yet.</div>
+            <div className="admin-empty">No recent ride distance data yet.</div>
           )}
         </div>
       </section>

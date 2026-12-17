@@ -1,6 +1,8 @@
 # Node
 node_modules/
 .env
+.env.*
+!.env.example
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -37,3 +39,16 @@ io/
 .venv/
 venv/
 __pycache__/
+
+# Local tool caches
+.local/
+docs/implementation/mesh/_readledger.tmp
+
+# Test artifacts & temporary databases
+.pg_data_*
+backend/.pg_data_*
+backend/exports/*.xlsx
+
+# Agent tooling / local skills
+.agents/
+

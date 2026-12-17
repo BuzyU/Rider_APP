@@ -27,6 +27,12 @@ class InviteFriendsViewModel @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
 
+    private val _invitedIds = MutableStateFlow<Set<String>>(emptySet())
+    val invitedIds: StateFlow<Set<String>> = _invitedIds.asStateFlow()
+
+    private val _sendingIds = MutableStateFlow<Set<String>>(emptySet())
+    val sendingIds: StateFlow<Set<String>> = _sendingIds.asStateFlow()
+
     fun loadFriends() {
         val userId = FirebaseAuth.getInstance().currentUser?.uid ?: return
         viewModelScope.launch {
@@ -47,16 +53,25 @@ class InviteFriendsViewModel @Inject constructor(
     }
 
     fun sendInvite(roomId: String, friendId: String) {
+        if (_invitedIds.value.contains(friendId) || _sendingIds.value.contains(friendId)) return
+        _sendingIds.value = _sendingIds.value + friendId
         viewModelScope.launch {
             try {
                 val req = SendInviteRequest(
                     roomId = roomId,
                     inviteeId = friendId
                 )
-                apiService.sendRideInvite(req)
-
+                val response = apiService.sendRideInvite(req)
+                if (response.isSuccessful || response.code() == 409) {
+                    // Only mark invited after API confirms success (or already a member)
+                    _invitedIds.value = _invitedIds.value + friendId
+                } else {
+                    _error.value = "Failed to send invite (${response.code()})"
+                }
             } catch (e: Exception) {
                 _error.value = "Failed to send invite: ${e.message}"
+            } finally {
+                _sendingIds.value = _sendingIds.value - friendId
             }
         }
     }

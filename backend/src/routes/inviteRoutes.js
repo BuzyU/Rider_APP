@@ -17,9 +17,24 @@ const router = express.Router()
 const prisma = require('../db')
 const notificationService = require('../services/notificationService')
 const emailService = require('../services/emailService')
+const inviteEventHub = require('../services/inviteEventHub')
 const { resolveRoom, ResolverError, invalidateRoom } = require('../services/roomResolver')
 const { issueRoomToken } = require('../services/tokenService')
 const { hostInvite, acceptInvite, notifyJoined } = require('../services/membershipService')
+
+// ─── GET /api/invites/stream ──────────────────────────────────────────────────
+// Authenticated Server-Sent Events (SSE) stream for live invite updates.
+// Strict user isolation: streams ONLY events addressed to req.user.uid.
+// Supports `Last-Event-ID` header (or ?lastEventId= query param) for reconnect replay.
+
+router.get('/stream', (req, res) => {
+    const userId = req.user?.uid
+    if (!userId) {
+        return res.status(401).json({ error: 'Unauthorized' })
+    }
+    const lastEventId = req.headers['last-event-id'] || req.query.lastEventId || null
+    inviteEventHub.subscribe(userId, res, lastEventId)
+})
 
 // ─── POST /api/invites/invite ─────────────────────────────────────────────────
 // Send a ride invite to a friend.
@@ -101,16 +116,30 @@ router.post('/invite', async (req, res, next) => {
             return res.status(409).json({ error: 'Rider is already a member', code: 'ALREADY_MEMBER' })
         }
 
-        cacheService.del(`lobby_status:${room.name}`)
-        cacheService.del(`lobby_status:${room.id}`)
+        invalidateRoom(room)
 
         // G9 – notify: only if actually created/updated (not already ACCEPTED)
         if (created || invite.status === 'PENDING') {
+            const inviterLabel = inviterData?.handle || inviterData?.displayName || 'A rider'
             notificationService.sendRideInvite(
-                inviterData?.handle || inviterData?.displayName || 'A rider',
+                inviterLabel,
                 inviteeId,
-                room.name
+                room.name,
+                inviterData?.displayName || null,
+                invite.id,
+                room.id
             ).catch(err => console.error('[Notification] sendRideInvite error:', err.message))
+
+            inviteEventHub.publish(inviteeId, 'INVITE_CREATED', {
+                inviteId: invite.id,
+                roomId: room.id,
+                roomName: room.name,
+                inviterId,
+                inviterHandle: inviterLabel,
+                inviterDisplayName: inviterData?.displayName || null,
+                status: invite.status,
+                createdAt: invite.createdAt || new Date().toISOString()
+            })
 
             emailService.sendRideInviteEmailSafe({
                 inviterId,
@@ -164,6 +193,19 @@ router.post('/:id/accept', async (req, res, next) => {
                 inviteeEmail: req.user.email,
                 inviteeName: invitee?.displayName || req.user.name
             })
+            inviteEventHub.publish(inviteeId, 'INVITE_ACCEPTED', {
+                inviteId: invite.id,
+                roomId: room.id,
+                roomName: room.name
+            })
+            if (invite.inviterId && invite.inviterId !== inviteeId) {
+                inviteEventHub.publish(invite.inviterId, 'INVITE_ACCEPTED', {
+                    inviteId: invite.id,
+                    roomId: room.id,
+                    roomName: room.name,
+                    inviteeId
+                })
+            }
         }
 
         return res.json({
@@ -222,8 +264,23 @@ router.post('/respond', async (req, res, next) => {
                     inviterId: invite.inviterId,
                     roomName,
                     inviteeEmail: req.user.email,
-                    inviteeName: invitee?.displayName || req.user.name
+                    inviteeName: invitee?.displayName || req.user.name,
+                    inviteId: invite.id,
+                    roomId: roomId || invite.roomId
                 })
+                inviteEventHub.publish(inviteeId, 'INVITE_ACCEPTED', {
+                    inviteId: invite.id,
+                    roomId: roomId || invite.roomId,
+                    roomName
+                })
+                if (invite.inviterId && invite.inviterId !== inviteeId) {
+                    inviteEventHub.publish(invite.inviterId, 'INVITE_ACCEPTED', {
+                        inviteId: invite.id,
+                        roomId: roomId || invite.roomId,
+                        roomName,
+                        inviteeId
+                    })
+                }
             }
 
             return res.json({
@@ -237,7 +294,7 @@ router.post('/respond', async (req, res, next) => {
         // DECLINED
         const invite = typeof prisma.rideInvite?.findUnique === 'function' ? await prisma.rideInvite.findUnique({
             where: { id: inviteId },
-            select: { id: true, inviteeId: true, status: true, roomId: true, room: { select: { name: true, status: true } } }
+            select: { id: true, inviterId: true, inviteeId: true, status: true, roomId: true, room: { select: { name: true, status: true } } }
         }).catch(() => null) : null
 
         if (!invite || invite.inviteeId !== inviteeId) {
@@ -257,6 +314,20 @@ router.post('/respond', async (req, res, next) => {
         }) : { id: inviteId, status: 'DECLINED', roomId: invite.roomId }
 
         if (invite.roomId) invalidateRoom(invite.roomId)
+
+        inviteEventHub.publish(inviteeId, 'INVITE_DECLINED', {
+            inviteId: invite.id,
+            roomId: invite.roomId,
+            roomName: invite.room?.name || null
+        })
+        if (invite.inviterId && invite.inviterId !== inviteeId) {
+            inviteEventHub.publish(invite.inviterId, 'INVITE_DECLINED', {
+                inviteId: invite.id,
+                roomId: invite.roomId,
+                roomName: invite.room?.name || null,
+                inviteeId
+            })
+        }
 
         res.json(updated)
     } catch (error) {

@@ -1,25 +1,42 @@
 package com.ridervoice.ui.screens
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBackIosNew
-import androidx.compose.material.icons.filled.MeetingRoom
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.google.firebase.auth.FirebaseAuth
+import com.ridervoice.R
+import com.ridervoice.permissions.LocationGateStatus
+import com.ridervoice.permissions.MandatoryLocationGate
+import com.ridervoice.ui.components.InlineError
+import com.ridervoice.ui.components.MandatoryLocationGateDialog
+import com.ridervoice.ui.components.MandatoryLocationRequiredBanner
+import com.ridervoice.ui.components.PrimaryButton
+import com.ridervoice.ui.components.RvScreen
+import com.ridervoice.ui.components.rememberMandatoryLocationStatus
 import com.ridervoice.ui.theme.*
 import com.ridervoice.ui.viewmodels.JoinRoomViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import com.ridervoice.ui.components.rvBringIntoViewOnFocus
+import com.ridervoice.ui.components.RvTextField
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -30,251 +47,273 @@ fun JoinRoomScreen(
     onJoin: (roomName: String, userName: String) -> Unit,
     viewModel: JoinRoomViewModel = hiltViewModel()
 ) {
-    val isDark = ThemeState.isDarkTheme
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val (locationStatus, refreshLocationStatus) = rememberMandatoryLocationStatus()
+    var showLocationGateDialog by remember { mutableStateOf(false) }
+    var pendingManualJoin by remember { mutableStateOf(false) }
 
     val currentUser = remember { FirebaseAuth.getInstance().currentUser }
-    var roomCode by remember { mutableStateOf(initialRoomName) }
-    var userName by remember {
+    var roomCode by rememberSaveable(initialRoomName) { mutableStateOf(initialRoomName) }
+    var userName by rememberSaveable {
         mutableStateOf(currentUser?.displayName ?: currentUser?.email?.substringBefore("@") ?: "Rider")
     }
 
-    val isTokenConnecting by viewModel.isConnecting.collectAsState()
-    val tokenError by viewModel.error.collectAsState()
+    val isTokenConnecting by viewModel.isConnecting.collectAsStateWithLifecycle()
+    val tokenError by viewModel.error.collectAsStateWithLifecycle()
 
-    var activeToken by remember { mutableStateOf(initialToken?.takeIf { it.isNotBlank() }) }
-    LaunchedEffect(activeToken) {
-        activeToken?.let { tok ->
+    var activeToken by rememberSaveable(initialToken) { mutableStateOf(initialToken?.takeIf { it.isNotBlank() }) }
+
+    val canJoin = roomCode.isNotBlank() && userName.isNotBlank() && !isTokenConnecting
+
+    val dispatchManualJoin = {
+        if (canJoin) {
+            if (MandatoryLocationGate.evaluate(context) == LocationGateStatus.READY) {
+                viewModel.smartJoin(roomCode.trim(), userName.trim()) { resolvedRoom ->
+                    onJoin(resolvedRoom, userName.trim())
+                }
+            } else {
+                refreshLocationStatus()
+                pendingManualJoin = true
+                showLocationGateDialog = true
+            }
+        }
+    }
+
+    LaunchedEffect(activeToken, locationStatus) {
+        val tok = activeToken ?: return@LaunchedEffect
+        if (locationStatus == LocationGateStatus.READY) {
             viewModel.joinViaToken(tok) { roomName ->
                 onJoin(roomName, userName)
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(GraphiteBase)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBackClick) {
-                Icon(
-                    imageVector = Icons.Default.ArrowBackIosNew,
-                    contentDescription = "Back",
-                    tint = TextPrimary
-                )
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            Column {
-                Text(
-                    text = "ENTER RIDE CODE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeonOrange,
-                    letterSpacing = 1.5.sp
-                )
-                Text(
-                    text = "JOIN RIDE",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary
-                )
+    LaunchedEffect(locationStatus) {
+        if (locationStatus == LocationGateStatus.READY && showLocationGateDialog) {
+            showLocationGateDialog = false
+            if (pendingManualJoin) {
+                pendingManualJoin = false
+                dispatchManualJoin()
             }
         }
+    }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp)
-        ) {
-            if (activeToken != null) {
-                Spacer(modifier = Modifier.height(32.dp))
-                Surface(
-                    color = DarkSlate,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (isTokenConnecting) {
-                            CircularProgressIndicator(color = NeonOrange, strokeWidth = 3.dp)
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "CONNECTING TO RIDE...",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Verifying ride invite...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
-                            )
-                        } else if (tokenError != null) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = AlertRed, modifier = Modifier.size(40.dp))
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "COULD NOT JOIN RIDE",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = AlertRed
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = tokenError ?: "This join link may have expired or is invalid.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
-                            )
-                            Spacer(modifier = Modifier.height(20.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        activeToken?.let { tok ->
-                                            viewModel.joinViaToken(tok) { onJoin(it, userName) }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = NeonOrange),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("RETRY", color = if (isDark) Color.Black else Color.White, fontWeight = FontWeight.Bold)
-                                }
-                                OutlinedButton(
-                                    onClick = { activeToken = null },
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("ENTER CODE", color = TextPrimary)
-                                }
-                            }
-                        }
-                    }
+    if (showLocationGateDialog && locationStatus != LocationGateStatus.READY) {
+        MandatoryLocationGateDialog(
+            status = locationStatus,
+            onDismiss = {
+                pendingManualJoin = false
+                showLocationGateDialog = false
+            },
+            onReady = {
+                refreshLocationStatus()
+                showLocationGateDialog = false
+                if (pendingManualJoin) {
+                    pendingManualJoin = false
+                    dispatchManualJoin()
                 }
-            } else {
-                Text(
-                    text = "Enter the ride code or invite link provided by your ride leader to join directly.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
+            }
+        )
+    }
 
-                Spacer(modifier = Modifier.height(24.dp))
+    val fieldColors = TextFieldDefaults.outlinedTextFieldColors(
+        focusedBorderColor = Pop,
+        unfocusedBorderColor = InkBorderStrong,
+        containerColor = PaperSunken,
+        textColor = Ink,
+        cursorColor = Pop
+    )
 
-                OutlinedTextField(
-                    value = userName,
-                    onValueChange = { userName = it },
-                    label = { Text("Your Callsign / Name") },
-                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = ElectricCyan) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = TextFieldDefaults.outlinedTextFieldColors(
-                        focusedBorderColor = NeonOrange,
-                        unfocusedBorderColor = BorderColor,
-                        containerColor = DarkSlate,
-                        textColor = TextPrimary
-                    )
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                OutlinedTextField(
-                    value = roomCode,
-                    onValueChange = { roomCode = it },
-                    label = { Text("Ride Code or Invite Link") },
-                    placeholder = { Text("e.g. LONAVALA-01 or paste invite link", color = TextSecondary) },
-                    leadingIcon = { Icon(Icons.Default.MeetingRoom, contentDescription = null, tint = NeonOrange) },
-                    supportingText = {
-                        if (roomCode.isBlank()) {
-                            Text("Enter ride code, invite code, or paste invite link", color = TextSecondary, style = MaterialTheme.typography.bodyMedium, fontSize = 11.sp)
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = TextFieldDefaults.outlinedTextFieldColors(
-                        focusedBorderColor = NeonOrange,
-                        unfocusedBorderColor = BorderColor,
-                        containerColor = DarkSlate,
-                        textColor = TextPrimary
-                    )
-                )
-
-                if (tokenError != null && activeToken == null) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Surface(
-                        color = AlertRed.copy(alpha = 0.15f),
-                        shape = RoundedCornerShape(8.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, AlertRed),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = AlertRed, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = tokenError ?: "Could not join ride",
-                                color = AlertRed,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                val canJoin = roomCode.isNotBlank() && userName.isNotBlank() && !isTokenConnecting
-
-                Button(
-                    onClick = {
-                        if (canJoin) {
-                            viewModel.smartJoin(roomCode.trim(), userName.trim()) { resolvedRoom ->
-                                onJoin(resolvedRoom, userName.trim())
-                            }
-                        }
-                    },
+    RvScreen(
+        title = stringResource(R.string.action_join_ride),
+        onBack = onBackClick,
+        bottomBar = if (activeToken == null) {
+            {
+                PrimaryButton(
+                    text = if (isTokenConnecting) stringResource(R.string.join_connecting_short) else stringResource(R.string.join_button_label),
+                    onClick = dispatchManualJoin,
                     enabled = canJoin,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NeonOrange,
-                        disabledContainerColor = Gunmetal
-                    )
+                    loading = isTokenConnecting
+                )
+            }
+        } else null
+    ) {
+        if (activeToken != null) {
+            Spacer(modifier = Modifier.height(24.dp))
+            Surface(
+                color = PaperRaised,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, InkHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (isTokenConnecting) {
-                        CircularProgressIndicator(
-                            color = if (isDark) Color.Black else Color.White,
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp
+                    if (locationStatus != LocationGateStatus.READY) {
+                        MandatoryLocationRequiredBanner(
+                            status = locationStatus,
+                            onActionClick = { showLocationGateDialog = true }
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = { activeToken = null },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, InkHairline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = RvTouchTarget.min)
+                        ) {
+                            Text(stringResource(R.string.join_action_enter_code), color = Ink, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else if (isTokenConnecting) {
+                        CircularProgressIndicator(color = Pop, strokeWidth = 3.dp)
+                        Spacer(modifier = Modifier.height(16.dp))
                         Text(
-                            text = "CONNECTING...",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (isDark) Color.Black else Color.White
+                            text = stringResource(R.string.join_connecting),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Ink
                         )
-                    } else {
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "JOIN RIDE",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Black,
-                            color = if (canJoin) (if (isDark) Color.Black else Color.White) else TextSecondary
+                            text = stringResource(R.string.join_verifying_link),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkSecondary
                         )
+                    } else if (tokenError != null) {
+                        Icon(
+                            RvIcons.Warning,
+                            contentDescription = null,
+                            tint = Brick,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = stringResource(R.string.join_failed_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Brick
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = tokenError ?: stringResource(R.string.join_link_expired_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { activeToken = null },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, InkHairline),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Text(stringResource(R.string.join_action_enter_code), color = Ink, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    activeToken?.let { tok ->
+                                        viewModel.joinViaToken(tok) { onJoin(it, userName) }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Pop),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Text(stringResource(R.string.action_retry), color = PaperOnPop, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
+        } else {
+            Spacer(modifier = Modifier.height(RvSpacing.sm))
+
+            Text(
+                text = stringResource(R.string.join_intro_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = InkSecondary
+            )
+
+            if (locationStatus != LocationGateStatus.READY) {
+                Spacer(modifier = Modifier.height(14.dp))
+                MandatoryLocationRequiredBanner(
+                    status = locationStatus,
+                    onActionClick = { showLocationGateDialog = true }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            RvTextField(
+                value = userName,
+                onValueChange = { userName = it },
+                label = { Text(stringResource(R.string.join_callsign_label)) },
+                leadingIcon = { Icon(RvIcons.Person, contentDescription = null, tint = InkSecondary) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                ),
+                modifier = Modifier.fillMaxWidth().rvBringIntoViewOnFocus().testTag("join_username_field"),
+                shape = RoundedCornerShape(16.dp),
+                colors = fieldColors
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            RvTextField(
+                value = roomCode,
+                onValueChange = { roomCode = it },
+                label = { Text(stringResource(R.string.join_code_or_link_label)) },
+                placeholder = { Text(stringResource(R.string.join_code_placeholder), color = InkSecondary) },
+                leadingIcon = { Icon(RvIcons.MeetingRoom, contentDescription = null, tint = Pop) },
+                supportingText = {
+                    if (roomCode.isBlank()) {
+                        Text(
+                            stringResource(R.string.join_code_helper),
+                            color = InkSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Go
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = {
+                        focusManager.clearFocus()
+                        dispatchManualJoin()
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth().rvBringIntoViewOnFocus().testTag("join_room_code_field"),
+                shape = RoundedCornerShape(16.dp),
+                colors = fieldColors
+            )
+
+            if (tokenError != null && activeToken == null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                InlineError(message = tokenError ?: stringResource(R.string.join_failed_title))
+            }
+
+            Spacer(modifier = Modifier.height(RvSpacing.xl))
         }
     }
 }

@@ -47,7 +47,10 @@ async function runPreflight() {
 
         // 2. Ensure schema columns exist (self-healing if migrate deploy was skipped)
         const { ensureDbSchema } = require('../src/services/schemaMigration')
-        await ensureDbSchema(prisma)
+        const schemaResult = await ensureDbSchema(prisma)
+        if (!schemaResult || schemaResult.structuralOk !== true) {
+            errors.push(`Database schema structural validation failed during preflight: ${JSON.stringify(schemaResult || {})}`)
+        }
 
         // Verify Room.status column exists
         const colCheck = await prisma.$queryRaw`

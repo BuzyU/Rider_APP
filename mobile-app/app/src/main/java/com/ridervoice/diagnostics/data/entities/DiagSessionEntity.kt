@@ -1,9 +1,16 @@
 package com.ridervoice.diagnostics.data.entities
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "diag_session")
+@Entity(
+    tableName = "diag_session",
+    indices = [
+        Index("state"),
+        Index("startedAt")
+    ]
+)
 data class DiagSessionEntity(
     @PrimaryKey
     val localSessionId: String,

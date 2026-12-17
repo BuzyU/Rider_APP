@@ -36,7 +36,9 @@ object DiagnosticsModule {
             context,
             DiagnosticsDatabase::class.java,
             "diagnostics.db"
-        ).build()
+        )
+            .addMigrations(DiagnosticsDatabase.MIGRATION_1_2)
+            .build()
     }
 
     @Provides

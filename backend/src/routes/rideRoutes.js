@@ -51,7 +51,7 @@ router.post('/sync', async (req, res) => {
                     data: {
                         endTime: parsedEndTime ?? existing.endTime,
                         distanceKm: parsedDistance,
-                        routeJson: routeJson || null,
+                        ...(routeJson != null ? { routeJson } : {}),
                         privacyState: privacyState || 'PRIVATE'
                     }
                 })
@@ -142,34 +142,104 @@ router.post('/sync', async (req, res) => {
 router.get('/history', async (req, res) => {
     try {
         const userId = req.user.uid
-        const rides = await prisma.rideSession.findMany({
+        const rawLimit = parseInt(String(req.query?.limit || '20'), 10)
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 20
+        const cursor = typeof req.query?.cursor === 'string' && req.query.cursor.trim()
+            ? req.query.cursor.trim()
+            : null
+        const includeRoute = req.query?.includeRoute === 'true'
+
+        const select = {
+            id: true,
+            clientRideId: true,
+            riderId: true,
+            startTime: true,
+            endTime: true,
+            distanceKm: true,
+            privacyState: true,
+            roomName: true
+        }
+        if (includeRoute) {
+            select.routeJson = true
+        }
+
+        const queryArgs = {
             where: { riderId: userId },
-            select: {
-                id: true,
-                riderId: true,
-                startTime: true,
-                endTime: true,
-                distanceKm: true,
-                privacyState: true,
-                routeJson: true,
-                roomName: true
-            },
-            orderBy: { startTime: 'desc' }
-        })
+            select,
+            orderBy: [{ startTime: 'desc' }, { id: 'desc' }],
+            take: limit + 1
+        }
+        if (cursor) {
+            queryArgs.cursor = { id: cursor }
+            queryArgs.skip = 1
+        }
+
+        const fetched = await prisma.rideSession.findMany(queryArgs)
+        const hasMore = fetched.length > limit
+        const rides = hasMore ? fetched.slice(0, limit) : fetched
+        if (hasMore && rides.length > 0) {
+            res.set('X-Next-Cursor', rides[rides.length - 1].id)
+        }
 
         res.json(rides.map(r => ({
             id: r.id,
+            clientRideId: r.clientRideId || null,
             riderId: r.riderId,
             startTime: r.startTime.toISOString(),
             endTime: r.endTime ? r.endTime.toISOString() : null,
             distanceKm: r.distanceKm,
             privacyState: r.privacyState,
-            routeJson: r.routeJson,
+            routeJson: includeRoute ? (r.routeJson ?? null) : null,
             roomName: r.roomName
         })))
     } catch (error) {
         console.error('Ride History Error:', error)
         res.status(500).json({ error: 'Internal server error fetching history' })
+    }
+})
+
+// Tracks stay separate from lightweight history pages. Only the recording rider has access.
+function ownedRide(req) {
+    const id = req.params.id
+    return {
+        riderId: req.user.uid,
+        OR: [{ clientRideId: id }, { id, clientRideId: null }]
+    }
+}
+
+function validTrack(points) {
+    return Array.isArray(points) && points.length >= 2 && points.length <= 12000 &&
+        points.every((p, i) => Array.isArray(p) && p.length === 5 && p.every(Number.isFinite) &&
+            Number.isSafeInteger(p[0]) && p[0] > 0 && (!i || points[i - 1][0] <= p[0]) &&
+            Math.abs(p[1]) <= 90 && Math.abs(p[2]) <= 180 && p[3] >= 0 && p[3] <= 500 &&
+            Math.abs(p[4]) <= 360)
+}
+
+router.put('/route/:id', async (req, res) => {
+    const points = req.body?.points
+    if (!validTrack(points)) return res.status(400).json({ error: 'Invalid track' })
+    try {
+        const updated = await prisma.rideSession.updateMany({
+            where: { ...ownedRide(req), endTime: { not: null } },
+            data: { routeJson: JSON.stringify(points) }
+        })
+        res.sendStatus(updated.count ? 204 : 404)
+    } catch {
+        res.sendStatus(503)
+    }
+})
+
+router.get('/route/:id', async (req, res) => {
+    try {
+        const ride = await prisma.rideSession.findFirst({
+            where: ownedRide(req), select: { routeJson: true }
+        })
+        if (!ride?.routeJson) return res.sendStatus(404)
+        const points = JSON.parse(ride.routeJson)
+        if (!validTrack(points)) return res.sendStatus(422)
+        res.set('Cache-Control', 'no-store').json({ points })
+    } catch {
+        res.sendStatus(503)
     }
 })
 

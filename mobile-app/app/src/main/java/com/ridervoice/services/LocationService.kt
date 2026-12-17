@@ -34,7 +34,11 @@ class LocationService @Inject constructor(
     companion object {
         private const val TAG = "LocationService"
         private const val MIN_DISTANCE_METERS = 2f
+        private const val BATTERY_CACHE_TTL_MS = 60_000L
     }
+
+    @Volatile private var cachedBatteryState: Pair<Int, Boolean> = 50 to false
+    @Volatile private var lastBatteryReadMs: Long = 0L
 
     private val fusedClient: FusedLocationProviderClient =
         LocationServices.getFusedLocationProviderClient(context)
@@ -54,6 +58,7 @@ class LocationService @Inject constructor(
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val loc = result.lastLocation ?: return
+            com.ridervoice.diagnostics.PowerProbe.recordGpsFix()
             _currentLocation.value = loc
             maybeUpdateInterval(loc)
         }
@@ -148,7 +153,10 @@ class LocationService @Inject constructor(
         fusedClient.requestLocationUpdates(request, locationCallback, looper)
     }
 
-    private fun readBatteryState(): Pair<Int, Boolean> {
+    private fun readBatteryState(nowMs: Long = System.currentTimeMillis()): Pair<Int, Boolean> {
+        if (lastBatteryReadMs > 0L && (nowMs - lastBatteryReadMs) < BATTERY_CACHE_TTL_MS) {
+            return cachedBatteryState
+        }
         return try {
             val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
             val intent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -162,9 +170,13 @@ class LocationService @Inject constructor(
             val pct = if (scale > 0) (level * 100) / scale else 50
             val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
             val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-            pct to isCharging
-        } catch (_: Exception) {
-            50 to false
+            (pct to isCharging).also {
+                cachedBatteryState = it
+                lastBatteryReadMs = nowMs
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "readBatteryState failed: ${e.message}")
+            cachedBatteryState
         }
     }
 

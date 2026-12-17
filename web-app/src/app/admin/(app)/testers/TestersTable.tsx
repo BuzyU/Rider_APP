@@ -36,10 +36,10 @@ export default function TestersTable({ initialApplications }: TestersTableProps)
     );
 
     try {
-      const response = await fetch("/api/tester-application", {
+      const response = await fetch(`/api/admin/testers/${encodeURIComponent(id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id, status }),
+        body: JSON.stringify({ status }),
       });
 
       if (!response.ok) {
@@ -122,7 +122,7 @@ export default function TestersTable({ initialApplications }: TestersTableProps)
                 <td style={{ maxWidth: "220px", wordBreak: "break-word" }}>
                   {app.experience_notes || <span className="admin-muted">—</span>}
                 </td>
-                <td>{app.apk_version || "v0.0.3.18"}</td>
+                <td>{app.apk_version || "v0.0.3.19"}</td>
                 <td>{new Date(app.created_at).toLocaleDateString()}</td>
                 <td>
                   <div style={{ display: "flex", gap: "6px" }}>

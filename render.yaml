@@ -10,7 +10,7 @@ services:
     rootDir: backend
     buildCommand: npm ci && npx prisma generate
     startCommand: npx prisma migrate deploy && node scripts/preflight.js && node src/server.js
-    healthCheckPath: /api/health
+    healthCheckPath: /api/health/ready
     autoDeploy: true
     envVars:
       - key: NODE_ENV
@@ -23,6 +23,9 @@ services:
         sync: false
 
       - key: DIRECT_URL
+        sync: false
+
+      - key: FIREBASE_SERVICE_ACCOUNT
         sync: false
 
       - key: LIVEKIT_URL

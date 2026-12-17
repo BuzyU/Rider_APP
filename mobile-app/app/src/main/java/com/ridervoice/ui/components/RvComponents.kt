@@ -1,27 +1,32 @@
 package com.ridervoice.ui.components
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ridervoice.R
 import com.ridervoice.ui.theme.*
 
 @Composable
@@ -46,19 +51,19 @@ fun PrimaryButton(
         enabled = enabled && !loading,
         modifier = modifier
             .fillMaxWidth()
-            .height(RvTouchTarget.primary),
-        shape = RoundedCornerShape(RvRadius.md),
+            .heightIn(min = RvTouchTarget.primary),
+        shape = RoundedCornerShape(18.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = NeonOrange,
-            contentColor = Color.White,
-            disabledContainerColor = Gunmetal,
-            disabledContentColor = TextSecondary
+            containerColor = Pop,
+            contentColor = PaperOnPop,
+            disabledContainerColor = PaperSunken,
+            disabledContentColor = InkSecondary
         )
     ) {
         if (loading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(24.dp),
-                color = Color.White,
+                modifier = Modifier.size(22.dp),
+                color = PaperOnPop,
                 strokeWidth = 2.5.dp
             )
         } else {
@@ -98,14 +103,15 @@ fun SecondaryButton(
         enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
-            .height(RvTouchTarget.min),
-        shape = RoundedCornerShape(RvRadius.md),
+            .heightIn(min = RvTouchTarget.min),
+        shape = RoundedCornerShape(16.dp),
         border = ButtonDefaults.outlinedButtonBorder.copy(
-            brush = androidx.compose.ui.graphics.SolidColor(if (destructive) AlertRed else BorderColor)
+            brush = SolidColor(if (destructive) Brick else InkBorderStrong)
         ),
         colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = if (destructive) AlertRed else TextPrimary,
-            disabledContentColor = TextSecondary
+            containerColor = if (destructive) BrickContainer.copy(alpha = 0.35f) else PaperRaised,
+            contentColor = if (destructive) Brick else Ink,
+            disabledContentColor = InkSecondary
         )
     ) {
         Row(
@@ -116,7 +122,7 @@ fun SecondaryButton(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
-                    tint = if (destructive) AlertRed else TextPrimary,
+                    tint = if (destructive) Brick else Ink,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(RvSpacing.sm))
@@ -135,27 +141,79 @@ fun StatusChip(
     status: String,
     modifier: Modifier = Modifier
 ) {
-    val (bgColor, textColor, label) = when (status.uppercase()) {
-        "HOST", "OWNER" -> Triple(AmberContainer, NeonOrange, "Host")
-        "JOINED", "ACCEPTED" -> Triple(TechGreen.copy(alpha = 0.15f), TechGreen, "Joined")
-        "INVITED", "PENDING" -> Triple(WarningAmber.copy(alpha = 0.15f), WarningAmber, "Invited")
-        "DECLINED" -> Triple(Gunmetal, TextSecondary, "Declined")
-        "LEFT" -> Triple(Gunmetal, TextSecondary, "Left")
-        else -> Triple(Gunmetal, TextSecondary, status)
+    val upper = status.uppercase()
+    val bgColor: Color
+    val textColor: Color
+    val label: String
+    val icon: ImageVector?
+
+    when (upper) {
+        "HOST", "OWNER" -> {
+            bgColor = PopContainer
+            textColor = Pop
+            label = stringResource(R.string.status_host)
+            icon = RvIcons.Star
+        }
+        "JOINED", "ACCEPTED", "READY" -> {
+            bgColor = PaperSunken
+            textColor = Ink
+            label = if (upper == "READY") stringResource(R.string.status_ready) else stringResource(R.string.lobby_section_joined)
+            icon = RvIcons.Check
+        }
+        "INVITED", "PENDING" -> {
+            bgColor = PaperSunken
+            textColor = InkSecondary
+            label = stringResource(R.string.lobby_section_invited)
+            icon = RvIcons.Schedule
+        }
+        "DECLINED" -> {
+            bgColor = PaperSunken
+            textColor = InkSecondary
+            label = stringResource(R.string.lobby_section_declined)
+            icon = RvIcons.Close
+        }
+        "LEFT" -> {
+            bgColor = PaperSunken
+            textColor = InkSecondary
+            label = stringResource(R.string.status_left)
+            icon = null
+        }
+        else -> {
+            bgColor = PaperSunken
+            textColor = InkSecondary
+            label = status
+            icon = null
+        }
     }
 
     Surface(
         color = bgColor,
         shape = RoundedCornerShape(RvRadius.pill),
+        border = BorderStroke(0.75.dp, if (textColor == Pop) Pop.copy(alpha = 0.45f) else InkHairline),
         modifier = modifier
     ) {
-        Text(
-            text = label,
-            color = textColor,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = RvSpacing.sm, vertical = RvSpacing.xs)
-        )
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = textColor,
+                    modifier = Modifier.size(12.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+            }
+            Text(
+                text = label,
+                color = textColor,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -168,7 +226,7 @@ fun RiderAvatar(
     size: Dp = 44.dp
 ) {
     val ringColor by animateColorAsState(
-        targetValue = if (isSpeaking) TechGreen else Color.Transparent,
+        targetValue = if (isSpeaking) Pop else Color.Transparent,
         label = "speakingRing"
     )
 
@@ -176,16 +234,17 @@ fun RiderAvatar(
         modifier = modifier
             .size(size)
             .border(2.dp, ringColor, CircleShape)
-            .padding(if (isSpeaking) 2.dp else 0.dp)
+            .padding(2.dp)
             .clip(CircleShape)
-            .background(DarkSlate),
+            .background(PaperSunken),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = initials.take(2).uppercase(),
+            modifier = Modifier.testTag("rider_avatar_inner"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = TextPrimary
+            color = Ink
         )
 
         if (isMuted) {
@@ -194,13 +253,14 @@ fun RiderAvatar(
                     .align(Alignment.BottomEnd)
                     .size(14.dp)
                     .clip(CircleShape)
-                    .background(Gunmetal),
+                    .background(PaperRaised)
+                    .border(0.75.dp, InkHairline, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.MicOff,
-                    contentDescription = "Muted",
-                    tint = TextSecondary,
+                    imageVector = RvIcons.MicOff,
+                    contentDescription = stringResource(R.string.cd_muted),
+                    tint = InkSecondary,
                     modifier = Modifier.size(10.dp)
                 )
             }
@@ -228,9 +288,10 @@ fun RiderRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(RvRadius.sm))
-            .background(DarkSlate)
-            .padding(horizontal = RvSpacing.md, vertical = RvSpacing.sm),
+            .clip(RoundedCornerShape(20.dp))
+            .background(PaperRaised)
+            .border(1.dp, InkHairline, RoundedCornerShape(20.dp))
+            .padding(horizontal = RvSpacing.md, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RiderAvatar(
@@ -245,9 +306,14 @@ fun RiderRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = name,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .testTag("rider_row_name"),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold,
-                    color = TextPrimary
+                    color = Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (status != null) {
                     Spacer(modifier = Modifier.width(RvSpacing.sm))
@@ -257,8 +323,11 @@ fun RiderRow(
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
+                    modifier = Modifier.testTag("rider_row_subtitle"),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
+                    color = InkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -284,20 +353,22 @@ fun CodeCard(
     }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(RvRadius.md),
-        colors = CardDefaults.cardColors(containerColor = DarkSlate)
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, InkHairline, RoundedCornerShape(24.dp)),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = PaperRaised)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(RvSpacing.lg),
+                .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "RIDE CODE",
+                text = stringResource(R.string.label_ride_code),
                 style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
+                color = InkSecondary,
                 letterSpacing = 1.sp
             )
 
@@ -305,10 +376,10 @@ fun CodeCard(
 
             Text(
                 text = formattedCode.uppercase(),
-                style = MaterialTheme.typography.displayLarge.copy(fontSize = 32.sp),
+                style = MaterialTheme.typography.displayLarge,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
-                color = NeonOrange,
+                color = Ink,
                 textAlign = TextAlign.Center
             )
 
@@ -322,38 +393,41 @@ fun CodeCard(
                     onClick = onCopy,
                     modifier = Modifier
                         .weight(1f)
-                        .height(RvTouchTarget.min),
-                    shape = RoundedCornerShape(RvRadius.sm),
+                        .heightIn(min = RvTouchTarget.min),
+                    shape = RoundedCornerShape(14.dp),
                     border = ButtonDefaults.outlinedButtonBorder.copy(
-                        brush = androidx.compose.ui.graphics.SolidColor(BorderColor)
+                        brush = SolidColor(InkHairline)
                     )
                 ) {
                     Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy code",
+                        imageVector = RvIcons.ContentCopy,
+                        contentDescription = stringResource(R.string.action_copy_code),
                         modifier = Modifier.size(18.dp),
-                        tint = TextPrimary
+                        tint = Ink
                     )
                     Spacer(modifier = Modifier.width(RvSpacing.xs))
-                    Text("Copy", color = TextPrimary)
+                    Text(stringResource(R.string.action_copy), color = Ink, fontWeight = FontWeight.SemiBold)
                 }
 
                 Button(
                     onClick = onShare,
                     modifier = Modifier
                         .weight(1f)
-                        .height(RvTouchTarget.min),
-                    shape = RoundedCornerShape(RvRadius.sm),
-                    colors = ButtonDefaults.buttonColors(containerColor = NeonOrange)
+                        .heightIn(min = RvTouchTarget.min),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CharcoalSurface,
+                        contentColor = PaperOnPop
+                    )
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Share link",
+                        imageVector = RvIcons.Share,
+                        contentDescription = stringResource(R.string.action_share_link),
                         modifier = Modifier.size(18.dp),
-                        tint = Color.White
+                        tint = PaperOnPop
                     )
                     Spacer(modifier = Modifier.width(RvSpacing.xs))
-                    Text("Share", color = Color.White)
+                    Text(stringResource(R.string.action_share), color = PaperOnPop, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -369,9 +443,11 @@ fun InfoCard(
     content: @Composable (() -> Unit)? = null
 ) {
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, InkHairline, RoundedCornerShape(RvRadius.md)),
         shape = RoundedCornerShape(RvRadius.md),
-        colors = CardDefaults.cardColors(containerColor = DarkSlate)
+        colors = CardDefaults.cardColors(containerColor = PaperRaised)
     ) {
         Column(modifier = Modifier.padding(RvSpacing.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -379,7 +455,7 @@ fun InfoCard(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = NeonOrange,
+                        tint = Pop,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(RvSpacing.sm))
@@ -388,14 +464,14 @@ fun InfoCard(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
+                        color = Ink,
                         fontWeight = FontWeight.Bold
                     )
                     if (!subtitle.isNullOrBlank()) {
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
+                            color = InkSecondary
                         )
                     }
                 }
@@ -415,8 +491,9 @@ fun InlineError(
     onRetry: (() -> Unit)? = null
 ) {
     Surface(
-        color = HazardContainer,
+        color = BrickContainer,
         shape = RoundedCornerShape(RvRadius.sm),
+        border = BorderStroke(1.dp, Brick),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
@@ -424,21 +501,21 @@ fun InlineError(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Default.Warning,
+                imageVector = RvIcons.Warning,
                 contentDescription = null,
-                tint = AlertRed,
+                tint = Brick,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(RvSpacing.sm))
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
-                color = AlertRed,
+                color = Brick,
                 modifier = Modifier.weight(1f)
             )
             if (onRetry != null) {
                 TextButton(onClick = onRetry) {
-                    Text("Retry", color = AlertRed, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.action_retry), color = Brick, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -450,7 +527,7 @@ fun EmptyState(
     title: String,
     body: String,
     modifier: Modifier = Modifier,
-    icon: ImageVector = Icons.Default.Info,
+    icon: ImageVector = RvIcons.Info,
     actionText: String? = null,
     onAction: (() -> Unit)? = null
 ) {
@@ -464,7 +541,7 @@ fun EmptyState(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = TextSecondary,
+            tint = InkSecondary,
             modifier = Modifier.size(48.dp)
         )
         Spacer(modifier = Modifier.height(RvSpacing.md))
@@ -472,23 +549,23 @@ fun EmptyState(
             text = title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = TextPrimary,
+            color = Ink,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(RvSpacing.xs))
         Text(
             text = body,
             style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
+            color = InkSecondary,
             textAlign = TextAlign.Center
         )
         if (actionText != null && onAction != null) {
             Spacer(modifier = Modifier.height(RvSpacing.md))
             Button(
                 onClick = onAction,
-                colors = ButtonDefaults.buttonColors(containerColor = NeonOrange)
+                colors = ButtonDefaults.buttonColors(containerColor = Pop)
             ) {
-                Text(actionText, color = Color.White)
+                Text(actionText, color = PaperOnPop)
             }
         }
     }
@@ -504,8 +581,109 @@ fun LoadingSkeleton(
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(RvRadius.sm))
-            .background(Gunmetal.copy(alpha = 0.5f))
+            .background(PaperSunken)
     )
+}
+
+/** Unified async screen load state for presentation UI. */
+sealed interface UiLoadState<out T> {
+    data object Loading : UiLoadState<Nothing>
+    data class Empty(
+        val title: String,
+        val body: String,
+        val icon: ImageVector = RvIcons.Info,
+        val actionText: String? = null,
+        val onAction: (() -> Unit)? = null
+    ) : UiLoadState<Nothing>
+    data class Error(
+        val message: String,
+        val onRetry: (() -> Unit)? = null
+    ) : UiLoadState<Nothing>
+    data class Content<T>(val data: T) : UiLoadState<T>
+}
+
+/**
+ * Renders unified [UiLoadState] transitions with [RvMotion.QUICK] crossfade (or [RvMotion.INSTANT]
+ * when reduce-motion is enabled).
+ */
+@Composable
+fun <T> RvStateHost(
+    state: UiLoadState<T>,
+    modifier: Modifier = Modifier,
+    loadingContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("rv_state_loading"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            LoadingSkeleton(height = 84.dp)
+            LoadingSkeleton(height = 84.dp)
+            LoadingSkeleton(height = 84.dp)
+        }
+    },
+    emptyContent: @Composable (UiLoadState.Empty) -> Unit = { empty ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(20.dp)
+                .testTag("rv_state_empty"),
+            contentAlignment = Alignment.Center
+        ) {
+            EmptyState(
+                title = empty.title,
+                body = empty.body,
+                icon = empty.icon,
+                actionText = empty.actionText,
+                onAction = empty.onAction
+            )
+        }
+    },
+    errorContent: @Composable (UiLoadState.Error) -> Unit = { err ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+                .testTag("rv_state_error"),
+            contentAlignment = Alignment.Center
+        ) {
+            InlineError(
+                message = err.message,
+                onRetry = err.onRetry
+            )
+        }
+    },
+    content: @Composable (T) -> Unit
+) {
+    val reduceMotion = rememberIsReduceMotionEnabled()
+    var lastEmpty by remember { mutableStateOf<UiLoadState.Empty?>(null) }
+    var lastError by remember { mutableStateOf<UiLoadState.Error?>(null) }
+    if (state is UiLoadState.Empty) lastEmpty = state
+    if (state is UiLoadState.Error) lastError = state
+
+    val stateKey = when (state) {
+        is UiLoadState.Loading -> 0
+        is UiLoadState.Empty -> 1
+        is UiLoadState.Error -> 2
+        is UiLoadState.Content -> 3
+    }
+
+    Crossfade(
+        targetState = stateKey,
+        animationSpec = tween(
+            durationMillis = if (reduceMotion) RvMotion.INSTANT else RvMotion.QUICK,
+            easing = RvMotion.Easing
+        ),
+        modifier = modifier
+    ) { key ->
+        when (key) {
+            0 -> loadingContent()
+            1 -> (state as? UiLoadState.Empty ?: lastEmpty)?.let { emptyContent(it) }
+            2 -> (state as? UiLoadState.Error ?: lastError)?.let { errorContent(it) }
+            else -> (state as? UiLoadState.Content<T>)?.let { content(it.data) }
+        }
+    }
 }
 
 @Composable
@@ -515,41 +693,45 @@ fun ConfirmDialog(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    dismissLabel: String = "Cancel",
+    dismissLabel: String? = null,
     destructive: Boolean = false
 ) {
+    val resolvedDismissLabel = dismissLabel ?: stringResource(R.string.action_cancel)
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (destructive) AlertRed else TextPrimary
+                color = if (destructive) Brick else Ink
             )
         },
         text = {
             Text(
                 text = body,
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary
+                color = InkSecondary
             )
         },
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (destructive) AlertRed else NeonOrange
+                    containerColor = if (destructive) Brick else Pop,
+                    contentColor = if (destructive) PaperOnBrick else PaperOnPop
                 )
             ) {
-                Text(confirmLabel, color = Color.White)
+                Text(confirmLabel, color = if (destructive) PaperOnBrick else PaperOnPop, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(dismissLabel, color = TextPrimary)
+                Text(resolvedDismissLabel, color = Ink)
             }
         },
-        containerColor = DarkSlate
+        containerColor = PaperRaised
     )
 }

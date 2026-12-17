@@ -50,7 +50,7 @@ class AudioDeviceRouterTest {
         // But actual communicationDevice is NOT matching (hardware route hasn't confirmed yet)
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
 
         // 1. setCommunicationDevice was called for AirPods (id 101)
         assertEquals(1, fakeGateway.setCommunicationDeviceCalls.size)
@@ -76,7 +76,7 @@ class AudioDeviceRouterTest {
         fakeGateway.setCommunicationDeviceReturn = true
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
         assertEquals(RouterState.CONNECTING_BT, router.routerState.value)
 
         // Hardware callback fires with matching device id 101
@@ -95,7 +95,7 @@ class AudioDeviceRouterTest {
         fakeGateway.setCommunicationDeviceReturn = true
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
         assertEquals(101, fakeGateway.setCommunicationDeviceCalls.last().id)
         assertEquals(AudioDevice.BluetoothSco("AirPods Pro"), router.requestedDevice.value)
 
@@ -121,7 +121,7 @@ class AudioDeviceRouterTest {
         fakeGateway.setCommunicationDeviceReturn = true
         fakeGateway.currentCommunicationDevice = null
 
-        router.reEvaluatePriority()
+        router.start()
 
         // Time out until fallback to Speakerphone
         router.triggerConfirmationTimeoutForTest()
@@ -142,6 +142,79 @@ class AudioDeviceRouterTest {
 
         job.cancel()
     }
+
+    @Test
+    fun `stopped router executes zero AudioManager mutations and never hijacks to speaker after 5s`() =
+        kotlinx.coroutines.test.runTest {
+            val testGateway = FakeAudioManagerGateway().apply {
+                modernRoutingSupported = true
+                availableDevices.addAll(listOf(btAirPods, speaker))
+                setCommunicationDeviceReturn = true
+                currentCommunicationDevice = null
+            }
+            val testRouter = AudioDeviceRouter(gateway = testGateway, scope = this)
+
+            // Start then stop (simulating handoff to offline mesh)
+            testRouter.start()
+            testRouter.stop()
+            testGateway.setCommunicationDeviceCalls.clear()
+            testGateway.clearCommunicationDeviceCalled = false
+            testGateway.isSpeakerphoneOn = false
+            testGateway.mode = AudioManager.MODE_IN_COMMUNICATION // owned by offline mesh
+
+            // Calling setAudioRoute or reEvaluatePriority while stopped must be a total no-op
+            testRouter.setAudioRoute("BLUETOOTH")
+            testRouter.reEvaluatePriority()
+            testScheduler.advanceTimeBy(5_000L)
+            testScheduler.runCurrent()
+
+            assertEquals("Stopped router must never call setCommunicationDevice", 0, testGateway.setCommunicationDeviceCalls.size)
+            assertFalse("Stopped router must never call clearCommunicationDevice", testGateway.clearCommunicationDeviceCalled)
+            assertFalse("Stopped router must never hijack speakerphone on timeout", testGateway.isSpeakerphoneOn)
+            assertEquals(RouterState.IDLE, testRouter.routerState.value)
+        }
+
+    @Test
+    fun `earpiece maps to Earpiece and unknown type maps to Unknown never BluetoothSco`() {
+        val earpiece = AudioDeviceDescriptor(303, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, "Phone Earpiece")
+        val unknown = AudioDeviceDescriptor(404, 9999, "Mystery Sink")
+
+        assertEquals(AudioDevice.Earpiece, router.mapDescriptorToAudioDevice(earpiece))
+        assertEquals(AudioDevice.Unknown("Mystery Sink"), router.mapDescriptorToAudioDevice(unknown))
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun `stray OS switch to earpiece while confirmed on Bluetooth is ignored and triggers re-evaluation`() =
+        kotlinx.coroutines.test.runTest {
+            val earpiece = AudioDeviceDescriptor(303, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, "Phone Earpiece")
+            val testGateway = FakeAudioManagerGateway().apply {
+                modernRoutingSupported = true
+                availableDevices.addAll(listOf(btAirPods, earpiece, speaker))
+                setCommunicationDeviceReturn = true
+                currentCommunicationDevice = btAirPods
+            }
+            val testRouter = AudioDeviceRouter(gateway = testGateway, scope = this)
+            testRouter.start()
+            assertEquals(AudioDevice.BluetoothSco("AirPods Pro"), testRouter.activeDevice.value)
+
+            val callsBefore = testGateway.setCommunicationDeviceCalls.size
+            // OS transiently switches communication device to earpiece
+            testGateway.currentCommunicationDevice = earpiece
+            testRouter.onCommunicationDeviceChanged(earpiece)
+
+            // Must NOT mislabel earpiece as BluetoothSco("Phone Earpiece")
+            assertNotEquals(AudioDevice.BluetoothSco("Phone Earpiece"), testRouter.activeDevice.value)
+
+            // Scheduled re-evaluation must run and request Bluetooth again
+            testScheduler.advanceTimeBy(1_000L)
+            testScheduler.runCurrent()
+            assertTrue(
+                "Stray OS route change should trigger re-evaluation",
+                testGateway.setCommunicationDeviceCalls.size > callsBefore
+            )
+            assertEquals(btAirPods.id, testGateway.setCommunicationDeviceCalls.last().id)
+        }
 }
 
 class FakeAudioManagerGateway : AudioManagerGateway {

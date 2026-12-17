@@ -1,5 +1,8 @@
 package com.ridervoice.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,38 +10,49 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.ridervoice.R
+import com.ridervoice.ui.components.CapChromeFontScale
+import com.ridervoice.ui.components.ConfirmDialog
+import com.ridervoice.ui.components.UpdateDialog
 import com.ridervoice.ui.theme.*
 import com.ridervoice.ui.viewmodels.AuthViewModel
 import com.ridervoice.ui.viewmodels.SettingsViewModel
 import com.ridervoice.ui.viewmodels.UpdateViewModel
-import com.ridervoice.ui.components.UpdateDialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 
 @Composable
 fun SettingsScreen(
     settingsViewModel: SettingsViewModel = hiltViewModel(),
     authViewModel: AuthViewModel = hiltViewModel(),
     updateViewModel: UpdateViewModel = hiltViewModel(),
+    meshSettingsViewModel: com.ridervoice.mesh.ui.MeshSettingsViewModel = hiltViewModel(),
     onBackClick: () -> Unit,
     onNavigateToAccount: () -> Unit = {},
-    onSignOutSuccess: () -> Unit = {}
+    onDeviceSetupClick: () -> Unit = {},
+    onSignOutSuccess: () -> Unit = {},
+    onNavigateToOfflineMeshLobby: () -> Unit = {}
 ) {
-    val settingsState by settingsViewModel.settingsState.collectAsState()
+    val settingsState by settingsViewModel.settingsState.collectAsStateWithLifecycle()
 
     var showOptionsDialog by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     var showSignOutConfirmDialog by remember { mutableStateOf(false) }
@@ -47,189 +61,310 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(GraphiteBase)
+                .background(Paper)
+                .rvTopSafeArea()
         ) {
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBackClick) {
-                    Icon(Icons.Default.ArrowBackIosNew, contentDescription = "Back", tint = TextPrimary)
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Column {
+            // Top Header matching Dashboard, History & My Squad
+            CapChromeFontScale(maxScale = 1.3f) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = "APP SETTINGS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NeonOrange,
-                        letterSpacing = 1.5.sp
-                    )
-                    Text(
-                        text = "SETTINGS",
-                        color = TextPrimary,
-                        style = MaterialTheme.typography.titleLarge
+                        text = stringResource(R.string.nav_settings),
+                        color = Ink,
+                        style = MaterialTheme.typography.displayMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).semantics { heading() }
                     )
                 }
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 80.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    SettingsSectionHeader("PROFILE")
-                    SettingsItemValue(
-                        label = "My Profile",
-                        value = "View Account",
-                        icon = Icons.Default.AccountCircle,
-                        onClick = onNavigateToAccount
-                    )
+                    SettingsGroupCard(title = stringResource(R.string.settings_section_profile)) {
+                        SettingsRowValue(
+                            label = stringResource(R.string.profile_title),
+                            value = stringResource(R.string.settings_view_account),
+                            icon = RvIcons.AccountCircle,
+                            onClick = onNavigateToAccount
+                        )
+                    }
                 }
 
                 item {
-                    SettingsSectionHeader("DISPLAY & LANGUAGE")
-                    SettingsItemToggle(
-                        label = "Dark Mode",
-                        icon = Icons.Default.DarkMode,
-                        checked = settingsState.darkTheme,
-                        onCheckedChange = { settingsViewModel.toggleDarkTheme() }
-                    )
-                    SettingsItemValue(
-                        label = "Language",
-                        value = when (settingsState.appLanguage) {
-                            "hi" -> "हिन्दी"
-                            "mr" -> "मराठी"
-                            "en" -> "English"
-                            else -> "System default"
-                        },
-                        icon = Icons.Default.Language,
-                        onClick = {
-                            showOptionsDialog = "appLanguage" to listOf("System default", "English", "हिन्दी", "मराठी")
+                    SettingsGroupCard(title = stringResource(R.string.settings_section_display)) {
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_dark_mode),
+                            icon = RvIcons.DarkMode,
+                            checked = settingsState.darkTheme,
+                            onCheckedChange = { settingsViewModel.toggleDarkTheme() }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_keep_screen_on),
+                            subtitle = stringResource(R.string.settings_keep_screen_on_desc),
+                            icon = RvIcons.LightMode,
+                            checked = settingsState.keepScreenOnDuringRide,
+                            onCheckedChange = { settingsViewModel.toggleKeepScreenOnDuringRide() }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowValue(
+                            label = stringResource(R.string.settings_language),
+                            value = when (settingsState.appLanguage) {
+                                "hi" -> stringResource(R.string.language_hi)
+                                "mr" -> stringResource(R.string.language_mr)
+                                "en" -> stringResource(R.string.language_en)
+                                else -> stringResource(R.string.language_system)
+                            },
+                            icon = RvIcons.Language,
+                            onClick = {
+                                showOptionsDialog = "appLanguage" to listOf("system", "en", "hi", "mr")
+                            }
+                        )
+                    }
+                }
+
+                item {
+                    SettingsGroupCard(title = stringResource(R.string.settings_section_audio_voice)) {
+                        SettingsRowAction(
+                            label = stringResource(R.string.settings_headset_setup_title),
+                            subtitle = stringResource(R.string.settings_headset_setup_subtitle),
+                            icon = RvIcons.HeadsetMic,
+                            onClick = onDeviceSetupClick
+                        )
+                        SettingsRowDivider()
+                        val voxDisplay = when (settingsState.voxSensitivity) {
+                            "Low" -> stringResource(R.string.settings_vox_low)
+                            "High" -> stringResource(R.string.settings_vox_high)
+                            else -> stringResource(R.string.settings_vox_medium)
                         }
-                    )
+                        SettingsRowValue(
+                            label = stringResource(R.string.settings_vox_title),
+                            value = voxDisplay,
+                            icon = RvIcons.RecordVoiceOver,
+                            onClick = { showOptionsDialog = "voxSensitivity" to listOf("Low", "Medium", "High") }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_noise_cancellation),
+                            icon = RvIcons.Hearing,
+                            checked = settingsState.noiseCancellation,
+                            onCheckedChange = { settingsViewModel.toggleNoiseCancellation() }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_hardware_ptt),
+                            icon = RvIcons.Headset,
+                            checked = settingsState.hardwarePtt,
+                            onCheckedChange = { settingsViewModel.toggleHardwarePtt() }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_hybrid_vox),
+                            icon = RvIcons.HeadsetMic,
+                            checked = settingsState.hybridVox,
+                            onCheckedChange = { settingsViewModel.toggleHybridVox() }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_voice_activation),
+                            subtitle = if (settingsState.openMic) stringResource(R.string.settings_open_mic_on) else stringResource(R.string.settings_open_mic_off),
+                            icon = RvIcons.Podcasts,
+                            checked = settingsState.openMic,
+                            onCheckedChange = { settingsViewModel.toggleOpenMic() }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_haptic_feedback),
+                            subtitle = stringResource(R.string.settings_haptic_feedback_desc),
+                            icon = RvIcons.Vibration,
+                            checked = settingsState.hapticFeedbackEnabled,
+                            onCheckedChange = { settingsViewModel.toggleHapticFeedback() }
+                        )
+                    }
                 }
 
                 item {
-                    SettingsSectionHeader("AUDIO")
-                    SettingsItemValue(
-                        label = "VOX Sensitivity",
-                        value = settingsState.voxSensitivity,
-                        icon = Icons.Default.RecordVoiceOver,
-                        onClick = { showOptionsDialog = "voxSensitivity" to listOf("Low", "Medium", "High") }
-                    )
-                    SettingsItemToggle(
-                        label = "Noise Cancellation",
-                        icon = Icons.Default.Hearing,
-                        checked = settingsState.noiseCancellation,
-                        onCheckedChange = { settingsViewModel.toggleNoiseCancellation() }
-                    )
-                    SettingsItemToggle(
-                        label = "Hardware PTT (Helmet Button)",
-                        icon = Icons.Default.Headset,
-                        checked = settingsState.hardwarePtt,
-                        onCheckedChange = { settingsViewModel.toggleHardwarePtt() }
-                    )
-                    SettingsItemToggle(
-                        label = "Hybrid VOX + PTT Mode",
-                        icon = Icons.Default.HeadsetMic,
-                        checked = settingsState.hybridVox,
-                        onCheckedChange = { settingsViewModel.toggleHybridVox() }
-                    )
+                    val volDisplay = when {
+                        settingsState.announcementVolume <= 0.60f -> stringResource(R.string.settings_ann_vol_low)
+                        settingsState.announcementVolume >= 0.95f -> stringResource(R.string.settings_ann_vol_loud)
+                        else -> stringResource(R.string.settings_ann_vol_normal)
+                    }
+                    SettingsGroupCard(title = stringResource(R.string.settings_section_announcements)) {
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_announcements_master),
+                            subtitle = stringResource(R.string.settings_announcements_master_desc),
+                            icon = RvIcons.RecordVoiceOver,
+                            checked = settingsState.announcementsEnabled,
+                            onCheckedChange = { settingsViewModel.toggleAnnouncementsEnabled() }
+                        )
+                        if (settingsState.announcementsEnabled) {
+                            SettingsRowDivider()
+                            SettingsRowValue(
+                                label = stringResource(R.string.settings_announcements_volume),
+                                value = volDisplay,
+                                icon = RvIcons.Hearing,
+                                onClick = { showOptionsDialog = "announcementVolume" to listOf("Low", "Normal", "Loud") }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_connection),
+                                icon = RvIcons.WifiTethering,
+                                checked = settingsState.announceConnection,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_CONNECTION
+                                    )
+                                }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_riders),
+                                subtitle = stringResource(R.string.settings_ann_cat_riders_desc),
+                                icon = RvIcons.Group,
+                                checked = settingsState.announceRiders,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS
+                                    )
+                                }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_navigation),
+                                icon = RvIcons.Map,
+                                checked = settingsState.announceNavigation,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_NAVIGATION
+                                    )
+                                }
+                            )
+                            SettingsRowDivider()
+                            SettingsRowToggle(
+                                label = stringResource(R.string.settings_ann_cat_system),
+                                icon = RvIcons.Headset,
+                                checked = settingsState.announceSystem,
+                                onCheckedChange = {
+                                    settingsViewModel.toggleAnnouncementCategory(
+                                        com.ridervoice.security.SecurePreferences.KEY_ANNOUNCEMENTS_CAT_SYSTEM
+                                    )
+                                }
+                            )
+                        }
+                    }
                 }
 
                 item {
-                    SettingsSectionHeader("VOICE TRANSMISSION")
-                    SettingsItemToggle(
-                        label = "Voice activation (VOX)",
-                        subtitle = if (settingsState.openMic) "Voice gate active (hands-free)" else "Push-to-Talk only",
-                        icon = Icons.Default.Podcasts,
-                        checked = settingsState.openMic,
-                        onCheckedChange = { settingsViewModel.toggleOpenMic() }
-                    )
+                    SettingsGroupCard(title = stringResource(R.string.mesh_settings_section_header).uppercase()) {
+                        SettingsRowAction(
+                            label = stringResource(R.string.mesh_settings_title),
+                            subtitle = stringResource(R.string.settings_mesh_lobby_note),
+                            icon = RvIcons.WifiTethering,
+                            onClick = onNavigateToOfflineMeshLobby
+                        )
+                    }
                 }
 
                 item {
-                    val diagStatus by settingsViewModel.diagnosticStatusText.collectAsState()
-                    SettingsSectionHeader("DIAGNOSTICS")
-                    SettingsItemToggle(
-                        label = "Share diagnostics when a host enables it",
-                        icon = Icons.Default.NetworkCheck,
-                        checked = settingsState.shareDiagnosticsWhenHostEnabled,
-                        subtitle = if (settingsState.shareDiagnosticsWhenHostEnabled) "Diagnostics shared only during diagnostics-enabled rides" else "Opted out: no diagnostics will be collected or shared",
-                        onCheckedChange = { settingsViewModel.toggleShareDiagnosticsWhenHostEnabled() }
-                    )
+                    SettingsGroupCard(title = stringResource(R.string.settings_section_diagnostics)) {
+                        SettingsRowToggle(
+                            label = stringResource(R.string.settings_share_diag_label),
+                            icon = RvIcons.NetworkCheck,
+                            checked = settingsState.shareDiagnosticsWhenHostEnabled,
+                            subtitle = if (settingsState.shareDiagnosticsWhenHostEnabled) {
+                                stringResource(R.string.settings_share_diag_on)
+                            } else {
+                                stringResource(R.string.settings_share_diag_off)
+                            },
+                            onCheckedChange = { settingsViewModel.toggleShareDiagnosticsWhenHostEnabled() }
+                        )
+                    }
                 }
 
                 item {
                     val ctx = LocalContext.current
-                    SettingsSectionHeader("SAFETY & EMERGENCY")
                     val emergencyInfo = remember(settingsState.emergencyCountry) {
                         com.ridervoice.utils.EmergencyNumbers.resolve(ctx, settingsState.emergencyCountry)
                     }
                     val currentDisplay = when (settingsState.emergencyCountry) {
-                        "IN" -> "India (112)"
-                        "US" -> "United States (911)"
-                        "GB" -> "United Kingdom (999)"
-                        "AU" -> "Australia (000)"
-                        "JP" -> "Japan (119)"
-                        "CA" -> "Canada (911)"
-                        "OTHER" -> "Other / Global (112)"
-                        null, "" -> "Auto (${emergencyInfo.countryIso ?: "112"})"
+                        "IN" -> stringResource(R.string.settings_country_in)
+                        "US" -> stringResource(R.string.settings_country_us)
+                        "GB" -> stringResource(R.string.settings_country_gb)
+                        "AU" -> stringResource(R.string.settings_country_au)
+                        "JP" -> stringResource(R.string.settings_country_jp)
+                        "CA" -> stringResource(R.string.settings_country_ca)
+                        "OTHER" -> stringResource(R.string.settings_country_other)
+                        null, "" -> stringResource(R.string.settings_country_auto_fmt, emergencyInfo.countryIso ?: "112")
                         else -> "${settingsState.emergencyCountry} (${emergencyInfo.number})"
                     }
-                    SettingsItemValue(
-                        label = "Emergency Country",
-                        value = currentDisplay,
-                        icon = Icons.Default.LocalHospital,
-                        onClick = {
-                            showOptionsDialog = "emergencyCountry" to listOf(
-                                "Auto (Device Region)",
-                                "India (112)",
-                                "United States (911)",
-                                "United Kingdom (999)",
-                                "Australia (000)",
-                                "Japan (119)",
-                                "Canada (911)",
-                                "Other / Global (112)"
-                            )
-                        }
-                    )
+                    SettingsGroupCard(title = stringResource(R.string.settings_section_safety_updates)) {
+                        SettingsRowValue(
+                            label = stringResource(R.string.settings_emergency_country),
+                            value = currentDisplay,
+                            icon = RvIcons.LocalHospital,
+                            onClick = {
+                                showOptionsDialog = "emergencyCountry" to listOf(
+                                    "Auto (Device Region)",
+                                    "India (112)",
+                                    "United States (911)",
+                                    "United Kingdom (999)",
+                                    "Australia (000)",
+                                    "Japan (119)",
+                                    "Canada (911)",
+                                    "Other / Global (112)"
+                                )
+                            }
+                        )
+                        SettingsRowDivider()
+                        SettingsRowValue(
+                            label = stringResource(R.string.settings_app_version),
+                            value = "v${updateViewModel.currentVersionName.removePrefix("v").removePrefix("V")}",
+                            icon = RvIcons.SystemUpdate,
+                            onClick = { updateViewModel.checkForUpdates(forceRefresh = true) }
+                        )
+                    }
                 }
 
                 item {
-                    SettingsSectionHeader("UPDATES")
-                    SettingsItemValue(
-                        label = "App Version",
-                        value = "v${updateViewModel.currentVersionName} • Tap to check",
-                        icon = Icons.Default.SystemUpdate,
-                        onClick = { updateViewModel.checkForUpdates() }
-                    )
-                }
-
-                item {
-                    Spacer(modifier = Modifier.height(28.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     OutlinedButton(
                         onClick = { showSignOutConfirmDialog = true },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertRed),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, AlertRed.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = BrickContainer.copy(alpha = 0.45f),
+                            contentColor = Brick
+                        ),
+                        border = BorderStroke(1.dp, Brick.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .padding(horizontal = 20.dp)
+                            .height(52.dp)
                     ) {
-                        Text("SIGN OUT", fontWeight = FontWeight.Bold)
+                        Icon(
+                            imageVector = RvIcons.Logout,
+                            contentDescription = null,
+                            tint = Brick,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_sign_out), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
         }
 
         val context = LocalContext.current
-        val updateState by updateViewModel.uiState.collectAsState()
+        val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
         UpdateDialog(
             uiState = updateState,
             onConfirmDownload = { updateViewModel.promptDownloadConfirmation(it) },
@@ -237,7 +372,7 @@ fun SettingsScreen(
             onCancelDownload = { updateViewModel.cancelDownload() },
             onInstallUpdate = { file, info -> updateViewModel.installUpdate(file, info) },
             onOpenSettings = { updateViewModel.openSettings() },
-            onRetry = { updateViewModel.checkForUpdates() },
+            onRetry = { updateViewModel.checkForUpdates(forceRefresh = true) },
             onDismiss = { updateViewModel.dismiss() },
             onOpenBrowserDownload = { url ->
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -248,52 +383,32 @@ fun SettingsScreen(
         )
 
         if (showSignOutConfirmDialog) {
-            AlertDialog(
-                onDismissRequest = { showSignOutConfirmDialog = false },
-                title = {
-                    Text(
-                        text = "SIGN OUT OF RIDERVOICE?",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary
+            ConfirmDialog(
+                title = stringResource(R.string.dialog_sign_out_title),
+                body = stringResource(R.string.dialog_sign_out_settings_body),
+                confirmLabel = stringResource(R.string.action_sign_out),
+                dismissLabel = stringResource(R.string.action_cancel),
+                destructive = true,
+                onConfirm = {
+                    showSignOutConfirmDialog = false
+                    meshSettingsViewModel.clearAllOnSignOut()
+                    authViewModel.signOut(
+                        onSignOutComplete = { onSignOutSuccess() }
                     )
                 },
-                text = {
-                    Text(
-                        text = "You will disconnect from all background voice services and will need to log back in.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showSignOutConfirmDialog = false
-                            authViewModel.signOut()
-                            onSignOutSuccess()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
-                    ) {
-                        Text("SIGN OUT", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    OutlinedButton(onClick = { showSignOutConfirmDialog = false }) {
-                        Text("CANCEL", color = TextPrimary)
-                    }
-                },
-                containerColor = DarkSlate
+                onDismiss = { showSignOutConfirmDialog = false }
             )
         }
 
         showOptionsDialog?.let { (key, options) ->
             val currentValue = when (key) {
-                "voxSensitivity"  -> settingsState.voxSensitivity
-                "appLanguage"     -> when (settingsState.appLanguage) {
-                    "hi" -> "हिन्दी"
-                    "mr" -> "मराठी"
-                    "en" -> "English"
-                    else -> "System default"
+                "voxSensitivity" -> settingsState.voxSensitivity
+                "announcementVolume" -> when {
+                    settingsState.announcementVolume <= 0.60f -> "Low"
+                    settingsState.announcementVolume >= 0.95f -> "Loud"
+                    else -> "Normal"
                 }
+                "appLanguage" -> settingsState.appLanguage
                 "emergencyCountry" -> when (settingsState.emergencyCountry) {
                     "IN" -> "India (112)"
                     "US" -> "United States (911)"
@@ -304,63 +419,97 @@ fun SettingsScreen(
                     "OTHER" -> "Other / Global (112)"
                     else -> "Auto (Device Region)"
                 }
-                else              -> ""
+                else -> ""
             }
 
             AlertDialog(
                 onDismissRequest = { showOptionsDialog = null },
+                shape = RoundedCornerShape(24.dp),
+                containerColor = PaperRaised,
                 title = {
                     Text(
                         text = when (key) {
-                            "appLanguage" -> "SELECT LANGUAGE"
-                            "emergencyCountry" -> "SELECT EMERGENCY COUNTRY"
-                            else -> "SELECT OPTION"
+                            "appLanguage" -> stringResource(R.string.settings_select_language)
+                            "emergencyCountry" -> stringResource(R.string.settings_emergency_country)
+                            "announcementVolume" -> stringResource(R.string.settings_announcements_volume)
+                            else -> stringResource(R.string.settings_vox_title)
                         },
                         style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary
+                        fontWeight = FontWeight.Bold,
+                        color = Ink
                     )
                 },
-                containerColor = DarkSlate,
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         options.forEach { option ->
                             val isSelected = option == currentValue
+                            val optionLabel = when (key) {
+                                "appLanguage" -> when (option) {
+                                    "hi" -> stringResource(R.string.language_hi)
+                                    "mr" -> stringResource(R.string.language_mr)
+                                    "en" -> stringResource(R.string.language_en)
+                                    else -> stringResource(R.string.language_system)
+                                }
+                                "voxSensitivity" -> when (option) {
+                                    "Low" -> stringResource(R.string.settings_vox_low)
+                                    "High" -> stringResource(R.string.settings_vox_high)
+                                    else -> stringResource(R.string.settings_vox_medium)
+                                }
+                                "announcementVolume" -> when (option) {
+                                    "Low" -> stringResource(R.string.settings_ann_vol_low)
+                                    "Loud" -> stringResource(R.string.settings_ann_vol_loud)
+                                    else -> stringResource(R.string.settings_ann_vol_normal)
+                                }
+                                "emergencyCountry" -> when (option) {
+                                    "India (112)" -> stringResource(R.string.settings_country_in)
+                                    "United States (911)" -> stringResource(R.string.settings_country_us)
+                                    "United Kingdom (999)" -> stringResource(R.string.settings_country_gb)
+                                    "Australia (000)" -> stringResource(R.string.settings_country_au)
+                                    "Japan (119)" -> stringResource(R.string.settings_country_jp)
+                                    "Canada (911)" -> stringResource(R.string.settings_country_ca)
+                                    "Other / Global (112)" -> stringResource(R.string.settings_country_other)
+                                    else -> stringResource(R.string.settings_country_auto_region)
+                                }
+                                else -> option
+                            }
                             Surface(
-                                color = if (isSelected) Gunmetal else Color.Transparent,
-                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) PopContainer else PaperSunken.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) Pop.copy(alpha = 0.35f) else Color.Transparent
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        if (key == "appLanguage") {
-                                            val code = when (option) {
-                                                "हिन्दी" -> "hi"
-                                                "मराठी" -> "mr"
-                                                "English" -> "en"
-                                                else -> "system"
+                                    .selectable(
+                                        selected = isSelected,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            if (key == "appLanguage") {
+                                                settingsViewModel.setAppLanguage(option)
+                                            } else {
+                                                settingsViewModel.updateSettingValue(key, option)
                                             }
-                                            settingsViewModel.setAppLanguage(code)
-                                        } else {
-                                            settingsViewModel.updateSettingValue(key, option)
+                                            showOptionsDialog = null
                                         }
-                                        showOptionsDialog = null
-                                    }
+                                    )
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = option,
-                                        color = if (isSelected) NeonOrange else TextPrimary,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontSize = 15.sp
+                                        text = optionLabel,
+                                        color = if (isSelected) Pop else Ink,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     if (isSelected) {
                                         Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Selected",
-                                            tint = TechGreen,
+                                            imageVector = RvIcons.Check,
+                                            contentDescription = stringResource(R.string.cd_selected),
+                                            tint = Pop,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -371,193 +520,283 @@ fun SettingsScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { showOptionsDialog = null }) {
-                        Text("CLOSE", color = TextSecondary)
+                        Text(stringResource(R.string.action_close), color = Ink, fontWeight = FontWeight.SemiBold)
                     }
                 }
             )
         }
 
-        val showDisclosure by settingsViewModel.showDiagnosticDisclosure.collectAsState()
+        val showDisclosure by settingsViewModel.showDiagnosticDisclosure.collectAsStateWithLifecycle()
         if (showDisclosure) {
             AlertDialog(
                 onDismissRequest = { settingsViewModel.dismissDiagnosticDisclosure() },
+                shape = RoundedCornerShape(24.dp),
+                containerColor = PaperRaised,
                 title = {
                     Text(
-                        text = "NETWORK DIAGNOSTICS",
-                        color = TextPrimary,
+                        text = stringResource(R.string.settings_diag_dialog_title),
+                        color = Ink,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "What is collected:\n" +
-                                    "• Network stats: RTT latency, packet loss %, jitter, bitrates.\n" +
-                                    "• Connection events: reconnects, health changes, mute state.\n" +
-                                    "• Rider handles: handles in active ride (no contacts or tokens).\n" +
-                                    "• Device health: battery level, thermal state, network type.\n" +
-                                    "• Location: optional (default OFF).\n\n" +
-                                    "Where it goes:\n" +
-                                    "Uploaded over HTTPS to the developer diagnostics backend and emailed as an encrypted archive to aid debugging call drops.\n\n" +
-                                    "Retention: All runs and batches are automatically purged after 30 days.",
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.settings_diag_dialog_body),
+                        color = InkSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 17.sp
+                    )
                 },
                 confirmButton = {
                     Button(
                         onClick = { settingsViewModel.confirmDiagnosticDisclosure() },
-                        colors = ButtonDefaults.buttonColors(containerColor = TechGreen),
-                        shape = RoundedCornerShape(8.dp)
+                        colors = ButtonDefaults.buttonColors(containerColor = Pop),
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("AGREE & ENABLE", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.settings_diag_agree_enable), color = PaperOnPop, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
-                    OutlinedButton(
-                        onClick = { settingsViewModel.dismissDiagnosticDisclosure() },
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("CANCEL", color = TextPrimary)
+                    TextButton(onClick = { settingsViewModel.dismissDiagnosticDisclosure() }) {
+                        Text(stringResource(R.string.action_cancel), color = Ink)
                     }
-                },
-                containerColor = DarkSlate
+                }
             )
         }
     }
 }
 
 @Composable
-fun SettingsSectionHeader(title: String) {
-    Text(
-        text = "── $title ──",
-        color = NeonOrange,
-        style = MaterialTheme.typography.labelSmall,
-        letterSpacing = 1.5.sp,
-        fontSize = 11.sp,
-        modifier = Modifier.padding(start = 20.dp, top = 28.dp, bottom = 10.dp)
+private fun SettingsGroupCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            color = InkSecondary,
+            style = MaterialTheme.typography.labelSmall,
+            letterSpacing = 0.9.sp,
+            modifier = Modifier.padding(start = 4.dp).semantics { heading() }
+        )
+        Surface(
+            color = PaperRaised,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, InkHairline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsRowDivider() {
+    Divider(
+        color = InkHairline,
+        thickness = 1.dp,
+        modifier = Modifier.padding(start = 66.dp, end = 16.dp)
     )
 }
 
 @Composable
-fun SettingsItemValue(
+private fun SettingsRowValue(
     label: String,
     value: String,
-    icon: ImageVector = Icons.Default.VolumeUp,
-    onClick: () -> Unit = {}
+    icon: ImageVector,
+    onClick: () -> Unit
 ) {
-    Surface(
-        color = DarkSlate,
-        shape = RoundedCornerShape(10.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(PaperSunken),
+            contentAlignment = Alignment.Center
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Gunmetal),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
-                }
-                Spacer(modifier = Modifier.width(14.dp))
+            Icon(icon, contentDescription = null, tint = Ink, modifier = Modifier.size(18.dp))
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            color = Ink,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            color = Pop,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            RvIcons.ChevronRight,
+            contentDescription = null,
+            tint = InkSecondary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsRowAction(
+    label: String,
+    subtitle: String? = null,
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(PaperSunken),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = Ink, modifier = Modifier.size(18.dp))
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = Ink,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = label,
-                    color = TextPrimary,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 14.sp
+                    text = subtitle,
+                    color = InkSecondary,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = value,
-                    color = NeonOrange,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
-            }
+        }
+        Icon(
+            RvIcons.ChevronRight,
+            contentDescription = null,
+            tint = InkSecondary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsRowInfo(
+    label: String,
+    subtitle: String,
+    icon: ImageVector
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(PaperSunken),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = Ink, modifier = Modifier.size(18.dp))
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = Ink,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                color = InkSecondary,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 }
 
 @Composable
-fun SettingsItemToggle(
+private fun SettingsRowToggle(
     label: String,
-    icon: ImageVector = Icons.Default.Tune,
+    icon: ImageVector,
     checked: Boolean,
+    enabled: Boolean = true,
     subtitle: String? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    val isDark = ThemeState.isDarkTheme
-
-    Surface(
-        color = DarkSlate,
-        shape = RoundedCornerShape(10.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 4.dp)
-            .clickable { onCheckedChange(!checked) }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Gunmetal),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
-                }
-                Spacer(modifier = Modifier.width(14.dp))
-                Column {
-                    Text(
-                        text = label,
-                        color = TextPrimary,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontSize = 14.sp
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = if (isDark) Color.Black else Color.White,
-                    checkedTrackColor = TechGreen,
-                    uncheckedThumbColor = TextSecondary,
-                    uncheckedTrackColor = Gunmetal
-                )
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
             )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .alpha(if (enabled) 1f else 0.45f),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(PaperSunken),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = Ink, modifier = Modifier.size(18.dp))
         }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = Ink,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = InkSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = PaperOnPop,
+                checkedTrackColor = Pop,
+                uncheckedThumbColor = InkSecondary,
+                uncheckedTrackColor = PaperSunken,
+                uncheckedBorderColor = InkHairline
+            )
+        )
     }
 }

@@ -17,10 +17,14 @@ export async function POST(request: Request) {
 
   const { error } = await supabaseAdmin
     .from("admin_settings")
-    .upsert({ id: "default", settings: payload }, { onConflict: "id" });
+    .upsert(
+      { id: "default", settings: payload, updated_at: new Date().toISOString() },
+      { onConflict: "id" }
+    );
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error("[admin api] db error:", error);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 
   return NextResponse.json({ ok: true });

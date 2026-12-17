@@ -10,12 +10,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.ridervoice.R
 import com.ridervoice.models.Participant
 import com.ridervoice.models.RiderLocation
 import com.ridervoice.ui.components.EmptyState
 import com.ridervoice.ui.components.ParticipantCard
-import com.ridervoice.ui.theme.TextSecondary
+import com.ridervoice.ui.theme.InkSecondary
+import com.ridervoice.ui.theme.rvResponsiveContentWidth
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 
 @Composable
 fun RiderList(
@@ -28,68 +35,80 @@ fun RiderList(
     currentLocation: Location?,
     modifier: Modifier = Modifier
 ) {
-    val activeParticipants = remember(participants) {
-        participants.filter { !it.isGhost }
+    val displayedParticipants = remember(participants) {
+        participants.sortedBy { it.isGhost }
     }
 
-    if (activeParticipants.isEmpty()) {
+    if (displayedParticipants.isEmpty()) {
         Box(
             modifier = modifier.fillMaxWidth().padding(vertical = 16.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "No other riders connected yet",
+                text = stringResource(R.string.room_no_other_riders),
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary
+                color = InkSecondary
             )
         }
         return
     }
 
-    LazyColumn(
+    Box(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(vertical = 4.dp)
+        contentAlignment = Alignment.TopCenter
     ) {
-        items(
-            items = activeParticipants,
-            key = { it.identity }
-        ) { participant ->
-            val isCurrentUser = (participant.identity == currentUid)
-            val isSpeaking = (activeSpeaker != null && activeSpeaker == participant.identity) ||
-                (isCurrentUser && isCurrentUserTransmitting)
-            val isParticipantHost = (isHost && isCurrentUser)
-            val rLoc = remoteLocations[participant.identity]
-
-            val distanceMeters = remember(currentLocation?.latitude, currentLocation?.longitude, rLoc?.lat, rLoc?.lng, isCurrentUser) {
-                if (isCurrentUser || rLoc == null || currentLocation == null) null else {
-                    val results = FloatArray(1)
-                    Location.distanceBetween(
-                        currentLocation.latitude,
-                        currentLocation.longitude,
-                        rLoc.lat,
-                        rLoc.lng,
-                        results
-                    )
-                    results[0]
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .rvResponsiveContentWidth()
+                .semantics {
+                    isTraversalGroup = true
+                    traversalIndex = 2f
                 }
-            }
+                .testTag("rider_list_lazy"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 4.dp)
+        ) {
+            items(
+                items = displayedParticipants,
+                key = { it.identity }
+            ) { participant ->
+                val isCurrentUser = (participant.identity == currentUid)
+                val isSpeaking = (activeSpeaker != null && activeSpeaker == participant.identity) ||
+                    (isCurrentUser && isCurrentUserTransmitting)
+                val isParticipantHost = (isHost && isCurrentUser)
+                val rLoc = remoteLocations[participant.identity]
 
-            val speedKmh = if (isCurrentUser) {
-                currentLocation?.takeIf { it.hasSpeed() }?.speed?.times(3.6f)
-            } else {
-                rLoc?.speed?.times(3.6f)
-            }
+                val distanceMeters = remember(currentLocation?.latitude, currentLocation?.longitude, rLoc?.lat, rLoc?.lng, isCurrentUser) {
+                    if (isCurrentUser || rLoc == null || currentLocation == null) null else {
+                        val results = FloatArray(1)
+                        Location.distanceBetween(
+                            currentLocation.latitude,
+                            currentLocation.longitude,
+                            rLoc.lat,
+                            rLoc.lng,
+                            results
+                        )
+                        results[0]
+                    }
+                }
 
-            ParticipantCard(
-                participant = participant,
-                isFaded = participant.isGhost,
-                isSpeaking = isSpeaking,
-                isCurrentUser = isCurrentUser,
-                isHost = isParticipantHost,
-                distanceMeters = distanceMeters,
-                speedKmh = speedKmh
-            )
+                val speedKmh = if (isCurrentUser) {
+                    currentLocation?.takeIf { it.hasSpeed() }?.speed?.times(3.6f)
+                } else {
+                    rLoc?.speed?.times(3.6f)
+                }
+
+                ParticipantCard(
+                    participant = participant,
+                    isFaded = participant.isGhost,
+                    isSpeaking = isSpeaking,
+                    isCurrentUser = isCurrentUser,
+                    isHost = isParticipantHost,
+                    distanceMeters = distanceMeters,
+                    speedKmh = speedKmh
+                )
+            }
         }
     }
 }

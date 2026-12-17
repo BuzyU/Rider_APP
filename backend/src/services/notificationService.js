@@ -64,19 +64,24 @@ class NotificationService {
         }
     }
 
-    async sendRideInvite(inviterHandle, inviteeId, roomName, senderCallsign = null) {
+    async sendRideInvite(inviterHandle, inviteeId, roomName, senderCallsign = null, inviteId = null, roomId = null) {
         const displayName = senderCallsign || inviterHandle
+        // Data-only high-priority FCM message so Android FcmService.onMessageReceived()
+        // ALWAYS runs in foreground, background, and killed states to update the live inbox
+        // and display a localized local notification with deep-link PendingIntent.
         await this.sendToUser(inviteeId, {
-            notification: {
-                title: 'Ride invite',
-                body: `${displayName} invited you to join ${roomName}`
-            },
             data: {
                 type: 'RIDE_INVITE',
+                title: 'Ride invite',
+                body: `${displayName} invited you to join ${roomName}`,
                 inviterHandle: String(inviterHandle),
+                senderCallsign: String(displayName),
                 senderName: String(displayName),
                 callsign: String(displayName),
                 roomName: String(roomName),
+                convoyName: String(roomName),
+                ...(roomId ? { roomId: String(roomId) } : {}),
+                ...(inviteId ? { inviteId: String(inviteId) } : {}),
                 channelId: 'CHANNEL_CONVOY'
             },
             android: {
@@ -85,15 +90,38 @@ class NotificationService {
         })
     }
 
-    async sendInviteAccepted(riderName, inviterId, roomName, riderCallsign = null) {
-        const displayName = riderCallsign || riderName
-        await this.sendToUser(inviterId, {
-            notification: {
-                title: 'Invite accepted',
-                body: `${displayName} joined ${roomName}`
+    async sendConvoyEnded(userIds, roomName, roomId = '') {
+        if (!Array.isArray(userIds) || userIds.length === 0) return { sentCount: 0 }
+        // Data-only high-priority FCM so Android FcmService.onMessageReceived() always runs
+        // in foreground, background, and killed states to clear ActiveRideRepository and notify.
+        const payload = {
+            data: {
+                type: 'CONVOY_ENDED',
+                title: 'Ride ended',
+                body: `${roomName} was ended by the host`,
+                roomId: String(roomId || ''),
+                roomName: String(roomName || ''),
+                convoyName: String(roomName || ''),
+                channelId: 'CHANNEL_CONVOY'
             },
+            android: {
+                priority: 'high'
+            }
+        }
+        await Promise.allSettled(userIds.map(uid => this.sendToUser(uid, payload)))
+    }
+
+    async sendInviteAccepted(riderName, inviterId, roomName, riderCallsign = null, extra = {}) {
+        const displayName = riderCallsign || riderName
+        // Data-only high-priority FCM so FcmService.onMessageReceived() always updates live
+        // lobby state even when the app is backgrounded/killed (WP-20).
+        await this.sendToUser(inviterId, {
             data: {
                 type: 'INVITE_ACCEPTED',
+                title: 'Invite accepted',
+                body: `${displayName} joined ${roomName}`,
+                inviteId: String(extra.inviteId || ''),
+                roomId: String(extra.roomId || ''),
                 riderName: String(displayName),
                 callsign: String(displayName),
                 roomName: String(roomName),
@@ -109,13 +137,13 @@ class NotificationService {
         if (!Array.isArray(userIds) || userIds.length === 0) {
             return { sent: false, recipientsCount: 0, delivered: 0, undeliverable: 0, reason: 'NO_RECIPIENTS' }
         }
+        // Data-only high-priority FCM so Android FcmService.onMessageReceived() always runs
+        // in background/killed states to trigger full-screen EmergencyAlertActivity + alarm sound.
         const payload = {
-            notification: {
-                title: 'EMERGENCY SOS',
-                body: `${senderName || 'A rider'} sent an emergency SOS alert!`
-            },
             data: {
                 type: 'EMERGENCY',
+                title: 'EMERGENCY SOS',
+                body: `${senderName || 'A rider'} sent an emergency SOS alert!`,
                 alertId: String(alertId || ''),
                 alertType: String(alertType),
                 lat: String(lat ?? ''),
@@ -153,6 +181,29 @@ class NotificationService {
             delivered,
             undeliverable
         }
+    }
+
+    async sendEmergencyCancelled(userIds, roomName = '', alertId = '', senderName = '', reason = 'FALSE_ALARM') {
+        if (!Array.isArray(userIds) || userIds.length === 0) {
+            return { sent: false, recipientsCount: 0 }
+        }
+        const payload = {
+            data: {
+                type: 'EMERGENCY_CANCELLED',
+                title: 'SOS Cancelled',
+                body: `${senderName || 'A rider'} marked themselves safe.`,
+                alertId: String(alertId || ''),
+                roomName: String(roomName || ''),
+                senderName: String(senderName || ''),
+                reason: String(reason || 'FALSE_ALARM'),
+                channelId: 'CHANNEL_EMERGENCY'
+            },
+            android: {
+                priority: 'high'
+            }
+        }
+        await Promise.allSettled(userIds.map(uid => this.sendToUser(uid, payload)))
+        return { sent: true, recipientsCount: userIds.length }
     }
 }
 

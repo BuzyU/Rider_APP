@@ -1,6 +1,7 @@
 const express = require('express')
 const router = express.Router()
 const prisma = require('../db')
+const notificationService = require('../services/notificationService')
 
 router.post('/request', async (req, res, next) => {
     const requesterId = req.user.uid
@@ -47,19 +48,45 @@ router.post('/request', async (req, res, next) => {
         })
 
         if (existing) {
-            if (existing.status !== 'ACCEPTED') {
-                const updated = await prisma.friendship.update({
-                    where: { id: existing.id },
-                    data: { status: 'ACCEPTED' }
-                })
-                return res.status(200).json(updated)
+            if (existing.status === 'BLOCKED') {
+                return res.status(403).json({ error: 'Cannot send friend request to this user', code: 'USER_BLOCKED' })
             }
-            return res.status(200).json(existing)
+            if (existing.status === 'ACCEPTED') {
+                return res.status(200).json(existing)
+            }
+            if (existing.status === 'PENDING') {
+                if (existing.requesterId === requesterId) {
+                    return res.status(200).json(existing)
+                }
+                return res.status(409).json({
+                    error: 'An incoming friend request from this rider is already pending',
+                    code: 'INCOMING_REQUEST_PENDING',
+                    request: existing
+                })
+            }
+            return res.status(409).json({ error: `Cannot send request while status is ${existing.status}` })
         }
 
         const request = await prisma.friendship.create({
-            data: { requesterId, addresseeId: targetId, status: 'ACCEPTED' }
+            data: { requesterId, addresseeId: targetId, status: 'PENDING' }
         })
+
+        const requesterProfile = await prisma.user.findUnique({
+            where: { id: requesterId },
+            select: { handle: true, displayName: true }
+        }).catch(() => null)
+        notificationService.sendToUser(targetId, {
+            data: {
+                type: 'FRIEND_REQUEST',
+                requestId: String(request.id),
+                requesterId: String(requesterId),
+                senderHandle: String(requesterProfile?.handle || requesterProfile?.displayName || 'A rider'),
+                senderName: String(requesterProfile?.displayName || requesterProfile?.handle || 'A rider'),
+                channelId: 'CHANNEL_SQUAD'
+            },
+            android: { priority: 'high' }
+        }).catch(() => {})
+
         res.status(201).json(request)
     } catch (error) {
         next(error)
@@ -91,7 +118,120 @@ router.post('/accept', async (req, res, next) => {
             where: { requesterId_addresseeId: { requesterId, addresseeId } },
             data: { status: 'ACCEPTED' }
         })
+
+        const accepter = await prisma.user.findUnique({
+            where: { id: addresseeId },
+            select: { handle: true, displayName: true }
+        }).catch(() => null)
+        notificationService.sendToUser(requesterId, {
+            data: {
+                type: 'FRIEND_ACCEPTED',
+                addresseeId: String(addresseeId),
+                handle: String(accepter?.handle || accepter?.displayName || ''),
+                channelId: 'CHANNEL_SQUAD'
+            },
+            android: { priority: 'high' }
+        }).catch(() => {})
+
         res.json(updated)
+    } catch (error) {
+        next(error)
+    }
+})
+
+router.post('/decline', async (req, res, next) => {
+    const addresseeId = req.user.uid
+    const { requesterId, requestId } = req.body || {}
+
+    if (!requesterId && !requestId) {
+        return res.status(400).json({ error: 'requesterId or requestId is required' })
+    }
+
+    try {
+        const friendship = requestId
+            ? await prisma.friendship.findUnique({
+                where: { id: requestId },
+                select: { id: true, requesterId: true, addresseeId: true, status: true }
+            })
+            : await prisma.friendship.findUnique({
+                where: { requesterId_addresseeId: { requesterId, addresseeId } },
+                select: { id: true, requesterId: true, addresseeId: true, status: true }
+            })
+
+        if (!friendship) {
+            return res.status(404).json({ error: 'Friend request not found' })
+        }
+        if (friendship.addresseeId !== addresseeId) {
+            return res.status(403).json({ error: 'Forbidden' })
+        }
+        if (friendship.status !== 'PENDING') {
+            return res.status(409).json({ error: `Request is already ${friendship.status}` })
+        }
+
+        await prisma.friendship.delete({ where: { id: friendship.id } })
+
+        const decliner = await prisma.user.findUnique({
+            where: { id: addresseeId },
+            select: { handle: true, displayName: true }
+        }).catch(() => null)
+        notificationService.sendToUser(friendship.requesterId, {
+            data: {
+                type: 'FRIEND_DECLINED',
+                addresseeId: String(addresseeId),
+                handle: String(decliner?.handle || decliner?.displayName || ''),
+                channelId: 'CHANNEL_SQUAD'
+            },
+            android: { priority: 'high' }
+        }).catch(() => {})
+
+        res.json({ success: true, declined: true, id: friendship.id })
+    } catch (error) {
+        next(error)
+    }
+})
+
+router.get('/sent', async (req, res, next) => {
+    try {
+        const requests = await prisma.friendship.findMany({
+            where: { requesterId: req.user.uid, status: 'PENDING' },
+            select: {
+                id: true,
+                requesterId: true,
+                addresseeId: true,
+                status: true,
+                createdAt: true,
+                addressee: { select: { id: true, handle: true, displayName: true, bikeModel: true } }
+            },
+            orderBy: { createdAt: 'desc' }
+        })
+        res.json(requests)
+    } catch (error) {
+        next(error)
+    }
+})
+
+router.delete('/request/:requestId', async (req, res, next) => {
+    const userId = req.user.uid
+    const { requestId } = req.params
+
+    try {
+        const friendship = await prisma.friendship.findUnique({
+            where: { id: requestId },
+            select: { id: true, requesterId: true, addresseeId: true, status: true }
+        })
+
+        if (!friendship) {
+            return res.status(404).json({ error: 'Friend request not found' })
+        }
+        if (friendship.requesterId !== userId && friendship.addresseeId !== userId) {
+            return res.status(403).json({ error: 'Forbidden' })
+        }
+        if (friendship.status !== 'PENDING') {
+            return res.status(409).json({ error: `Cannot cancel request in status ${friendship.status}` })
+        }
+
+        await prisma.friendship.delete({ where: { id: friendship.id } })
+        res.json({ success: true, id: friendship.id })
     } catch (error) {
         next(error)
     }

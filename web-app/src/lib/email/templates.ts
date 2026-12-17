@@ -4,16 +4,27 @@ export interface TesterEmailData {
   version?: string;
 }
 
+export function escapeHtml(raw: string): string {
+  return String(raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function buildTesterWelcomeEmail(data: TesterEmailData): { subject: string; html: string; text: string } {
-  const firstName = data.name.trim().split(' ')[0] || 'Rider';
+  const rawFirstName = data.name.trim().split(/\s+/)[0] || 'Rider';
+  const safeFirstName = escapeHtml(rawFirstName);
   const subject = `You're on the RiderVoice Priority Waiting List`;
+  const safeSubject = escapeHtml(subject);
 
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${subject}</title>
+  <title>${safeSubject}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; color: #1d1d1f; line-height: 1.6;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f5f5f7; padding: 40px 16px;">
@@ -53,7 +64,7 @@ export function buildTesterWelcomeEmail(data: TesterEmailData): { subject: strin
           <tr>
             <td style="padding: 32px 40px;">
               <h2 style="margin: 0 0 16px 0; font-size: 22px; font-weight: 600; color: #1d1d1f; letter-spacing: -0.3px;">
-                Welcome to the convoy, ${firstName}!
+                Welcome to the convoy, ${safeFirstName}!
               </h2>
               <p style="margin: 0 0 18px 0; font-size: 15px; color: #4b4b50; line-height: 1.6;">
                 Thank you for applying to test RiderVoice. Your application has been received and your spot is confirmed on our priority waiting list.
@@ -125,7 +136,7 @@ export function buildTesterWelcomeEmail(data: TesterEmailData): { subject: strin
 </body>
 </html>`;
 
-  const text = `Welcome to the Convoy, ${firstName}!
+  const text = `Welcome to the Convoy, ${rawFirstName}!
 
 Thank you for applying to test RiderVoice. Your application has been received and your spot is confirmed on our priority waiting list.
 
@@ -145,13 +156,15 @@ No spam, ever. Just launch and priority access updates.
 
 export function buildWaitlistWelcomeEmail(email: string): { subject: string; html: string; text: string } {
   const subject = `You're on the list — RiderVoice Priority Waitlist`;
+  const safeSubject = escapeHtml(subject);
+  const safeEmail = escapeHtml(email);
 
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${subject}</title>
+  <title>${safeSubject}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; color: #1d1d1f; line-height: 1.6;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f5f5f7; padding: 40px 16px;">
@@ -185,7 +198,7 @@ export function buildWaitlistWelcomeEmail(email: string): { subject: string; htm
                 You&apos;re in. Keep an eye on your inbox.
               </h2>
               <p style="margin: 0 0 20px 0; font-size: 15px; color: #4b4b50; line-height: 1.6;">
-                Thanks for joining the RiderVoice waitlist (${email}). Your spot is reserved on our priority rollout list.
+                Thanks for joining the RiderVoice waitlist (${safeEmail}). Your spot is reserved on our priority rollout list.
               </p>
               <p style="margin: 0 0 24px 0; font-size: 15px; color: #4b4b50; line-height: 1.6;">
                 We are actively testing group comms with selected rider convoys. As soon as the next wave of invitations opens, we will send an access notification directly to your inbox.

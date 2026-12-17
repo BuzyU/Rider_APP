@@ -25,9 +25,21 @@ model User {
   receivedInvites        RideInvite[]  @relation("Invitee")
   deviceTokens           DeviceToken[]
   rides                  RideSession[]
+  expenseGroups          ExpenseGroup[]
   alerts                 EmergencyAlert[] @relation("AlertSender")
   ownedRooms             Room[]        @relation("RoomOwner")
   createRequests         RideCreateRequest[]
+}
+
+model ExpenseGroup {
+  ownerId   String
+  id        String   @db.Uuid
+  revision  String   @db.Uuid
+  payload   Json
+  updatedAt DateTime @default(now()) @updatedAt
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, id])
 }
 
 model DeviceToken {
@@ -80,6 +92,8 @@ model Room {
   startedAt          DateTime?
   endedAt            DateTime?
   joinCode           String?
+  offlineBackupCode  String?
+  offlineMeshEnabled Boolean      @default(true)
   // Phase 1.5: optional ride metadata
   origin             String?
   destination        String?
@@ -142,9 +156,12 @@ model RideInvite {
   roomId      String
   inviterId   String
   inviteeId   String
-  status      InviteStatus  @default(PENDING)
-  source      InviteSource  @default(HOST_INVITE)
-  createdAt   DateTime      @default(now())
+  status                 InviteStatus  @default(PENDING)
+  source                 InviteSource  @default(HOST_INVITE)
+  offlineConfigStatus    String?
+  offlineConfigUpdatedAt DateTime?
+  lastLobbyPollAt        DateTime?
+  createdAt              DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
   room        Room @relation(fields: [roomId], references: [id])
@@ -199,11 +216,13 @@ model EmergencyAlert {
   lng        Float?
   recipients String[]
   status     String   @default("SENT")
+  clientAlertId String?
   createdAt  DateTime @default(now())
 
   sender     User     @relation("AlertSender", fields: [senderId], references: [id])
   room       Room     @relation(fields: [roomId], references: [id])
 
+  @@unique([senderId, clientAlertId])
   @@index([roomName, senderId])
   @@index([senderId])
 }
@@ -220,7 +239,7 @@ model admin_settings {
 }
 
 model Waitlist {
-  id        String   @id @default(uuid())
+  id        String   @id @default(dbgenerated("(gen_random_uuid())::text"))
   email     String   @unique
   createdAt DateTime @default(now())
 
@@ -229,9 +248,9 @@ model Waitlist {
 }
 
 model TesterApplication {
-  id              String   @id @default(uuid())
+  id              String   @id @default(dbgenerated("(gen_random_uuid())::text"))
   name            String
-  email           String
+  email           String   @unique
   phone           String?
   deviceModel     String?  @map("device_model")
   motorcycleModel String?  @map("motorcycle_model")

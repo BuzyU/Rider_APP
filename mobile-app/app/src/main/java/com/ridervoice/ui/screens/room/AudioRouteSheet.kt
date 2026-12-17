@@ -41,6 +41,17 @@ fun AudioRouteSheet(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 AudioRouteOption(
+                    title = "Auto (Recommended)",
+                    subtitle = "Automatically prefer Bluetooth, Wired, then Speaker",
+                    icon = Icons.Default.VolumeUp,
+                    tint = ElectricCyan,
+                    onClick = {
+                        onSelectRoute("AUTO")
+                        onDismiss()
+                    }
+                )
+
+                AudioRouteOption(
                     title = "Bluetooth Headset / Intercom",
                     subtitle = "Cardo, Sena, AirPods, Helmet kit",
                     icon = Icons.Default.Bluetooth,
@@ -63,8 +74,8 @@ fun AudioRouteSheet(
                 )
 
                 AudioRouteOption(
-                    title = "Phone Earpiece / Wired",
-                    subtitle = "Handset receiver or 3.5mm wired headset",
+                    title = "Wired / USB-C Headset",
+                    subtitle = "3.5mm headphones or USB-C audio adapter",
                     icon = Icons.Default.PhoneInTalk,
                     tint = TextSecondary,
                     onClick = {

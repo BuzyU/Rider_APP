@@ -7,7 +7,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.MediaType.Companion.toMediaType
@@ -56,6 +58,7 @@ class LobbyViewModelTest {
         }
 
         var startRideCalls = 0
+        var lastStartRideRequest: StartRideRequest? = null
         override suspend fun startRide(roomName: String): Response<StartRideResponse> {
             startRideCalls++
             return Response.success(
@@ -67,6 +70,32 @@ class LobbyViewModelTest {
                     livekitUrl = "wss://livekit.test"
                 )
             )
+        }
+
+        override suspend fun startRide(roomName: String, body: StartRideRequest): Response<StartRideResponse> {
+            startRideCalls++
+            lastStartRideRequest = body
+            return Response.success(
+                StartRideResponse(
+                    token = "token-123",
+                    roomName = roomName,
+                    roomId = roomName,
+                    lkRoomName = "lk-$roomName",
+                    livekitUrl = "wss://livekit.test"
+                )
+            )
+        }
+
+        var reportedConfigs = mutableListOf<Pair<String, OfflineConfigRequest>>()
+        override suspend fun reportOfflineConfig(roomName: String, body: OfflineConfigRequest): Response<Map<String, Any>> {
+            reportedConfigs.add(roomName to body)
+            return Response.success(mapOf("ok" to true))
+        }
+
+        var toggledOfflineMesh = mutableListOf<Pair<String, ToggleOfflineMeshRequest>>()
+        override suspend fun toggleOfflineMesh(roomName: String, body: ToggleOfflineMeshRequest): Response<Map<String, Any>> {
+            toggledOfflineMesh.add(roomName to body)
+            return Response.success(mapOf("ok" to true))
         }
 
         var removeRiderCalls = 0
@@ -108,6 +137,7 @@ class LobbyViewModelTest {
         override suspend fun acceptRideInvite(id: String): Response<StartRideResponse> = throw NotImplementedError()
         override suspend fun getAppConfig(): Response<AppConfigResponse> = throw NotImplementedError()
         override suspend fun deleteFcmToken(token: String?): Response<Any> = throw NotImplementedError()
+        override suspend fun deleteAccount(): Response<Any> = throw NotImplementedError()
     }
 
     private fun jsonError(code: Int, body: String): Response<LobbyStatus> {
@@ -213,6 +243,7 @@ class LobbyViewModelTest {
         assertEquals(LobbyViewModel.Terminal.ENDED, (state as LobbyLoadState.Terminal).terminal)
         assertEquals(LobbyViewModel.Terminal.ENDED, vm.terminal.value)
         assertEquals(1, api.statusCalls)
+        vm.stopPolling()
     }
 
     @Test
@@ -229,6 +260,7 @@ class LobbyViewModelTest {
         assertTrue("State must be Terminal, was $state", state is LobbyLoadState.Terminal)
         assertEquals(LobbyViewModel.Terminal.REMOVED, (state as LobbyLoadState.Terminal).terminal)
         assertEquals(1, api.statusCalls)
+        vm.stopPolling()
     }
 
     @Test
@@ -245,6 +277,7 @@ class LobbyViewModelTest {
         assertTrue("State must be Terminal, was $state", state is LobbyLoadState.Terminal)
         assertEquals(LobbyViewModel.Terminal.NOT_FOUND, (state as LobbyLoadState.Terminal).terminal)
         assertEquals(1, api.statusCalls)
+        vm.stopPolling()
     }
 
     @Test
@@ -293,5 +326,195 @@ class LobbyViewModelTest {
         assertEquals("room-retry-success", (state as LobbyLoadState.Ready).status.roomId)
         assertEquals(6, api.statusCalls)
         vm.stopPolling()
+    }
+
+    @Test
+    fun whenOfflineBackupCodeReceived_provisionsHolderAndReportsReady() = runTest(testDispatcher) {
+        val api = FakeApiService()
+        api.defaultStatusResponse = {
+            Response.success(
+                LobbyStatus(
+                    roomId = "room-offline-1",
+                    convoyName = "Ride",
+                    offlineBackupCode = "ABCDEFGH23456789",
+                    offlineMeshEnabled = true
+                )
+            )
+        }
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        val sessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(kdfIterations = 1)
+        val vm = LobbyViewModel(api, repo, sessionHolder).apply { kdfDispatcher = testDispatcher }
+
+        vm.startPolling("room-offline-1")
+        advanceTimeBy(100)
+
+        // Session should be provisioned
+        val session = sessionHolder.getBackup()
+        assertNotNull("Session must be provisioned from backup code", session)
+        assertEquals("ABCDEFGH23456789", session?.pairingCode?.replace("-", "")?.uppercase())
+
+        // Ready status reported
+        assertTrue("Must report READY to backend", api.reportedConfigs.any { it.second.status == "READY" })
+        vm.stopPolling()
+    }
+
+    @Test
+    fun whenStartRideWithAllowSolo_passesRequestToApi() = runTest(testDispatcher) {
+        val api = FakeApiService()
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        val vm = LobbyViewModel(api, repo)
+
+        var started = false
+        vm.startRide("room-solo", allowSolo = true) {
+            started = true
+        }
+        advanceTimeBy(100)
+
+        assertTrue(started)
+        assertEquals(1, api.startRideCalls)
+        assertEquals(true, api.lastStartRideRequest?.allowSolo)
+        vm.stopPolling()
+    }
+
+    @Test
+    fun whenOfflineMeshDisabled_reportsOptedOut() = runTest(testDispatcher) {
+        val api = FakeApiService()
+        api.defaultStatusResponse = {
+            Response.success(
+                LobbyStatus(
+                    roomId = "room-opt-out",
+                    convoyName = "Ride",
+                    offlineMeshEnabled = false
+                )
+            )
+        }
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        val vm = LobbyViewModel(api, repo)
+
+        vm.startPolling("room-opt-out")
+        advanceTimeBy(100)
+
+        assertTrue("Must report OPTED_OUT when offline mesh is disabled", api.reportedConfigs.any { it.second.status == "OPTED_OUT" })
+        vm.stopPolling()
+    }
+
+    @Test
+    fun whenSwitchingRooms_purgesPreviousRoomOfflineSession() = runTest(testDispatcher) {
+        val api = FakeApiService()
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        val sessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(kdfIterations = 1)
+        val vm = LobbyViewModel(api, repo, sessionHolder).apply { kdfDispatcher = testDispatcher }
+
+        // Given Room A with provisioned backup
+        repo.enterLobby(roomId = "room-A", name = "Room A", isHost = false)
+        sessionHolder.provisionFromBackupCode("ABCD1234EFGH5678")
+        assertNotNull(sessionHolder.getBackup())
+
+        // When switching to Room B
+        vm.startPolling("room-B")
+        advanceTimeBy(100)
+
+        // Then prior room's session must be purged
+        assertNull("Prior room session must be purged on room switch WP-129", sessionHolder.getBackup())
+        vm.stopPolling()
+    }
+
+    @Test
+    fun leaveRoom_resetsOfflineConfigCoordinatorAndClearsSession() = runTest(testDispatcher) {
+        val api = FakeApiService()
+        api.defaultStatusResponse = {
+            Response.success(
+                LobbyStatus(
+                    roomId = "room-leave-1",
+                    convoyName = "Ride Leave",
+                    offlineBackupCode = "ABCDEFGH23456789",
+                    offlineMeshEnabled = true
+                )
+            )
+        }
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        val sessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(kdfIterations = 1)
+        val coordinator = com.ridervoice.mesh.offline.OfflineConfigCoordinator(
+            sessionHolder = sessionHolder,
+            deviceCapabilityChecker = object : com.ridervoice.mesh.offline.DeviceCapabilityChecker { override fun hasMeshNetworkingCapability() = true },
+            permissionChecker = object : com.ridervoice.mesh.offline.PermissionChecker { override fun hasRecordAudioPermission() = true },
+            batteryOptimizationChecker = object : com.ridervoice.mesh.offline.BatteryOptimizationChecker { override fun isIgnoringBatteryOptimizations() = true },
+            transportReadinessChecker = object : com.ridervoice.mesh.offline.TransportReadinessChecker { override fun canBindMeshTransport() = true },
+            dispatcher = testDispatcher
+        )
+        val vm = LobbyViewModel(api, repo, sessionHolder, coordinator).apply { kdfDispatcher = testDispatcher }
+
+        vm.startPolling("room-leave-1")
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(com.ridervoice.mesh.offline.OfflineConfigStatus.READY, vm.offlineConfigState.value.status)
+        assertNotNull(sessionHolder.getBackup())
+
+        var leftCalled = false
+        vm.leaveRoom("room-leave-1") { leftCalled = true }
+        advanceTimeBy(100)
+        runCurrent()
+        vm.stopPolling()
+        advanceUntilIdle()
+
+        assertTrue(leftCalled)
+        assertEquals(1, api.leaveLobbyCalls)
+        assertEquals(com.ridervoice.mesh.offline.OfflineConfigStatus.NOT_STARTED, vm.offlineConfigState.value.status)
+        assertNull(sessionHolder.getBackup())
+        assertNull(repo.state.value)
+    }
+
+    @Test
+    fun retryChainLink_retriesPermissionsStepWhenConfigWasNeedsPermission() = runTest(testDispatcher) {
+        val api = FakeApiService()
+        api.defaultStatusResponse = {
+            Response.success(
+                LobbyStatus(
+                    roomId = "room-perm-1",
+                    convoyName = "Ride Perm",
+                    isHost = true,
+                    offlineBackupCode = "ABCDEFGH23456789",
+                    offlineMeshEnabled = true
+                )
+            )
+        }
+        val repo = ActiveRideRepository(prefs = null, api = api)
+        val sessionHolder = com.ridervoice.mesh.session.OfflineSessionHolder(kdfIterations = 1)
+        var chainPermGranted = false
+        val coordinator = com.ridervoice.mesh.offline.OfflineConfigCoordinator(
+            sessionHolder = sessionHolder,
+            deviceCapabilityChecker = object : com.ridervoice.mesh.offline.DeviceCapabilityChecker {
+                override fun hasMeshNetworkingCapability() = true
+                override fun hasBleChainCapability() = true
+            },
+            permissionChecker = com.ridervoice.mesh.offline.DefaultPermissionChecker(
+                checkAudio = { true },
+                checkWifiAware = { chainPermGranted },
+                checkBleChain = { chainPermGranted }
+            ),
+            batteryOptimizationChecker = object : com.ridervoice.mesh.offline.BatteryOptimizationChecker {
+                override fun isIgnoringBatteryOptimizations() = true
+            },
+            transportReadinessChecker = object : com.ridervoice.mesh.offline.TransportReadinessChecker {
+                override fun canBindMeshTransport() = true
+            },
+            dispatcher = testDispatcher
+        )
+        val vm = LobbyViewModel(api, repo, sessionHolder, coordinator).apply { kdfDispatcher = testDispatcher }
+
+        vm.startPolling("room-perm-1")
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(com.ridervoice.mesh.offline.OfflineConfigStatus.NEEDS_PERMISSION, vm.offlineConfigState.value.status)
+
+        // Grant runtime permission and trigger retryChainLink (same callback LobbyScreen invokes)
+        chainPermGranted = true
+        vm.retryChainLink()
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(com.ridervoice.mesh.offline.OfflineConfigStatus.READY, vm.offlineConfigState.value.status)
+        assertEquals(com.ridervoice.mesh.offline.RiderLinkLevel.AUTO_BLE_CHAIN, vm.offlineConfigState.value.linkLevel)
+        vm.stopPolling()
+        advanceUntilIdle()
     }
 }

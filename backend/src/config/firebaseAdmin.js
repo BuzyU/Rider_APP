@@ -1,3 +1,4 @@
+const fs = require('fs')
 const admin = require('firebase-admin')
 
 let serviceAccount = null
@@ -8,10 +9,17 @@ if (process.env.FIREBASE_SERVICE_ACCOUNT) {
     } catch (e) {
         throw new Error(`[FirebaseAdmin] Failed to parse FIREBASE_SERVICE_ACCOUNT JSON: ${e.message}`)
     }
+} else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    try {
+        const raw = fs.readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS, 'utf8')
+        serviceAccount = JSON.parse(raw)
+    } catch (e) {
+        throw new Error(`[FirebaseAdmin] Failed to load GOOGLE_APPLICATION_CREDENTIALS (${process.env.GOOGLE_APPLICATION_CREDENTIALS}): ${e.message}`)
+    }
 } else {
     try {
         serviceAccount = require('../../riderapp-5ce68-firebase-adminsdk-fbsvc-7c77e002fa.json')
-    } catch (e) {
+    } catch (_) {
     }
 }
 

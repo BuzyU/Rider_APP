@@ -8,9 +8,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import java.util.Locale
+import com.ridervoice.ui.theme.RvDateFormat
+import com.ridervoice.data.RecordedTrack
+import com.ridervoice.network.privateRecords
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import retrofit2.Retrofit
+
+enum class TrackStatus { BUSY, SAVED, RESTORED, MISSING, FAILED }
 
 data class RideStatsState(
     val totalDistance: String = "0.0",
@@ -19,32 +29,125 @@ data class RideStatsState(
     val topSpeed: String = "0",
     val speedDataPoints: List<Float> = listOf(0f, 28f, 45f, 64f, 88f, 76f, 95f, 68f, 42f, 0f),
     val elevationDataPoints: List<Float> = listOf(620f, 680f, 740f, 890f, 1120f, 1340f, 1420f, 1280f, 950f, 650f),
-    val totalRidesCount: Int = 0
+    val totalRidesCount: Int = 0,
+    val nextCursor: String? = null,
+    val loadingOlder: Boolean = false,
+    val olderFailed: Boolean = false,
+    val sessions: List<com.ridervoice.data.local.entities.RideSessionEntity> = emptyList()
 )
 
 @HiltViewModel
 class RideStatsViewModel @Inject constructor(
     private val rideDao: RideDao,
-    private val apiService: com.ridervoice.network.ApiService
+    private val apiService: com.ridervoice.network.ApiService,
+    retrofit: Retrofit? = null
 ) : ViewModel() {
+    private val records by lazy { retrofit?.privateRecords() }
 
     private val _uiState = MutableStateFlow(RideStatsState())
     val uiState: StateFlow<RideStatsState> = _uiState.asStateFlow()
+
+    data class ReplayData(
+        val sessionId: String,
+        val session: com.ridervoice.data.local.entities.RideSessionEntity? = null,
+        val waypoints: List<com.ridervoice.data.local.entities.RawWaypointEntity> = emptyList(),
+        val events: List<com.ridervoice.data.local.entities.ConvoyEventEntity> = emptyList(),
+        val errorMessage: String? = null,
+        val trackStatus: TrackStatus? = null
+    )
+
+    private val _replayData = MutableStateFlow<ReplayData?>(null)
+    val replayData: StateFlow<ReplayData?> = _replayData.asStateFlow()
+
+    private val _latestSessionId = MutableStateFlow<String?>(null)
+    val latestSessionId: StateFlow<String?> = _latestSessionId.asStateFlow()
+
+    fun loadReplay(requestedRideId: String) {
+        viewModelScope.launch {
+            val targetId = if (requestedRideId == "latest" || requestedRideId.isBlank()) {
+                _latestSessionId.value ?: runCatching {
+                    rideDao.getAllSessions().first().firstOrNull()?.id
+                }.getOrNull() ?: run {
+                    _replayData.value = ReplayData(
+                        sessionId = "",
+                        session = null,
+                        waypoints = emptyList(),
+                        events = emptyList(),
+                        errorMessage = "No recorded rides available yet"
+                    )
+                    return@launch
+                }
+            } else {
+                requestedRideId
+            }
+            val sessionResult = runCatching { rideDao.getSessionById(targetId) }
+            val wptsResult = runCatching { rideDao.getWaypointsForSession(targetId) }
+            val evtsResult = runCatching { rideDao.getEventsForSession(targetId) }
+
+            val firstError = sessionResult.exceptionOrNull()
+                ?: wptsResult.exceptionOrNull()
+                ?: evtsResult.exceptionOrNull()
+
+            _replayData.value = ReplayData(
+                sessionId = targetId,
+                session = sessionResult.getOrNull(),
+                waypoints = wptsResult.getOrDefault(emptyList()),
+                events = evtsResult.getOrDefault(emptyList()),
+                errorMessage = firstError?.let { it.localizedMessage ?: it.message ?: "Failed to load ride replay" }
+            )
+        }
+    }
+
+    // Explicit action on a completed ride only. Opening history never uploads GPS points.
+    fun transferTrack() {
+        val current = _replayData.value ?: return
+        if (current.session?.endTime == null || current.trackStatus == TrackStatus.BUSY) return
+        val api = records ?: return
+        _replayData.value = current.copy(trackStatus = TrackStatus.BUSY)
+        viewModelScope.launch {
+            val id = current.sessionId
+            val result = try {
+                if (current.waypoints.size >= 2) {
+                    val track = withContext(Dispatchers.Default) { RecordedTrack.encode(current.waypoints) }
+                    val response = api.backUpTrack(id, track)
+                    current.copy(trackStatus = if (response.isSuccessful) TrackStatus.SAVED else TrackStatus.FAILED)
+                } else {
+                    val response = api.track(id)
+                    if (response.code() == 404) current.copy(trackStatus = TrackStatus.MISSING)
+                    else {
+                        val points = withContext(Dispatchers.Default) {
+                            RecordedTrack.decode(id, requireNotNull(response.body()))
+                        }
+                        check(rideDao.getSessionById(id)?.endTime != null)
+                        rideDao.insertWaypoints(points)
+                        current.copy(waypoints = points, trackStatus = TrackStatus.RESTORED)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                current.copy(trackStatus = TrackStatus.FAILED)
+            }
+            if (_replayData.value?.sessionId == id) _replayData.value = result
+        }
+    }
 
     init {
         viewModelScope.launch {
             val maxSpeedMps = rideDao.getAllTimeMaxSpeed() ?: 0f
             val topSpeedKmh = maxSpeedMps * 3.6f
-            val topSpeedStr = String.format(Locale.US, "%.0f", topSpeedKmh)
+            val appLocale = Locale.getDefault()
+            val topSpeedStr = RvDateFormat.formatDecimal(topSpeedKmh, 0, appLocale)
 
             rideDao.getAllSessions().collectLatest { sessions ->
+                _latestSessionId.value = sessions.firstOrNull()?.id
                 var totalDistMeters = 0f
                 var totalDurationSec = 0L
 
                 for (session in sessions) {
                     totalDistMeters += session.totalDistanceMeters
-                    val end = session.endTime ?: System.currentTimeMillis()
-                    totalDurationSec += (end - session.startTime) / 1000
+                    val end = session.endTime ?: session.startTime
+                    totalDurationSec += ((end - session.startTime) / 1000L).coerceAtLeast(0L)
                 }
 
                 val totalKm = totalDistMeters / 1000f
@@ -53,14 +156,15 @@ class RideStatsViewModel @Inject constructor(
                 val hours = totalDurationSec / 3600
                 val mins = (totalDurationSec % 3600) / 60
                 val secs = totalDurationSec % 60
-                val timeStr = String.format(Locale.US, "%02d:%02d:%02d", hours, mins, secs)
+                val timeStr = RvDateFormat.formatDurationHms(hours, mins, secs, appLocale)
 
                 _uiState.value = _uiState.value.copy(
-                    totalDistance = String.format(Locale.US, "%.1f", totalKm),
+                    totalDistance = RvDateFormat.formatDecimal(totalKm, 1, appLocale),
                     totalTime = timeStr,
-                    avgSpeed = String.format(Locale.US, "%.0f", avgSpeedKmh),
+                    avgSpeed = RvDateFormat.formatDecimal(avgSpeedKmh, 0, appLocale),
                     topSpeed = topSpeedStr,
                     totalRidesCount = sessions.size,
+                    sessions = sessions,
                     speedDataPoints = emptyList()
                 )
             }
@@ -82,7 +186,8 @@ class RideStatsViewModel @Inject constructor(
                         startTime = startIso,
                         endTime = endIso,
                         distanceKm = session.totalDistanceMeters / 1000f,
-                        privacyState = "PRIVATE"
+                        privacyState = session.privacyState,
+                        clientRideId = session.id
                     )
                     val syncRes = apiService.syncRide(syncReq)
                     if (syncRes.isSuccessful) {
@@ -92,50 +197,73 @@ class RideStatsViewModel @Inject constructor(
             } catch (_: Exception) {
             }
 
-            try {
-                val response = apiService.getRideHistory()
-                if (response.isSuccessful) {
-                    val rides = response.body() ?: emptyList()
-                    val fallbackFormatter = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                        timeZone = java.util.TimeZone.getTimeZone("UTC")
-                    }
+            fetchHistory(null)
+        }
+    }
 
-                    for (rideResponse in rides) {
-                        try {
-                            val startMs = try {
-                                java.time.Instant.parse(rideResponse.startTime).toEpochMilli()
-                            } catch (_: Exception) {
-                                fallbackFormatter.parse(rideResponse.startTime)?.time ?: continue
-                            }
+    fun loadOlder() {
+        val cursor = _uiState.value.nextCursor ?: return
+        if (_uiState.value.loadingOlder) return
+        _uiState.value = _uiState.value.copy(loadingOlder = true, olderFailed = false)
+        viewModelScope.launch { fetchHistory(cursor) }
+    }
 
-                            val endMs = rideResponse.endTime?.let {
-                                try {
-                                    java.time.Instant.parse(it).toEpochMilli()
-                                } catch (_: Exception) {
-                                    fallbackFormatter.parse(it)?.time
-                                }
-                            }
+    private suspend fun fetchHistory(cursor: String?) {
+        try {
+            val response = if (cursor == null) apiService.getRideHistory()
+                else requireNotNull(records).olderRides(cursor)
+            if (response.isSuccessful) {
+                val rides = response.body() ?: emptyList()
 
-                            val existing = rideDao.getSessionById(rideResponse.id)
-                            val resolvedRoomName = rideResponse.roomName?.takeIf { it.isNotBlank() }
-                                ?: existing?.roomName?.takeIf { it.isNotBlank() }
-                                ?: "Unnamed Ride"
+                for (rideResponse in rides) {
+                    try {
+                        val startMs = RvDateFormat.parseIsoInstantEpochMillis(rideResponse.startTime) ?: continue
+                        val endMs = rideResponse.endTime?.let { RvDateFormat.parseIsoInstantEpochMillis(it) }
 
-                            val entity = com.ridervoice.data.local.entities.RideSessionEntity(
-                                id = rideResponse.id,
-                                roomName = resolvedRoomName,
-                                startTime = startMs,
-                                endTime = endMs,
-                                totalDistanceMeters = rideResponse.distanceKm * 1000f,
-                                isSynced = true
-                            )
-                            rideDao.insertSession(entity)
-                        } catch (_: Exception) {
+                        val canonicalLocalId = rideResponse.clientRideId?.takeIf { it.isNotBlank() } ?: rideResponse.id
+                        val existing = rideDao.getSessionById(canonicalLocalId)
+                            ?: rideDao.getSessionById(rideResponse.id)
+                        val remoteName = rideResponse.roomName?.trim()?.takeIf {
+                            it.isNotBlank() && !com.ridervoice.services.RideRecorder.isUuidLike(it)
                         }
+                        val localName = existing?.roomName?.trim()?.takeIf {
+                            it.isNotBlank() && !com.ridervoice.services.RideRecorder.isUuidLike(it)
+                        }
+                        val resolvedRoomName = remoteName
+                            ?: localName
+                            ?: "Recorded Ride"
+
+                        val entity = com.ridervoice.data.local.entities.RideSessionEntity(
+                            id = existing?.id ?: canonicalLocalId,
+                            roomName = resolvedRoomName,
+                            startTime = startMs,
+                            endTime = endMs,
+                            totalDistanceMeters = rideResponse.distanceKm * 1000f,
+                            isSynced = true,
+                            notes = existing?.notes,
+                            privacyState = rideResponse.privacyState.takeIf { it.isNotBlank() }
+                                ?: existing?.privacyState
+                                ?: "PRIVATE"
+                        )
+                        // REPLACE deletes the prior row and cascades to recorded convoy events.
+                        if (existing == null) rideDao.insertSession(entity)
+                        else if (existing != entity) rideDao.updateSession(entity)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
                     }
                 }
-            } catch (_: Exception) {
+                val next = response.headers()["X-Next-Cursor"]?.takeIf { it.isNotBlank() && it != cursor }
+                _uiState.value = _uiState.value.copy(nextCursor = next, olderFailed = false)
+            } else if (cursor != null) {
+                _uiState.value = _uiState.value.copy(olderFailed = true)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (cursor != null) _uiState.value = _uiState.value.copy(olderFailed = true)
+        } finally {
+            _uiState.value = _uiState.value.copy(loadingOlder = false)
         }
     }
 }

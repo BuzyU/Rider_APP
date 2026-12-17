@@ -177,11 +177,73 @@ class AppVersionTest {
     }
 
     @Test
+    fun testV00319Bump() {
+        val prevVersion = AppVersion.parse("0.0.3.18")
+        val newVersion = AppVersion.parse("V0.0.3.19")
+        assertTrue("V0.0.3.19 must be recognized as newer than 0.0.3.18", newVersion.isNewerThan(prevVersion))
+        assertEquals(0, AppVersion.parse("v0.0.3.19").compareTo(newVersion))
+        assertEquals(0, AppVersion.parse("0.0.3.19").compareTo(newVersion))
+    }
+
+    @Test
+    fun testV00320Bump() {
+        val prevVersion = AppVersion.parse("0.0.3.19")
+        val newVersion = AppVersion.parse("V0.0.3.20")
+        assertTrue("V0.0.3.20 must be recognized as newer than 0.0.3.19", newVersion.isNewerThan(prevVersion))
+        assertEquals(0, AppVersion.parse("v0.0.3.20").compareTo(newVersion))
+        assertEquals(0, AppVersion.parse("0.0.3.20").compareTo(newVersion))
+    }
+
+    @Test
+    fun testV00321Bump() {
+        val prevVersion = AppVersion.parse("0.0.3.20")
+        val newVersion = AppVersion.parse("V0.0.3.21")
+        assertTrue("V0.0.3.21 must be recognized as newer than 0.0.3.20", newVersion.isNewerThan(prevVersion))
+        assertEquals(0, AppVersion.parse("v0.0.3.21").compareTo(newVersion))
+        assertEquals(0, AppVersion.parse("0.0.3.21").compareTo(newVersion))
+    }
+
+    @Test
     fun testV000315Normalization() {
         val normalized = AppVersion.parse("V0.0.0.3.15")
         val standard = AppVersion.parse("v0.0.3.15")
         val prevVersion = AppVersion.parse("0.0.3.14")
         assertEquals(0, normalized.compareTo(standard))
         assertTrue("V0.0.0.3.15 normalized must be recognized as newer than 0.0.3.14", normalized.isNewerThan(prevVersion))
+    }
+
+    @Test
+    fun testFormatReleaseNotesForAppStripsMarkdownAndSlashes() {
+        val raw = """
+            ### RiderVoice v0.0.3.19
+            | Artifact Attribute | Value |
+            | :--- | :--- |
+            | **Version Name** | `0.0.3.19` |
+            ### 📋 Release Highlights
+            - **Audio HAL / Bluetooth**: Fixed `AudioDeviceRouter` stop race (#142)
+            - **UI/UX**: Fixed [Leave button](https://github.com/BuzyU/Rider_APP) squeeze
+            ```
+            SHA-256: abcdef123456
+            ```
+        """.trimIndent()
+        val formatted = UpdateManager.formatReleaseNotesForApp(raw)
+        assertTrue("Must contain cleaned bullets", formatted.contains("• Audio HAL and Bluetooth: Fixed AudioDeviceRouter stop race (142)"))
+        assertTrue("Must not contain '#' character", !formatted.contains("#"))
+        assertTrue("Must not contain '/' character", !formatted.contains("/"))
+        assertTrue("Must not contain '`' character", !formatted.contains("`"))
+        assertTrue("Must not contain '*' character", !formatted.contains("*"))
+        assertTrue("Must not contain '|' character", !formatted.contains("|"))
+    }
+
+    @Test
+    fun testDefaultV00320NotesHaveNoRawMarkdownOrSlashes() {
+        val fallback = UpdateManager.formatReleaseNotesForApp("")
+        assertTrue("Fallback must mention offline backup mesh", fallback.contains("Offline backup mesh"))
+        assertTrue("Fallback must mention Not verified on real devices", fallback.contains("Not verified on real devices"))
+        assertTrue("Must not contain '#' character", !fallback.contains("#"))
+        assertTrue("Must not contain '/' character", !fallback.contains("/"))
+        assertTrue("Must not contain '`' character", !fallback.contains("`"))
+        assertTrue("Must not contain '*' character", !fallback.contains("*"))
+        assertTrue("Must not contain '|' character", !fallback.contains("|"))
     }
 }

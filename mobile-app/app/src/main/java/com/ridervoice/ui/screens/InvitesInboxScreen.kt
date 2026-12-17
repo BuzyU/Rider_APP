@@ -1,26 +1,41 @@
 package com.ridervoice.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.ui.platform.LocalContext
+import com.ridervoice.R
 import com.ridervoice.models.RideInvite
+import com.ridervoice.permissions.LocationGateStatus
+import com.ridervoice.permissions.MandatoryLocationGate
+import com.ridervoice.ui.components.ConfirmDialog
+import com.ridervoice.ui.components.InlineError
+import com.ridervoice.ui.components.MandatoryLocationGateDialog
+import com.ridervoice.ui.components.RvStateHost
+import com.ridervoice.ui.components.UiLoadState
+import com.ridervoice.ui.components.rememberMandatoryLocationStatus
 import com.ridervoice.ui.theme.*
 import com.ridervoice.ui.viewmodels.InvitesInboxViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun InvitesInboxScreen(
@@ -29,209 +44,243 @@ fun InvitesInboxScreen(
     onBackClick: () -> Unit,
     onHostRideClick: () -> Unit = {}
 ) {
-    val invites by viewModel.invites.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val error by viewModel.error.collectAsState()
-    val isDark = ThemeState.isDarkTheme
+    val invites by viewModel.invites.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val processingInviteId by viewModel.processingInviteId.collectAsStateWithLifecycle()
 
     var inviteToDecline by remember { mutableStateOf<RideInvite?>(null) }
-    var processingInviteId by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val (locationStatus, refreshLocationStatus) = rememberMandatoryLocationStatus()
+    var pendingInviteAccept by remember { mutableStateOf<RideInvite?>(null) }
+
+    val dispatchAcceptInvite: (RideInvite) -> Unit = { invite ->
+        viewModel.respondToInvite(invite, true) { roomName ->
+            onInviteAccepted(roomName)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.loadInvites(silent = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(locationStatus) {
+        if (locationStatus == LocationGateStatus.READY && pendingInviteAccept != null) {
+            val pending = pendingInviteAccept
+            pendingInviteAccept = null
+            if (pending != null) dispatchAcceptInvite(pending)
+        }
+    }
+
+    if (pendingInviteAccept != null && locationStatus != LocationGateStatus.READY) {
+        MandatoryLocationGateDialog(
+            status = locationStatus,
+            onDismiss = { pendingInviteAccept = null },
+            onReady = {
+                refreshLocationStatus()
+                val pending = pendingInviteAccept
+                pendingInviteAccept = null
+                if (pending != null) dispatchAcceptInvite(pending)
+            }
+        )
+    }
 
     LaunchedEffect(Unit) {
         viewModel.loadInvites()
     }
 
     inviteToDecline?.let { invite ->
-        AlertDialog(
-            onDismissRequest = { inviteToDecline = null },
-            title = {
-                Text(
-                    text = "DECLINE CONVOY INVITE?",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
-                )
+        ConfirmDialog(
+            title = stringResource(R.string.inbox_decline_title),
+            body = stringResource(R.string.inbox_decline_body, invite.room.name, invite.inviter.handle),
+            confirmLabel = stringResource(R.string.action_decline),
+            dismissLabel = stringResource(R.string.action_cancel),
+            destructive = true,
+            onConfirm = {
+                val target = invite
+                inviteToDecline = null
+                viewModel.respondToInvite(target, false) {}
             },
-            text = {
-                Text(
-                    text = "Are you sure you want to decline the invitation to '${invite.room.name}' from @${invite.inviter.handle}?",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val target = invite
-                        inviteToDecline = null
-                        processingInviteId = target.id
-                        viewModel.respondToInvite(target, false) {
-                            processingInviteId = null
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
-                ) {
-                    Text("DECLINE INVITE", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { inviteToDecline = null }) {
-                    Text("CANCEL", color = TextPrimary)
-                }
-            },
-            containerColor = DarkSlate
+            onDismiss = { inviteToDecline = null }
         )
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(GraphiteBase)
+            .background(Paper)
+            .rvTopSafeArea()
+            .rvBottomSafeArea()
     ) {
-
+        // Editorial Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBackClick) {
-                Icon(Icons.Default.ArrowBackIosNew, contentDescription = "Back", tint = TextPrimary)
-            }
-            Spacer(modifier = Modifier.width(6.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "RIDE INVITES",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NeonOrange,
-                    letterSpacing = 1.5.sp
-                )
-                Text(
-                    text = "PENDING INVITES",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary
+            IconButton(
+                onClick = onBackClick,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(PaperRaised)
+                    .border(1.dp, InkHairline, CircleShape)
+            ) {
+                Icon(
+                    imageVector = RvIcons.Back,
+                    contentDescription = stringResource(R.string.cd_back),
+                    tint = Ink,
+                    modifier = Modifier.size(20.dp)
                 )
             }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Text(
+                text = stringResource(R.string.menu_inbox_title),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = Ink,
+                modifier = Modifier.weight(1f)
+            )
 
             IconButton(
                 onClick = { viewModel.loadInvites() },
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(DarkSlate)
-                    .border(1.dp, BorderColor, RoundedCornerShape(8.dp))
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(PaperRaised)
+                    .border(1.dp, InkHairline, CircleShape)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh Invites",
-                    tint = TextSecondary,
+                    imageVector = RvIcons.Refresh,
+                    contentDescription = stringResource(R.string.cd_refresh_invites),
+                    tint = Ink,
                     modifier = Modifier.size(20.dp)
                 )
             }
         }
 
-        error?.let { err ->
-            Surface(
-                color = HazardContainer,
-                shape = RoundedCornerShape(8.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, AlertRed),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = AlertRed, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "DISPATCH INBOX ERROR: $err",
-                        color = AlertRed,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { viewModel.loadInvites() }) {
-                        Text("RETRY", color = NeonOrange, fontWeight = FontWeight.Bold)
-                    }
-                }
+        if (invites.isNotEmpty()) {
+            error?.let { err ->
+                InlineError(
+                    message = err,
+                    onRetry = { viewModel.loadInvites() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
             }
         }
 
-        if (isLoading && invites.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = NeonOrange, strokeWidth = 3.dp)
-            }
-        } else if (invites.isEmpty()) {
+        val inboxLoadState: UiLoadState<List<RideInvite>> = when {
+            isLoading && invites.isEmpty() -> UiLoadState.Loading
+            error != null && invites.isEmpty() -> UiLoadState.Error(
+                message = error!!,
+                onRetry = { viewModel.loadInvites() }
+            )
+            invites.isEmpty() -> UiLoadState.Empty(
+                title = stringResource(R.string.inbox_empty_title),
+                body = stringResource(R.string.inbox_empty_desc),
+                icon = RvIcons.MailOutline,
+                actionText = stringResource(R.string.home_create_ride_title),
+                onAction = onHostRideClick
+            )
+            else -> UiLoadState.Content(invites)
+        }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Surface(
-                    color = DarkSlate,
-                    shape = RoundedCornerShape(14.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-                    modifier = Modifier.fillMaxWidth()
+        RvStateHost(
+            state = inboxLoadState,
+            modifier = Modifier.weight(1f),
+            emptyContent = { empty ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    Surface(
+                        color = PaperRaised,
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, InkHairline),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.MailOutline,
-                            contentDescription = null,
-                            tint = TextSecondary,
-                            modifier = Modifier.size(52.dp)
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "NO PENDING CONVOY INVITES",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "When ride leaders invite you to join a convoy, their transmissions will appear here.",
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                        Button(
-                            onClick = onHostRideClick,
-                            colors = ButtonDefaults.buttonColors(containerColor = NeonOrange),
-                            shape = RoundedCornerShape(8.dp)
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = if (isDark) Color.Black else Color.White)
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(PaperSunken),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = empty.icon,
+                                    contentDescription = null,
+                                    tint = InkSecondary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "HOST YOUR OWN CONVOY",
-                                color = if (isDark) Color.Black else Color.White,
-                                style = MaterialTheme.typography.labelLarge
+                                text = empty.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Ink
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = empty.body,
+                                color = InkSecondary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Button(
+                                onClick = { empty.onAction?.invoke() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Pop),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.height(50.dp)
+                            ) {
+                                Icon(RvIcons.Add, contentDescription = null, tint = PaperOnPop)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = empty.actionText ?: "",
+                                    color = PaperOnPop,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
             }
-        } else {
+        ) { itemsList ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(invites) { invite ->
+                items(itemsList, key = { it.id }) { invite ->
                     val isProcessing = processingInviteId == invite.id
                     InviteCard(
                         invite = invite,
                         isProcessing = isProcessing,
                         onAccept = {
-                            processingInviteId = invite.id
-                            viewModel.respondToInvite(invite, true) { roomName ->
-                                processingInviteId = null
-                                onInviteAccepted(roomName)
+                            if (MandatoryLocationGate.evaluate(context) == LocationGateStatus.READY) {
+                                dispatchAcceptInvite(invite)
+                            } else {
+                                refreshLocationStatus()
+                                pendingInviteAccept = invite
                             }
                         },
                         onDecline = {
@@ -251,12 +300,10 @@ fun InviteCard(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
-    val isDark = ThemeState.isDarkTheme
-
     Surface(
-        color = DarkSlate,
-        shape = RoundedCornerShape(14.dp),
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, BorderColor),
+        color = PaperRaised,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, InkHairline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
@@ -265,84 +312,108 @@ fun InviteCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.size(7.dp).clip(RoundedCornerShape(3.dp)).background(NeonOrange))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "CONVOY INVITATION",
-                        color = NeonOrange,
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 1.sp
-                    )
+                Surface(
+                    color = PopContainer,
+                    shape = RoundedCornerShape(RvRadius.pill)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Pop)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.inbox_card_badge),
+                            color = Pop,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.7.sp
+                        )
+                    }
                 }
+
                 Text(
-                    text = "FREQUENCY LOCK",
-                    color = TextSecondary,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp
+                    text = stringResource(R.string.inbox_status_pending),
+                    color = InkSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = invite.room.name.uppercase(),
-                color = TextPrimary,
-                style = MaterialTheme.typography.titleLarge,
-                fontSize = 22.sp
+                text = invite.room.name,
+                color = Ink,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold
             )
+
+            Spacer(modifier = Modifier.height(3.dp))
 
             Text(
-                text = "Transmitted by @${invite.inviter.handle}",
-                color = ElectricCyan,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold
+                text = stringResource(R.string.invited_by_handle, invite.inviter.handle),
+                color = InkSecondary,
+                style = MaterialTheme.typography.bodyMedium
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-
                 OutlinedButton(
                     onClick = onDecline,
                     enabled = !isProcessing,
-                    shape = RoundedCornerShape(8.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, AlertRed.copy(alpha = 0.8f)),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, Brick.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BrickContainer.copy(alpha = 0.35f),
+                        contentColor = Brick
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Decline", tint = AlertRed, modifier = Modifier.size(18.dp))
+                    Icon(RvIcons.Close, contentDescription = stringResource(R.string.action_decline), tint = Brick, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("DECLINE", color = AlertRed, style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.action_decline), color = Brick, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
 
                 Button(
                     onClick = onAccept,
                     enabled = !isProcessing,
-                    colors = ButtonDefaults.buttonColors(containerColor = TechGreen),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    colors = ButtonDefaults.buttonColors(containerColor = Pop),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
                 ) {
                     if (isProcessing) {
                         CircularProgressIndicator(
-                            color = if (isDark) Color.Black else Color.White,
+                            color = PaperOnPop,
                             modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp
                         )
                     } else {
                         Icon(
-                            Icons.Default.Check,
-                            contentDescription = "Accept",
-                            tint = if (isDark) Color.Black else Color.White,
+                            RvIcons.Check,
+                            contentDescription = stringResource(R.string.action_accept),
+                            tint = PaperOnPop,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "ACCEPT",
-                            color = if (isDark) Color.Black else Color.White,
-                            style = MaterialTheme.typography.labelLarge
+                            text = stringResource(R.string.action_accept),
+                            color = PaperOnPop,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }

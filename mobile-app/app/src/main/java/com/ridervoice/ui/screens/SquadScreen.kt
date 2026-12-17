@@ -1,382 +1,384 @@
 package com.ridervoice.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.google.firebase.auth.FirebaseAuth
+import com.ridervoice.R
 import com.ridervoice.models.Friend
+import com.ridervoice.models.SentSquadRequest
+import com.ridervoice.ui.components.AddFriendDialog
+import com.ridervoice.ui.components.CapChromeFontScale
+import com.ridervoice.ui.components.ConfirmDialog
+import com.ridervoice.ui.components.EmptyState
+import com.ridervoice.ui.components.InlineError
+import com.ridervoice.ui.components.RvPullToRefreshContainer
+import com.ridervoice.ui.components.RvStateHost
+import com.ridervoice.ui.components.UiLoadState
 import com.ridervoice.ui.theme.*
 import com.ridervoice.ui.viewmodels.SquadViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SquadScreen(
     onBackClick: () -> Unit,
     onJoinRoom: (String) -> Unit = {},
+    onOpenRequests: () -> Unit = {},
     viewModel: SquadViewModel = hiltViewModel()
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val isDark = ThemeState.isDarkTheme
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val currentUserId = remember {
-        FirebaseAuth.getInstance().currentUser?.uid
+        try {
+            FirebaseAuth.getInstance().currentUser?.uid
+        } catch (_: Exception) {
+            null
+        }
     }
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var friendToRemove by remember { mutableStateOf<Friend?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
 
+    // Initial load ONLY when cache is cold (switching tabs never reloads or flashes spinner)
     LaunchedEffect(currentUserId) {
         if (currentUserId != null) {
-            viewModel.fetchData(currentUserId)
+            viewModel.ensureLoaded(currentUserId)
         }
+    }
+
+    // Lifecycle listener: silently sync when app returns from background
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, currentUserId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && currentUserId != null) {
+                viewModel.onForegroundResume(currentUserId)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     friendToRemove?.let { friend ->
-        AlertDialog(
-            onDismissRequest = { friendToRemove = null },
-            title = {
-                Text(
-                    text = "REMOVE FROM SQUAD?",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
-                )
-            },
-            text = {
-                Text(
-                    text = "Remove @${friend.handle} from your trusted squad directory?",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.removeFriend(friend.id)
-                        friendToRemove = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
-                ) {
-                    Text("REMOVE", color = Color.White, fontWeight = FontWeight.Bold)
+        ConfirmDialog(
+            title = stringResource(R.string.squad_remove_title),
+            body = stringResource(R.string.squad_remove_body, friend.handle.removePrefix("@")),
+            confirmLabel = stringResource(R.string.action_remove),
+            dismissLabel = stringResource(R.string.action_cancel),
+            destructive = true,
+            onConfirm = {
+                if (currentUserId != null) {
+                    viewModel.removeFriend(currentUserId, friend.id)
+                } else {
+                    viewModel.removeFriend(friend.id)
                 }
+                friendToRemove = null
             },
-            dismissButton = {
-                OutlinedButton(onClick = { friendToRemove = null }) {
-                    Text("CANCEL", color = TextPrimary)
-                }
-            },
-            containerColor = DarkSlate
+            onDismiss = { friendToRemove = null }
         )
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(GraphiteBase)
-            .padding(horizontal = 20.dp, vertical = 24.dp)
+            .background(Paper)
+            .rvTopSafeArea()
     ) {
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBackClick) {
-                    Icon(Icons.Default.ArrowBackIosNew, contentDescription = "Back", tint = TextPrimary)
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Column {
-                    Text(
-                        text = "COMMUNICATIONS DIRECTORY",
-                        color = NeonOrange,
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 1.5.sp
-                    )
-                    Text(
-                        text = "YOUR SQUAD",
-                        color = TextPrimary,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-
-                IconButton(
-                    onClick = { currentUserId?.let { viewModel.fetchData(it) } },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(DarkSlate)
-                        .border(1.dp, BorderColor, RoundedCornerShape(8.dp))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh Squad",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                IconButton(
-                    onClick = { showAddFriendDialog = true },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(DarkSlate)
-                        .border(1.dp, BorderColor, RoundedCornerShape(8.dp))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Add Rider",
-                        tint = NeonOrange,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Filter squad by @handle", color = TextSecondary, style = MaterialTheme.typography.bodyMedium) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = TextSecondary) },
-            trailingIcon = {
-                if (searchQuery.isNotBlank()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary)
-                    }
-                }
-            },
-            singleLine = true,
-            colors = TextFieldDefaults.outlinedTextFieldColors(
-                focusedBorderColor = NeonOrange,
-                unfocusedBorderColor = BorderColor,
-                containerColor = DarkSlate,
-                textColor = TextPrimary
-            ),
-            shape = RoundedCornerShape(10.dp)
-        )
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        uiState.errorMessage?.let { err ->
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = HazardContainer,
-                border = androidx.compose.foundation.BorderStroke(1.dp, AlertRed)
-            ) {
+            // Top Header: "My Squad" + Moss green PersonAdd button (no Refresh button, no SOS-like color)
+            CapChromeFontScale(maxScale = 1.3f) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = err,
-                        color = AlertRed,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.weight(1f)
+                        text = stringResource(R.string.tab_my_squad),
+                        color = Ink,
+                        style = MaterialTheme.typography.displayMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).semantics { heading() }
                     )
+
                     IconButton(
-                        onClick = { viewModel.clearError() },
-                        modifier = Modifier.size(24.dp)
+                        onClick = {
+                            viewModel.resetSearch()
+                            showAddFriendDialog = true
+                        },
+                        modifier = Modifier
+                            .size(RvTouchTarget.min)
+                            .clip(CircleShape)
+                            .background(MossContainer)
+                            .border(1.dp, Moss.copy(alpha = 0.4f), CircleShape)
+                            .testTag("squad_add_rider_button")
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = AlertRed)
+                        Icon(
+                            imageVector = RvIcons.PersonAdd,
+                            contentDescription = stringResource(R.string.cd_add_rider),
+                            tint = Moss,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
-        }
 
-        if (currentUserId == null) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = "Sign in to see your squad directory.",
-                    color = TextSecondary,
-                    style = MaterialTheme.typography.bodyLarge
-                )
+            val hasSquadEntries = uiState.friends.isNotEmpty() || uiState.sentRequests.isNotEmpty()
+            if (uiState.errorMessage != null && hasSquadEntries) {
+                uiState.errorMessage?.let { err ->
+                    InlineError(
+                        message = err,
+                        onRetry = {
+                            viewModel.clearError()
+                            currentUserId?.let { viewModel.pullToRefresh(it) }
+                        },
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                }
             }
-            return@Column
-        }
 
-        if (uiState.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = NeonOrange, strokeWidth = 3.dp)
-            }
-            return@Column
-        }
-
-        if (uiState.invites.isNotEmpty()) {
-            Text(
-                text = "INCOMING RIDE INVITES (${uiState.invites.size})",
-                color = NeonOrange,
-                style = MaterialTheme.typography.labelSmall,
-                letterSpacing = 1.5.sp
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            for (invite in uiState.invites) {
-                Surface(
-                    color = DarkSlate,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            if (currentUserId == null && !uiState.hasLoadedOnce && !uiState.isLoading && uiState.errorMessage == null && !hasSquadEntries) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Surface(
+                        color = PaperRaised,
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, InkHairline),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = RvIcons.Groups,
+                                contentDescription = null,
+                                tint = InkSecondary,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = invite.room.name.uppercase(),
-                                color = TextPrimary,
+                                text = stringResource(R.string.squad_sign_in_prompt),
+                                color = Ink,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontSize = 15.sp
-                            )
-                            Text(
-                                text = "Invited by @${invite.inviter.handle}",
-                                color = TextSecondary,
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                viewModel.acceptInvite(invite) { roomName ->
-                                    onJoinRoom(roomName)
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = TechGreen),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "JOIN",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (isDark) Color.Black else Color.White
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                return@Column
             }
-            Spacer(modifier = Modifier.height(16.dp))
-        }
 
-        val filteredFriends = remember(uiState.friends, searchQuery) {
-            if (searchQuery.isBlank()) {
-                uiState.friends
-            } else {
-                val q = searchQuery.removePrefix("@").trim()
-                uiState.friends.filter {
-                    it.handle.contains(q, ignoreCase = true) ||
-                    (it.displayName?.contains(q, ignoreCase = true) == true)
-                }
-            }
-        }
-
-        Text(
-            text = "TRUSTED SQUAD (${filteredFriends.size})",
-            color = TextSecondary,
-            style = MaterialTheme.typography.labelSmall,
-            letterSpacing = 1.5.sp
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(filteredFriends.size) { i ->
-                val friend = filteredFriends[i]
-                SquadMemberCard(
-                    handle = friend.handle,
-                    bike = friend.bikeModel ?: "Motorcycle",
-                    status = "Online",
-                    onRemoveClick = { friendToRemove = friend }
+            val squadLoadState: UiLoadState<com.ridervoice.ui.viewmodels.SquadUiState> = when {
+                uiState.isLoading && !uiState.hasLoadedOnce && !hasSquadEntries -> UiLoadState.Loading
+                uiState.errorMessage != null && !hasSquadEntries -> UiLoadState.Error(
+                    message = uiState.errorMessage!!,
+                    onRetry = {
+                        viewModel.clearError()
+                        currentUserId?.let { viewModel.pullToRefresh(it) }
+                    }
                 )
+                !hasSquadEntries -> UiLoadState.Empty(
+                    title = stringResource(R.string.squad_empty_title),
+                    body = stringResource(R.string.squad_empty_desc),
+                    icon = RvIcons.Groups,
+                    actionText = stringResource(R.string.cd_add_rider),
+                    onAction = {
+                        viewModel.resetSearch()
+                        showAddFriendDialog = true
+                    }
+                )
+                else -> UiLoadState.Content(uiState)
             }
-            if (filteredFriends.isEmpty()) {
-                item {
-                    if (searchQuery.isNotBlank()) {
-                        Surface(
-                            color = DarkSlate,
-                            shape = RoundedCornerShape(12.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+
+            RvStateHost(
+                state = squadLoadState,
+                modifier = Modifier.weight(1f)
+            ) { loadedState ->
+                val hasRejectedRequests = loadedState.sentRequests.any { it.isRejected }
+
+                RvPullToRefreshContainer(
+                    isRefreshing = loadedState.isRefreshing,
+                    onRefresh = { currentUserId?.let { viewModel.pullToRefresh(it) } },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            top = 2.dp,
+                            bottom = if (loadedState.incomingRequests.isNotEmpty()) 88.dp else 20.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item(key = "header_members") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "No rider matching \"$searchQuery\" in squad.",
-                                    color = TextSecondary,
-                                    style = MaterialTheme.typography.bodyMedium
+                                    text = stringResource(R.string.squad_members_header),
+                                    color = InkSecondary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    letterSpacing = 0.9.sp,
+                                    modifier = Modifier.semantics { heading() }
                                 )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Button(
-                                    onClick = {
-                                        viewModel.addFriend(currentUserId, searchQuery)
-                                        searchQuery = ""
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = NeonOrange),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Add @${searchQuery.removePrefix("@").trim()} to Squad",
-                                        color = if (isDark) Color.Black else Color.White,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
+                                Text(
+                                    text = pluralStringResource(R.plurals.riders_count, loadedState.friends.size, loadedState.friends.size),
+                                    color = InkSecondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
-                    } else {
-                        Surface(
-                            color = DarkSlate,
-                            shape = RoundedCornerShape(12.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Your squad directory is empty. Tap '+' above to add riders by @handle.",
-                                color = TextSecondary,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(18.dp)
+
+                        items(loadedState.friends, key = { "friend_${it.id}" }) { friend ->
+                            SquadMemberCard(
+                                displayName = friend.displayName,
+                                handle = friend.handle,
+                                bike = friend.bikeModel,
+                                onRemoveClick = { friendToRemove = friend }
                             )
                         }
+
+                        // Sent Requests section after a clean dashed divider
+                        if (loadedState.sentRequests.isNotEmpty()) {
+                            item(key = "pending_dashed_divider") {
+                                PendingSectionDashedDivider(
+                                    showClearRejected = hasRejectedRequests,
+                                    onClearRejected = {
+                                        currentUserId?.let { viewModel.clearRejectedRequests(it) }
+                                    },
+                                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                                )
+                            }
+
+                            items(loadedState.sentRequests, key = { "sent_${it.id}" }) { sentReq ->
+                                SentSquadRequestCard(
+                                    request = sentReq,
+                                    onRemoveRejected = {
+                                        currentUserId?.let { viewModel.dismissSentRequest(it, sentReq.id) }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom-right Requests button: ONLY exists when there is at least one incoming request!
+        if (uiState.incomingRequests.isNotEmpty()) {
+            Surface(
+                color = CharcoalSurface,
+                shape = RoundedCornerShape(RvRadius.pill),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 16.dp)
+                    .defaultMinSize(minHeight = 52.dp)
+                    .clip(RoundedCornerShape(RvRadius.pill))
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.cd_open_squad_requests),
+                        onClick = onOpenRequests
+                    )
+                    .testTag("squad_requests_fab")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = RvIcons.MarkEmailUnread,
+                        contentDescription = stringResource(R.string.cd_open_squad_requests),
+                        tint = PaperOnPop,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.squad_requests_title),
+                        color = PaperOnPop,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
+                            .clip(CircleShape)
+                            .background(Pop)
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = uiState.incomingRequests.size.toString(),
+                            color = PaperOnPop,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
     }
 
-    if (showAddFriendDialog) {
-        com.ridervoice.ui.components.AddFriendDialog(
-            onDismiss = { showAddFriendDialog = false },
-            onAddFriend = { handle ->
-                if (currentUserId != null) {
-                    viewModel.addFriend(currentUserId, handle)
+    if (showAddFriendDialog && currentUserId != null) {
+        AddFriendDialog(
+            onDismiss = {
+                showAddFriendDialog = false
+                viewModel.resetSearch()
+            },
+            searchState = uiState.searchState,
+            isSendingRequest = uiState.isSendingRequest,
+            onSearchQueryChange = { q, immediate ->
+                viewModel.onSearchQueryChanged(q, currentUserId, immediate)
+            },
+            onSendRequestToProfile = { profile ->
+                viewModel.sendSquadRequest(currentUserId, profile) {
+                    showAddFriendDialog = false
+                    viewModel.resetSearch()
+                }
+            },
+            onAcceptIncomingProfile = { profile ->
+                viewModel.acceptIncomingByProfile(currentUserId, profile) {
+                    showAddFriendDialog = false
+                    viewModel.resetSearch()
                 }
             }
         )
@@ -384,78 +386,289 @@ fun SquadScreen(
 }
 
 @Composable
-fun SquadMemberCard(
-    handle: String,
-    bike: String,
-    status: String,
-    onRemoveClick: () -> Unit
+private fun PendingSectionDashedDivider(
+    showClearRejected: Boolean,
+    onClearRejected: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("squad_pending_section_divider"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.squad_pending_section),
+            color = InkSecondary,
+            style = MaterialTheme.typography.labelSmall,
+            letterSpacing = 0.9.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .height(2.dp)
+        ) {
+            val dashColor = InkHairline
+            drawLine(
+                color = dashColor,
+                start = Offset(0f, size.height / 2f),
+                end = Offset(size.width, size.height / 2f),
+                strokeWidth = 1.5.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+            )
+        }
+        if (showClearRejected) {
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = stringResource(R.string.squad_clear_rejected),
+                color = Brick,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.squad_clear_rejected),
+                        onClick = onClearRejected
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .testTag("squad_clear_rejected_btn")
+            )
+        }
+    }
+}
+
+@Composable
+private fun SentSquadRequestCard(
+    request: SentSquadRequest,
+    onRemoveRejected: () -> Unit
+) {
+    val cleanHandle = request.handle.removePrefix("@")
+    val title = request.displayName?.takeIf { it.isNotBlank() } ?: "@$cleanHandle"
+    val subtitle = buildList {
+        if (!request.displayName.isNullOrBlank()) add("@$cleanHandle")
+        if (!request.bikeModel.isNullOrBlank()) add(request.bikeModel)
+    }.joinToString(" · ")
+
+    val initials = (request.displayName?.takeIf { it.isNotBlank() } ?: cleanHandle)
+        .split(" ")
+        .filter { it.isNotBlank() }
+        .take(2)
+        .mapNotNull { it.firstOrNull()?.uppercase() }
+        .joinToString("")
+        .ifBlank { cleanHandle.take(2).uppercase() }
+
     Surface(
-        color = DarkSlate,
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-        modifier = Modifier.fillMaxWidth()
+        color = PaperRaised,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(
+            1.dp,
+            if (request.isRejected) Brick.copy(alpha = 0.25f) else InkHairline
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sent_request_card_${request.id}")
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Gunmetal)
-                    .border(1.dp, BorderColor, CircleShape),
+                    .background(PaperSunken)
+                    .border(1.dp, InkHairline, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = handle.take(2).uppercase(),
-                    color = ElectricCyan,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 15.sp
+                    text = initials,
+                    color = InkSecondary,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold
                 )
             }
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "@$handle",
-                    color = TextPrimary,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 15.sp
+                    text = title,
+                    color = Ink,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = bike,
-                    color = TextSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 12.sp
-                )
+                if (subtitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        color = InkSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(TechGreen))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = status.uppercase(),
-                    color = TechGreen,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp
-                )
+            Spacer(modifier = Modifier.width(8.dp))
 
-                Spacer(modifier = Modifier.width(8.dp))
+            if (request.isRejected) {
+                Surface(
+                    color = BrickContainer,
+                    shape = RoundedCornerShape(RvRadius.pill),
+                    border = BorderStroke(1.dp, Brick.copy(alpha = 0.3f))
+                ) {
+                    Text(
+                        text = stringResource(R.string.squad_status_rejected),
+                        color = Brick,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
 
                 IconButton(
-                    onClick = onRemoveClick,
-                    modifier = Modifier.size(28.dp)
+                    onClick = onRemoveRejected,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(BrickContainer.copy(alpha = 0.45f))
+                        .testTag("sent_request_remove_${request.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PersonRemove,
-                        contentDescription = "Remove @$handle from squad",
-                        tint = TextSecondary,
+                        imageVector = RvIcons.Close,
+                        contentDescription = stringResource(R.string.cd_remove_rejected_request, cleanHandle),
+                        tint = Brick,
                         modifier = Modifier.size(18.dp)
                     )
                 }
+            } else {
+                Surface(
+                    color = PaperSunken,
+                    shape = RoundedCornerShape(RvRadius.pill),
+                    border = BorderStroke(1.dp, InkHairline)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(InkSecondary)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.squad_status_pending),
+                            color = InkSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SquadMemberCard(
+    handle: String,
+    bike: String?,
+    status: String = "",
+    onRemoveClick: () -> Unit,
+    displayName: String? = null
+) {
+    val cleanHandle = handle.removePrefix("@")
+    val title = displayName?.takeIf { it.isNotBlank() } ?: "@$cleanHandle"
+    val subtitle = buildList {
+        if (!displayName.isNullOrBlank()) add("@$cleanHandle")
+        if (!bike.isNullOrBlank()) add(bike)
+    }.joinToString(" · ")
+
+    val initials = (displayName?.takeIf { it.isNotBlank() } ?: cleanHandle)
+        .split(" ")
+        .filter { it.isNotBlank() }
+        .take(2)
+        .mapNotNull { it.firstOrNull()?.uppercase() }
+        .joinToString("")
+        .ifBlank { cleanHandle.take(2).uppercase() }
+
+    Surface(
+        color = PaperRaised,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, InkHairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(PaperSunken)
+                    .border(1.dp, InkHairline, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initials,
+                    color = Ink,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Ink,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        color = InkSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onRemoveClick,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(BrickContainer.copy(alpha = 0.4f))
+                    .testTag("squad_remove_$cleanHandle")
+            ) {
+                Icon(
+                    imageVector = RvIcons.PersonRemove,
+                    contentDescription = stringResource(R.string.cd_remove_from_squad, cleanHandle),
+                    tint = Brick,
+                    modifier = Modifier.size(19.dp)
+                )
             }
         }
     }

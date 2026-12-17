@@ -87,6 +87,8 @@ class NetworkDiagnosticsCollector @Inject constructor(
         )
         activeSession = session
         deltaLossCalculator.clear()
+        _sampleCount.value = 0
+        _latestSelfMetric.value = null
         _isCollecting.value = true
 
         scope.launch(Dispatchers.IO) {
@@ -143,11 +145,11 @@ class NetworkDiagnosticsCollector @Inject constructor(
         flushJob = null
         eventJobs.forEach { it.cancel() }
         eventJobs.clear()
+        // WP-22: Record SESSION_STOPPING before nulling activeSession so the event is not silently dropped
+        recordEvent("SESSION_STOPPING", "localSessionId=${session.localSessionId}")
         activeSession = null
 
         scope.launch(Dispatchers.IO) {
-            recordEvent("SESSION_STOPPING", "localSessionId=${session.localSessionId}")
-
             // Flush all pending samples in batches <= 200
             flushMutex.withLock {
                 var pendingCount = database.sampleDao().getSampleCount(session.localSessionId)

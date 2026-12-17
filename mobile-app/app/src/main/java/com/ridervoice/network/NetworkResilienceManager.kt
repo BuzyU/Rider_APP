@@ -74,7 +74,8 @@ class NetworkResilienceManager @Inject constructor(
 
         val hasGoodTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-        val isCongested = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
+        val isCongested = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
 
         return !hasGoodTransport || isCongested
     }

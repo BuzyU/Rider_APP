@@ -45,6 +45,7 @@ const VALID_TRANSITIONS = {
     },
     SELF_JOIN: {
         null: 'ACCEPTED',
+        PENDING: 'ACCEPTED',
         LEFT: 'ACCEPTED',
         DECLINED: 'ACCEPTED'     // self-join always accepted if link/code valid
     },
@@ -52,8 +53,10 @@ const VALID_TRANSITIONS = {
         ACCEPTED: 'LEFT'
     },
     REMOVE: {
+        null: 'REMOVED',
         PENDING: 'REMOVED',
         ACCEPTED: 'REMOVED',
+        DECLINED: 'REMOVED',
         LEFT: 'REMOVED'
     }
 }
@@ -71,13 +74,15 @@ function allowedTo(trigger, currentStatus) {
  * Fire the "user joined" notification exactly once (G10).
  * Should be called ONLY from this service.
  */
-async function notifyJoined({ inviteeId, inviterId, roomName, inviteeEmail, inviteeName }) {
+async function notifyJoined({ inviteeId, inviterId, roomName, inviteeEmail, inviteeName, inviteId = '', roomId = '' }) {
     // Push notification to host/inviter
     if (inviterId) {
         notificationService.sendInviteAccepted(
             inviteeName || 'A rider',
             inviterId,
-            roomName
+            roomName,
+            null,
+            { inviteId, roomId }
         ).catch(err => console.error('[MembershipService] sendInviteAccepted error:', err.message))
     }
 

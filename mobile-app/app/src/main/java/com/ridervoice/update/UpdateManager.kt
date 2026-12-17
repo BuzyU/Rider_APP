@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.google.gson.Gson
 import com.ridervoice.BuildConfig
+import com.ridervoice.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,28 +40,139 @@ class UpdateManager @Inject constructor(
         private const val KEY_LAST_RELEASE_JSON = "last_release_json"
         private const val CACHE_TTL_MS = 60_000L // 60s in-memory TTL to avoid rapid spamming
         private const val TAG = "UpdateManager"
+
+        private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+            "codeload.github.com"
+        )
+        private val SAFE_VERSION_NAME_REGEX = Regex("^[0-9A-Za-z._-]+$")
+
+        internal fun isAllowedDownloadUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase() ?: return false
+            return host in ALLOWED_DOWNLOAD_HOSTS
+        }
+
+        internal fun isValidVersionName(versionName: String?): Boolean {
+            if (versionName.isNullOrBlank()) return false
+            if (versionName.contains("..")) return false
+            return SAFE_VERSION_NAME_REGEX.matches(versionName)
+        }
+
+        internal fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        internal val DEFAULT_V00320_NOTES = """
+            • Offline backup mesh is now enabled by default in release builds with DEX verification during CI release packaging
+            • Improved hands-free VOX speech tracking for continuous talking and deferred Bluetooth or audio route changes until TX is quiet
+            • Added measurable audio and VOX telemetry counters in RvLog for real-device field diagnosis
+            • Independent 120-second ghost rider expiry and fixed-width controls in online and offline rooms to prevent layout shifts
+            • Continuous backend database schema self-repair loop beyond 10 attempts with automatic column repair when enabled
+            • Complete cross-ride session isolation, instant invite notification handling, and idempotent ride stats sync
+            • Non-destructive Room database migration and higher default group polling headroom behind shared hotspots
+            • Not verified on real devices: multi-device field audio, Bluetooth SCO helmet, and phone hotspot endurance
+        """.trimIndent()
+
+        internal val DEFAULT_V00319_NOTES = """
+            • Per-ride waiting room offline mesh backup configuration with automatic 16-character pairing code provisioning and zero global settings clutter
+            • Automatic online to offline voice switching with 10-second loss confirmation, 400ms audio hardware quiet guard, 8-second recovery stability window, and anti-flapping protection
+            • Offline multi-hop voice intercom supporting up to 6 riders across 5 hops with Opus 16 kbps compression, packet loss concealment, and 20ms monotonic playback pacing
+            • Non-sticky database schema health handling with automatic exponential backoff re-validation and full emergency SOS route protection
+            • Redesigned ride top bar with fixed 48dp Leave button touch target, display cutout padding, and zero layout shift during active speaker changes
+            • Complete Android 12 to 14 runtime permission handling for microphone, location, notifications, and Bluetooth headset teardown safety
+            • Google Play Protect compliant regional emergency SOS dialing without telephony carrier inspection
+        """.trimIndent()
+
+        internal fun formatReleaseNotesForApp(rawBody: String?): String {
+            if (rawBody.isNullOrBlank()) return DEFAULT_V00320_NOTES
+
+            val cleanedLines = mutableListOf<String>()
+            var inCodeBlock = false
+            val markdownLinkRegex = Regex("\\[([^\\]]+)\\]\\([^)]*\\)")
+            val urlRegex = Regex("https?://\\S+")
+            val multiSpaceRegex = Regex("\\s{2,}")
+
+            for (rawLine in rawBody.lines()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.startsWith("```")) {
+                    inCodeBlock = !inCodeBlock
+                    continue
+                }
+                if (inCodeBlock || trimmed.isEmpty()) continue
+                if (trimmed.startsWith("|") || trimmed.startsWith("---") || trimmed.startsWith("===")) continue
+                if (trimmed.startsWith(">")) continue
+                if (trimmed.startsWith("SHA-256", ignoreCase = true)) continue
+                if (trimmed.startsWith("Full Changelog", ignoreCase = true) || trimmed.startsWith("New Contributors", ignoreCase = true)) continue
+
+                var line = markdownLinkRegex.replace(trimmed, "$1")
+                line = urlRegex.replace(line, "")
+                line = line.replace(Regex("^[#*•\\-]+\\s*"), "")
+                line = line.replace("#", "")
+                line = line.replace("*", "")
+                line = line.replace("`", "")
+                line = line.replace("|", " ")
+                line = line.replace("[", "").replace("]", "")
+                line = line.replace("/", " and ")
+                line = multiSpaceRegex.replace(line, " ").trim()
+
+                if (line.isEmpty()) continue
+                val lower = line.lowercase()
+                if (lower.startsWith("ridervoice v") ||
+                    lower == "release highlights" ||
+                    lower == "overview" ||
+                    lower.contains("cryptographic checksum") ||
+                    lower.contains("release notes") ||
+                    lower == "key improvements and fixes"
+                ) {
+                    continue
+                }
+                cleanedLines.add("• $line")
+            }
+
+            return if (cleanedLines.isEmpty()) DEFAULT_V00320_NOTES else cleanedLines.joinToString("\n")
+        }
     }
 
     @Volatile private var lastCheckTimestamp = 0L
     @Volatile private var cachedReleaseInfo: AppReleaseInfo? = null
 
-    private val httpClient = OkHttpClient.Builder()
+    @androidx.annotation.VisibleForTesting
+    internal var httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
-    private val downloadHttpClient = OkHttpClient.Builder()
+    @androidx.annotation.VisibleForTesting
+    internal var downloadHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val reqUrl = chain.request().url.toString()
+            if (!isAllowedDownloadUrl(reqUrl)) {
+                throw SecurityException("Blocked untrusted OTA download/redirect URL: $reqUrl")
+            }
+            chain.proceed(chain.request())
+        }
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
         .build()
 
     private val gson = Gson()
+
+    /** Application-scoped coroutine scope so downloads survive screen/ViewModel navigation. */
+    private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _uiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
@@ -116,7 +228,7 @@ class UpdateManager @Inject constructor(
     }
 
     val currentVersionName: String
-        get() = BuildConfig.VERSION_NAME
+        get() = BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
 
     val currentVersionCode: Long
         get() {
@@ -132,7 +244,7 @@ class UpdateManager @Inject constructor(
             }
         }
 
-    fun checkForUpdates(scope: CoroutineScope, forceRefresh: Boolean = false) {
+    fun checkForUpdates(scope: CoroutineScope = updateScope, forceRefresh: Boolean = false) {
         if (_uiState.value is UpdateUiState.Checking || _uiState.value is UpdateUiState.Downloading) return
 
         val now = System.currentTimeMillis()
@@ -146,7 +258,10 @@ class UpdateManager @Inject constructor(
                     currentVersion = currentVersionName
                 )
             } else {
-                _uiState.value = UpdateUiState.UpToDate(currentVersion = currentVersionName)
+                _uiState.value = UpdateUiState.UpToDate(
+                    currentVersion = currentVersionName,
+                    releaseNotes = cached.releaseNotes.ifBlank { DEFAULT_V00320_NOTES }
+                )
             }
             return
         }
@@ -170,37 +285,46 @@ class UpdateManager @Inject constructor(
                     reqBuilder.header("If-None-Match", cachedEtag)
                 }
 
-                val response = httpClient.newCall(reqBuilder.build()).execute()
-                val code = response.code
-
-                if (code == 304) {
-                    val cachedJson = prefs.getString(KEY_LAST_RELEASE_JSON, null)
-                    if (!cachedJson.isNullOrBlank()) {
-                        try {
-                            val cachedRel = gson.fromJson(cachedJson, GitHubRelease::class.java)
-                            releaseInfo = parseReleaseToInfo(cachedRel)
-                        } catch (_: Exception) {}
-                    }
-                    if (releaseInfo == null) {
-                        _uiState.value = UpdateUiState.UpToDate(currentVersion = currentVersionName)
-                        return@launch
-                    }
-                } else if (code == 403 || code == 429) {
-                    rateLimited = true
-                    Log.w(TAG, "GitHub REST API rate limit encountered ($code). Falling back to direct web release redirect.")
-                } else if (code == 200) {
-                    val newEtag = response.header("ETag")
-                    val body = response.body?.string()
-                    if (!body.isNullOrBlank()) {
-                        if (!newEtag.isNullOrBlank()) {
-                            prefs.edit().putString(KEY_LAST_ETAG, newEtag).putString(KEY_LAST_RELEASE_JSON, body).apply()
+                httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                    when (val code = response.code) {
+                        304 -> {
+                            val cachedJson = prefs.getString(KEY_LAST_RELEASE_JSON, null)
+                            if (!cachedJson.isNullOrBlank()) {
+                                try {
+                                    val cachedRel = gson.fromJson(cachedJson, GitHubRelease::class.java)
+                                    releaseInfo = parseReleaseToInfo(cachedRel)
+                                } catch (_: Exception) {}
+                            }
+                            if (releaseInfo == null) {
+                                _uiState.value = UpdateUiState.UpToDate(
+                                    currentVersion = currentVersionName,
+                                    releaseNotes = DEFAULT_V00320_NOTES
+                                )
+                                return@launch
+                            }
                         }
-                        val release = gson.fromJson(body, GitHubRelease::class.java)
-                        releaseInfo = parseReleaseToInfo(release)
+                        403, 429 -> {
+                            rateLimited = true
+                            Log.w(TAG, "GitHub REST API rate limit encountered ($code). Falling back to direct web release redirect.")
+                        }
+                        200 -> {
+                            val newEtag = response.header("ETag")
+                            val body = response.body?.string()
+                            if (!body.isNullOrBlank()) {
+                                if (!newEtag.isNullOrBlank()) {
+                                    prefs.edit().putString(KEY_LAST_ETAG, newEtag).putString(KEY_LAST_RELEASE_JSON, body).apply()
+                                }
+                                val release = gson.fromJson(body, GitHubRelease::class.java)
+                                releaseInfo = parseReleaseToInfo(release)
+                            }
+                        }
+                        404 -> {
+                            _uiState.value = UpdateUiState.Error("No releases published yet on repository.")
+                            return@launch
+                        }
+                        else -> Unit
                     }
-                } else if (code == 404) {
-                    _uiState.value = UpdateUiState.Error("No releases published yet on repository.")
-                    return@launch
+                    Unit
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "GitHub REST API call failed (${e.message}). Falling back to web release redirect.")
@@ -208,18 +332,19 @@ class UpdateManager @Inject constructor(
 
             // Resilient Fallback: If GitHub API was rate limited or failed, fetch from the official web redirect
             // https://github.com/BuzyU/Rider_APP/releases/latest which has NO REST API rate limit!
-            if (releaseInfo == null) {
+            var resolvedRelease = releaseInfo
+            if (resolvedRelease == null) {
                 try {
-                    releaseInfo = fetchReleaseViaWebRedirect()
-                    if (releaseInfo != null) {
-                        Log.i(TAG, "Successfully resolved release ${releaseInfo.tagName} via web redirect fallback.")
+                    resolvedRelease = fetchReleaseViaWebRedirect()
+                    if (resolvedRelease != null) {
+                        Log.i(TAG, "Successfully resolved release ${resolvedRelease.tagName} via web redirect fallback.")
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Web redirect fallback failed: ${e.message}")
                 }
             }
 
-            if (releaseInfo == null) {
+            if (resolvedRelease == null) {
                 if (rateLimited) {
                     _uiState.value = UpdateUiState.Error("GitHub API rate limit exceeded and fallback failed. Please try again later.")
                 } else {
@@ -229,55 +354,79 @@ class UpdateManager @Inject constructor(
             }
 
             lastCheckTimestamp = System.currentTimeMillis()
-            cachedReleaseInfo = releaseInfo
+            cachedReleaseInfo = resolvedRelease
 
-            val releaseVersion = releaseInfo.versionName
+            val releaseVersion = resolvedRelease.versionName
             val latestVer = AppVersion.parse(releaseVersion)
             val installedVer = AppVersion.parse(currentVersionName)
 
+            val updatesDir = File(context.cacheDir, "updates")
+            pruneStaleUpdates(updatesDir, keepVersion = releaseVersion)
+
             if (latestVer.isNewerThan(installedVer)) {
-                val updatesDir = File(context.cacheDir, "updates")
                 val existingApk = File(updatesDir, "Rider_APP-v${releaseVersion}.apk")
                 if (existingApk.exists() && existingApk.length() > 0) {
-                    val expectedHash = releaseInfo.sha256Checksum
-                    val matchesChecksum = if (!expectedHash.isNullOrBlank()) {
-                        calculateSha256(existingApk).equals(expectedHash.trim(), ignoreCase = true)
-                    } else true
-                    if (matchesChecksum) {
+                    val expectedHash = resolvedRelease.sha256Checksum
+                    // Fail closed: cached APK MUST pass SHA-256 + package/signature/non-downgrade verification
+                    val verifiedCached = !expectedHash.isNullOrBlank() &&
+                        calculateSha256(existingApk).equals(expectedHash.trim(), ignoreCase = true) &&
+                        verifyArchiveSecurity(existingApk) == null
+                    if (verifiedCached) {
                         _uiState.value = UpdateUiState.ReadyToInstall(
-                            releaseInfo = releaseInfo,
+                            releaseInfo = resolvedRelease,
                             apkFile = existingApk
                         )
                         return@launch
+                    } else {
+                        existingApk.delete()
                     }
                 }
 
                 _uiState.value = UpdateUiState.UpdateAvailable(
-                    releaseInfo = releaseInfo,
+                    releaseInfo = resolvedRelease,
                     currentVersion = currentVersionName
                 )
             } else {
-                _uiState.value = UpdateUiState.UpToDate(currentVersion = currentVersionName)
+                _uiState.value = UpdateUiState.UpToDate(
+                    currentVersion = currentVersionName,
+                    releaseNotes = resolvedRelease.releaseNotes.ifBlank { DEFAULT_V00320_NOTES }
+                )
             }
         }
     }
 
-    private fun parseReleaseToInfo(release: GitHubRelease): AppReleaseInfo? {
-        val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) } ?: return null
+    private fun pruneStaleUpdates(updatesDir: File, keepVersion: String) {
+        if (!updatesDir.isDirectory) return
+        val keepApk = "Rider_APP-v${keepVersion}.apk"
+        val keepPart = "Rider_APP-v${keepVersion}.apk.part"
+        updatesDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name != keepApk && file.name != keepPart) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun readApkChecksum(text: String?, apkName: String): String? {
+        val parts = text?.trim()?.split(Regex("\\s+"), limit = 2) ?: return null
+        if (parts.size > 1 && parts[1].removePrefix("*") != apkName) return null
+        return parts[0].takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun parseReleaseToInfo(release: GitHubRelease): AppReleaseInfo? {
+        // Migration downloads are for manual use only. Never let asset order pick the update.
+        val releaseVersion = release.tagName.removePrefix("v").removePrefix("V")
+        if (!isValidVersionName(releaseVersion)) return null
+        val apkAsset = release.assets.singleOrNull { it.name == "Rider_APP-v$releaseVersion.apk" } ?: return null
 
         var sha256Checksum: String? = null
-        val shaAsset = release.assets.firstOrNull {
-            it.name.endsWith(".sha256", ignoreCase = true) || it.name.contains("checksum", ignoreCase = true)
-        }
+        val shaAsset = release.assets.singleOrNull { it.name == "${apkAsset.name}.sha256" }
 
         if (shaAsset != null) {
             try {
                 val shaReq = Request.Builder().url(shaAsset.downloadUrl).build()
-                val shaResp = httpClient.newCall(shaReq).execute()
-                val shaContent = shaResp.body?.string()?.trim()
-                if (!shaContent.isNullOrBlank()) {
-                    val match = Regex("[a-fA-F0-9]{64}").find(shaContent)
-                    sha256Checksum = match?.value
+                httpClient.newCall(shaReq).execute().use { shaResp ->
+                    if (shaResp.isSuccessful) sha256Checksum = readApkChecksum(shaResp.body?.string(), apkAsset.name)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to download sha256 asset: ${e.message}")
@@ -285,18 +434,17 @@ class UpdateManager @Inject constructor(
         }
 
         if (sha256Checksum == null && !release.body.isNullOrBlank()) {
-            val match = Regex("[a-fA-F0-9]{64}").find(release.body)
-            sha256Checksum = match?.value
+            sha256Checksum = Regex("(?im)^SHA-256:[ \\t]*([a-f0-9]{64})[ \\t]*$")
+                .find(release.body)?.groupValues?.get(1)
         }
 
-        val releaseVersion = release.tagName.removePrefix("v").removePrefix("V")
         return AppReleaseInfo(
             versionName = releaseVersion,
             tagName = release.tagName,
             apkFileName = apkAsset.name,
             downloadUrl = apkAsset.downloadUrl,
             apkSizeBytes = apkAsset.size,
-            releaseNotes = release.body?.ifBlank { "Performance improvements and bug fixes." } ?: "Performance improvements and bug fixes.",
+            releaseNotes = formatReleaseNotesForApp(release.body),
             publishedAt = release.publishedAt ?: "Recently",
             sha256Checksum = sha256Checksum
         )
@@ -313,8 +461,9 @@ class UpdateManager @Inject constructor(
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36")
             .build()
 
-        val resp = nonRedirectingClient.newCall(req).execute()
-        val location = resp.header("Location") ?: return null
+        val location = nonRedirectingClient.newCall(req).execute().use { resp ->
+            resp.header("Location")
+        } ?: return null
 
         // Location header format: https://github.com/BuzyU/Rider_APP/releases/tag/v0.0.3.5
         val tagName = location.substringAfterLast("/").trim()
@@ -330,12 +479,9 @@ class UpdateManager @Inject constructor(
         var sha256Checksum: String? = null
         try {
             val shaReq = Request.Builder().url(shaDownloadUrl).build()
-            val shaResp = httpClient.newCall(shaReq).execute()
-            if (shaResp.isSuccessful) {
-                val content = shaResp.body?.string()?.trim()
-                if (!content.isNullOrBlank()) {
-                    val match = Regex("[a-fA-F0-9]{64}").find(content)
-                    sha256Checksum = match?.value
+            httpClient.newCall(shaReq).execute().use { shaResp ->
+                if (shaResp.isSuccessful) {
+                    sha256Checksum = readApkChecksum(shaResp.body?.string(), apkFileName)
                 }
             }
         } catch (e: Exception) {
@@ -345,9 +491,10 @@ class UpdateManager @Inject constructor(
         var apkSizeBytes = 0L
         try {
             val headReq = Request.Builder().url(apkDownloadUrl).head().build()
-            val headResp = httpClient.newCall(headReq).execute()
-            if (headResp.isSuccessful) {
-                apkSizeBytes = headResp.header("Content-Length")?.toLongOrNull() ?: 0L
+            httpClient.newCall(headReq).execute().use { headResp ->
+                if (headResp.isSuccessful) {
+                    apkSizeBytes = headResp.header("Content-Length")?.toLongOrNull() ?: 0L
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Direct HEAD content-length fetch failed: ${e.message}")
@@ -359,7 +506,7 @@ class UpdateManager @Inject constructor(
             apkFileName = apkFileName,
             downloadUrl = apkDownloadUrl,
             apkSizeBytes = apkSizeBytes,
-            releaseNotes = "Performance improvements and bug fixes for RiderVoice $tagName.",
+            releaseNotes = DEFAULT_V00320_NOTES,
             publishedAt = "Latest Release",
             sha256Checksum = sha256Checksum
         )
@@ -372,16 +519,34 @@ class UpdateManager @Inject constructor(
         )
     }
 
-    fun startDownload(releaseInfo: AppReleaseInfo, scope: CoroutineScope) {
+    fun startDownload(releaseInfo: AppReleaseInfo, scope: CoroutineScope = updateScope) {
         downloadJob?.cancel()
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        pruneStaleUpdates(updatesDir, keepVersion = releaseInfo.versionName)
 
         val requiredBytes = if (releaseInfo.apkSizeBytes > 0) releaseInfo.apkSizeBytes + 20_000_000 else 80_000_000
         if (updatesDir.usableSpace < requiredBytes) {
             _uiState.value = UpdateUiState.Error(
                 message = "Insufficient storage space on device to download update.",
                 downloadUrl = releaseInfo.downloadUrl
+            )
+            return
+        }
+
+        if (!isValidVersionName(releaseInfo.versionName)) {
+            _uiState.value = UpdateUiState.Error(
+                message = "Security violation: Invalid release version name.",
+                canRetry = false,
+                downloadUrl = null
+            )
+            return
+        }
+        if (!isAllowedDownloadUrl(releaseInfo.downloadUrl)) {
+            _uiState.value = UpdateUiState.Error(
+                message = "Security violation: Untrusted download URL rejected.",
+                canRetry = false,
+                downloadUrl = null
             )
             return
         }
@@ -429,80 +594,81 @@ class UpdateManager @Inject constructor(
                         Log.i(TAG, "Resuming update download at byte $downloadedSoFar (attempt $attempt/$maxRetries)")
                     }
 
-                    val response = downloadHttpClient.newCall(reqBuilder.build()).execute()
-                    val code = response.code
+                    downloadHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                        val code = response.code
 
-                    if (code != 200 && code != 206) {
-                        if (code == 416) {
-                            Log.w(TAG, "HTTP 416 Range Not Satisfiable. Resetting partial file and restarting.")
-                            partFile.delete()
-                            continue
-                        }
-                        throw java.io.IOException("Download server returned HTTP $code.")
-                    }
-
-                    val isResume = (code == 206)
-                    val body = response.body ?: throw java.io.IOException("Empty response body from download server")
-                    val totalLength = when {
-                        isResume -> {
-                            val contentRange = response.header("Content-Range")
-                            val totalFromRange = contentRange?.substringAfterLast("/")?.toLongOrNull()
-                            totalFromRange ?: if (releaseInfo.apkSizeBytes > 0) releaseInfo.apkSizeBytes else (downloadedSoFar + body.contentLength())
-                        }
-                        body.contentLength() > 0 -> body.contentLength()
-                        releaseInfo.apkSizeBytes > 0 -> releaseInfo.apkSizeBytes
-                        else -> 0L
-                    }
-
-                    val append = isResume && downloadedSoFar > 0
-                    if (!append && partFile.exists()) {
-                        partFile.delete()
-                    }
-
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile, append).use { output ->
-                            val buffer = ByteArray(64 * 1024) // 64 KB buffer for high-bandwidth mobile streaming
-                            var bytesRead: Int
-                            var totalDownloaded = if (append) downloadedSoFar else 0L
-                            var lastTimestamp = System.currentTimeMillis()
-                            var bytesSinceLastTimestamp = 0L
-
-                            while (input.read(buffer).also { bytesRead = it } != -1) {
-                                ensureActive()
-
-                                output.write(buffer, 0, bytesRead)
-                                totalDownloaded += bytesRead
-                                bytesSinceLastTimestamp += bytesRead
-
-                                val now = System.currentTimeMillis()
-                                val elapsed = now - lastTimestamp
-                                if (elapsed >= 500) {
-                                    val speedBps = (bytesSinceLastTimestamp.toDouble() / (elapsed / 1000.0)).toLong()
-                                    val currentSpeedText = formatSpeed(speedBps)
-                                    lastTimestamp = now
-                                    bytesSinceLastTimestamp = 0L
-
-                                    val progressPercent = if (totalLength > 0) {
-                                        ((totalDownloaded * 100) / totalLength).toInt().coerceIn(0, 99)
-                                    } else 0
-
-                                    _uiState.value = UpdateUiState.Downloading(
-                                        releaseInfo = releaseInfo,
-                                        downloadedBytes = totalDownloaded,
-                                        totalBytes = totalLength,
-                                        progressPercent = progressPercent,
-                                        speedText = currentSpeedText
-                                    )
-                                }
+                        if (code != 200 && code != 206) {
+                            if (code == 416) {
+                                Log.w(TAG, "HTTP 416 Range Not Satisfiable. Resetting partial file and restarting.")
+                                partFile.delete()
+                                return@use
                             }
-                            output.flush()
+                            throw java.io.IOException("Download server returned HTTP $code.")
                         }
-                    }
 
-                    if (totalLength <= 0 || partFile.length() >= totalLength) {
-                        isCompleted = true
-                    } else {
-                        Log.w(TAG, "Stream ended prematurely: got ${partFile.length()} of $totalLength bytes. Retrying...")
+                        val isResume = (code == 206)
+                        val body = response.body ?: throw java.io.IOException("Empty response body from download server")
+                        val totalLength = when {
+                            isResume -> {
+                                val contentRange = response.header("Content-Range")
+                                val totalFromRange = contentRange?.substringAfterLast("/")?.toLongOrNull()
+                                totalFromRange ?: if (releaseInfo.apkSizeBytes > 0) releaseInfo.apkSizeBytes else (downloadedSoFar + body.contentLength())
+                            }
+                            body.contentLength() > 0 -> body.contentLength()
+                            releaseInfo.apkSizeBytes > 0 -> releaseInfo.apkSizeBytes
+                            else -> 0L
+                        }
+
+                        val append = isResume && downloadedSoFar > 0
+                        if (!append && partFile.exists()) {
+                            partFile.delete()
+                        }
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile, append).use { output ->
+                                val buffer = ByteArray(64 * 1024) // 64 KB buffer for high-bandwidth mobile streaming
+                                var bytesRead: Int
+                                var totalDownloaded = if (append) downloadedSoFar else 0L
+                                var lastTimestamp = System.currentTimeMillis()
+                                var bytesSinceLastTimestamp = 0L
+
+                                while (input.read(buffer).also { bytesRead = it } != -1) {
+                                    ensureActive()
+
+                                    output.write(buffer, 0, bytesRead)
+                                    totalDownloaded += bytesRead
+                                    bytesSinceLastTimestamp += bytesRead
+
+                                    val now = System.currentTimeMillis()
+                                    val elapsed = now - lastTimestamp
+                                    if (elapsed >= 500) {
+                                        val speedBps = (bytesSinceLastTimestamp.toDouble() / (elapsed / 1000.0)).toLong()
+                                        val currentSpeedText = formatSpeed(speedBps)
+                                        lastTimestamp = now
+                                        bytesSinceLastTimestamp = 0L
+
+                                        val progressPercent = if (totalLength > 0) {
+                                            ((totalDownloaded * 100) / totalLength).toInt().coerceIn(0, 99)
+                                        } else 0
+
+                                        _uiState.value = UpdateUiState.Downloading(
+                                            releaseInfo = releaseInfo,
+                                            downloadedBytes = totalDownloaded,
+                                            totalBytes = totalLength,
+                                            progressPercent = progressPercent,
+                                            speedText = currentSpeedText
+                                        )
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+
+                        if (totalLength <= 0 || partFile.length() >= totalLength) {
+                            isCompleted = true
+                        } else {
+                            Log.w(TAG, "Stream ended prematurely: got ${partFile.length()} of $totalLength bytes. Retrying...")
+                        }
                     }
 
                 } catch (e: CancellationException) {
@@ -574,83 +740,16 @@ class UpdateManager @Inject constructor(
                 return
             }
 
-            val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageArchiveInfo(
-                    tempFile.absolutePath,
-                    PackageManager.PackageInfoFlags.of(0)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, 0)
-            }
-
-            if (packageInfo == null) {
+            val securityError = verifyArchiveSecurity(tempFile)
+            if (securityError != null) {
                 tempFile.delete()
-                _uiState.value = UpdateUiState.Error("Downloaded file is not a valid Android application package (APK).")
+                _uiState.value = UpdateUiState.Error(securityError, canRetry = false)
                 return
             }
 
-            if (packageInfo.packageName != context.packageName) {
+            if (!isValidVersionName(releaseInfo.versionName)) {
                 tempFile.delete()
-                _uiState.value = UpdateUiState.Error(
-                    "Security violation: Package ID (${packageInfo.packageName}) does not match RiderVoice (${context.packageName})."
-                )
-                return
-            }
-
-            // SEC-2: Verify signing certificate matches currently installed app
-            try {
-                val currentSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    context.packageManager.getPackageInfo(
-                        context.packageName,
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
-                    ).signingInfo?.apkContentsSigners
-                } else {
-                    @Suppress("DEPRECATION")
-                    context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
-                }
-
-                val archiveSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    context.packageManager.getPackageArchiveInfo(
-                        tempFile.absolutePath,
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
-                    )?.signingInfo?.apkContentsSigners
-                } else {
-                    @Suppress("DEPRECATION")
-                    context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, PackageManager.GET_SIGNATURES)?.signatures
-                }
-
-                if (currentSignatures != null && archiveSignatures != null && currentSignatures.isNotEmpty() && archiveSignatures.isNotEmpty()) {
-                    val signatureMatches = currentSignatures.any { cur ->
-                        archiveSignatures.any { arc -> cur == arc }
-                    }
-                    if (!signatureMatches) {
-                        tempFile.delete()
-                        _uiState.value = UpdateUiState.Error(
-                            "Security violation: APK signing certificate mismatch. Update rejected to protect against tampering."
-                        )
-                        return
-                    }
-                }
-            } catch (certEx: Exception) {
-                Log.w(TAG, "Signing certificate verification warning: ${certEx.message}")
-            }
-
-            val archiveVersion = AppVersion.parse(packageInfo.versionName)
-            val installedVersion = AppVersion.parse(currentVersionName)
-
-            val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                packageInfo.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                packageInfo.versionCode.toLong()
-            }
-
-            if (archiveVersion < installedVersion || archiveVersionCode < currentVersionCode) {
-                tempFile.delete()
-                _uiState.value = UpdateUiState.Error(
-                    "Downgrade attack rejected: Downloaded version ($archiveVersion / code $archiveVersionCode) is older than currently installed ($installedVersion / code $currentVersionCode)."
-                )
+                _uiState.value = UpdateUiState.Error("Security violation: Invalid release version name (${releaseInfo.versionName}). Download rejected.")
                 return
             }
 
@@ -675,6 +774,107 @@ class UpdateManager @Inject constructor(
             tempFile.delete()
             _uiState.value = UpdateUiState.Error("Verification error: ${e.localizedMessage ?: "Unknown verification fault"}")
         }
+    }
+
+    /**
+     * Validates an APK archive's package ID, signing certificate (API-level safe for API <28, 28-32, and 33+),
+     * and non-downgrade version constraints. Returns null if valid, or a user-facing error message if rejected.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun verifyArchiveSecurity(apkFile: File): String? {
+        val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(0)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        } ?: return "Downloaded file is not a valid Android application package (APK)."
+
+        if (packageInfo.packageName != context.packageName) {
+            return "Security violation: Package ID (${packageInfo.packageName}) does not match RiderVoice (${context.packageName})."
+        }
+
+        // SEC-2: Verify signing certificate matches currently installed app (API 33+, API 28-32, and API <28 safe)
+        try {
+            val currentSignatures = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    context.packageManager.getPackageInfo(
+                        context.packageName,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                    ).signingInfo?.apkContentsSigners
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageInfo(
+                        context.packageName,
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    ).signingInfo?.apkContentsSigners
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
+                }
+            }
+
+            val archiveSignatures = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    context.packageManager.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                    )?.signingInfo?.apkContentsSigners
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageArchiveInfo(
+                        apkFile.absolutePath,
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    )?.signingInfo?.apkContentsSigners
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)?.signatures
+                }
+            }
+
+            if (archiveSignatures == null || archiveSignatures.isEmpty()) {
+                return "Security violation: APK archive has no verifiable signing certificates. Update rejected."
+            }
+
+            if (currentSignatures == null || currentSignatures.isEmpty()) {
+                return "Security violation: Unable to verify installed app signing certificate. Update rejected."
+            }
+
+            // Both normal releases and the completed migration have one current production signer.
+            val archiveSigner = archiveSignatures.singleOrNull()
+            if (archiveSigner == null || currentSignatures.singleOrNull() != archiveSigner) {
+                return context.getString(R.string.update_signer_mismatch)
+            }
+            val expectedPin = BuildConfig.EXPECTED_SIGNER_SHA256.replace(":", "").trim()
+            if (expectedPin.isNotEmpty() && !sha256Hex(archiveSigner.toByteArray()).equals(expectedPin, ignoreCase = true)) {
+                return context.getString(R.string.update_signer_mismatch)
+            }
+        } catch (certEx: Throwable) {
+            Log.e(TAG, "Signing certificate verification failed closed: ${certEx.message}")
+            return "Security violation: APK signing certificate verification failed (${certEx.javaClass.simpleName}). Update rejected."
+        }
+
+        val archiveVersion = AppVersion.parse(packageInfo.versionName)
+        val installedVersion = AppVersion.parse(currentVersionName)
+
+        val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            packageInfo.versionCode.toLong()
+        }
+
+        if (archiveVersion < installedVersion || archiveVersionCode < currentVersionCode) {
+            return "Downgrade attack rejected: Downloaded version ($archiveVersion / code $archiveVersionCode) is older than currently installed ($installedVersion / code $currentVersionCode)."
+        }
+
+        return null
     }
 
     fun installUpdate(apkFile: File, releaseInfo: AppReleaseInfo) {

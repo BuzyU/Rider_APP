@@ -5,13 +5,69 @@ on:
     tags:
       - 'v*'
       - 'V*'
+  workflow_dispatch:
+    inputs:
+      enableOfflineMeshInRelease:
+        description: 'Enable offline mesh in release build'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 jobs:
+  verify-quality-gates:
+    name: Verify Quality Gates Before Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Android Unit Tests & Lint
+        working-directory: mobile-app
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace
+
+      - name: Run Backend Lint & Tests
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          DATABASE_URL: postgresql://localhost:5432/ridervoice_test
+          DIRECT_URL: postgresql://localhost:5432/ridervoice_test
+          LIVEKIT_URL: ''
+        run: |
+          npm ci
+          npx prisma generate
+          npx prisma validate
+          npm run lint
+          npm test
+
+      - name: Run Web App Tests & Typecheck
+        working-directory: web-app
+        run: |
+          npm ci
+          npm test
+          npx tsc --noEmit --incremental false
+
   build-and-release:
     name: Build & Publish Release APK
+    needs: [verify-quality-gates]
     runs-on: ubuntu-latest
 
     steps:
@@ -30,14 +86,30 @@ jobs:
       - name: Extract Version & Enforce Bucket Bounds Validation
         id: versioning
         run: |
-          TAG_NAME="${GITHUB_REF#refs/tags/}"
-          # Strip leading 'v' or 'V' and optional dot
-          VERSION_NAME="${TAG_NAME#[vV]}"
-          VERSION_NAME="${VERSION_NAME#.}"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            VERSION_NAME="${TAG_NAME#[vV]}"
+            VERSION_NAME="${VERSION_NAME#.}"
+          else
+            # workflow_dispatch runs on a branch ref (e.g. refs/heads/main); read versionName from build.gradle
+            VERSION_NAME=$(grep -Eo "def defaultVersionName\s*=\s*['\"][^'\"]+['\"]" mobile-app/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
+            if [ -z "$VERSION_NAME" ]; then
+              VERSION_NAME=$(grep -Eo 'versionName\s+"[0-9.]+"' mobile-app/app/build.gradle | head -n 1 | grep -Eo '[0-9.]+')
+            fi
+            if [ -z "$VERSION_NAME" ]; then
+              echo "::error::Could not determine release versionName from mobile-app/app/build.gradle for workflow_dispatch."
+              exit 1
+            fi
+            TAG_NAME="v${VERSION_NAME}"
+          fi
           echo "Processing release tag: $TAG_NAME (versionName: $VERSION_NAME)"
 
           # Strip build suffixes/metadata for numerical parsing
           CLEAN_VER="${VERSION_NAME%%[-+]*}"
+          if ! [[ "$CLEAN_VER" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+            echo "::error::Invalid numeric version format: '$CLEAN_VER' (from TAG_NAME='$TAG_NAME')"
+            exit 1
+          fi
           IFS='.' read -r -a PARTS <<< "$CLEAN_VER"
 
           MAJOR=${PARTS[0]:-0}
@@ -74,53 +146,119 @@ jobs:
           echo "VERSION_CODE=$VERSION_CODE" >> $GITHUB_ENV
           echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
 
-      - name: Configure Keystore Signing (Optional Secrets)
+      - name: Configure Production Keystore Signing (Fail-Closed)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
         run: |
-          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
-            echo "Decoding production keystore from repository secrets..."
-            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > mobile-app/app/release.keystore
-            echo "KEYSTORE_FILE=release.keystore" >> $GITHUB_ENV
-            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
-            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> $GITHUB_ENV
-          elif [ "${{ vars.ALLOW_INSECURE_RELEASE_BUILD }}" = "true" ]; then
-            echo "::warning::ALLOW_INSECURE_RELEASE_BUILD is enabled. Using debug-fallback keystore."
-            echo "ALLOW_INSECURE_RELEASE_BUILD=true" >> $GITHUB_ENV
-            echo "KEYSTORE_FILE=signing/debug-fallback.keystore" >> $GITHUB_ENV
-            echo "KEYSTORE_PASSWORD=android" >> $GITHUB_ENV
-            echo "KEY_ALIAS=androiddebugkey" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=android" >> $GITHUB_ENV
-          else
-            echo "::error::Release build requires real signing credentials. KEYSTORE_BASE64 secret is not configured and ALLOW_INSECURE_RELEASE_BUILD is false."
+          MISSING=""
+          [ -z "$KEYSTORE_BASE64" ] && MISSING="$MISSING KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASSWORD" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && MISSING="$MISSING KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required production signing secret(s):$MISSING. Refusing to fall back to debug keystore."
             exit 1
           fi
+          echo "Decoding production keystore from repository secrets..."
+          echo "$KEYSTORE_BASE64" | base64 --decode > mobile-app/app/release.keystore
+          KEYSTORE_SHA256="$(keytool -exportcert -keystore mobile-app/app/release.keystore -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)"
+          RESOLVED_SIGNER_SHA256="$(bash .github/scripts/check-release-signer.sh "$KEYSTORE_SHA256")"
+          echo "KEYSTORE_FILE=release.keystore" >> $GITHUB_ENV
+          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
+          echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
+          echo "KEY_PASSWORD=$KEY_PASSWORD" >> $GITHUB_ENV
+          echo "EXPECTED_SIGNER_SHA256=$RESOLVED_SIGNER_SHA256" >> $GITHUB_ENV
+          echo "USING_PRODUCTION_KEYSTORE=true" >> $GITHUB_ENV
 
-      - name: Grant Execute Permissions for Gradlew
-        run: chmod +x mobile-app/gradlew
+      - name: Grant Execute Permissions for Scripts and Gradlew
+        run: |
+          chmod +x mobile-app/gradlew
+          chmod +x .github/scripts/verify-release-apk.sh
 
       - name: Build Release APK
         working-directory: mobile-app
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
-          ./gradlew assembleRelease \
+          if [[ ! "$MAPS_API_KEY" =~ ^AIza[A-Za-z0-9_-]{35}$ ]]; then
+            echo "::error::Set a valid MAPS_API_KEY repository secret before publishing."
+            exit 1
+          fi
+          MESH_FLAG="true"
+          if [ "${{ inputs.enableOfflineMeshInRelease || github.event.inputs.enableOfflineMeshInRelease }}" = "false" ]; then
+            MESH_FLAG="false"
+          fi
+          VERIFY_TASK=""
+          if [ "$MESH_FLAG" = "true" ]; then
+            VERIFY_TASK="verifyReleaseOfflineMeshFlags"
+          fi
+          ./gradlew assembleRelease $VERIFY_TASK \
             -PversionName="${{ env.VERSION_NAME }}" \
             -PversionCode="${{ env.VERSION_CODE }}" \
+            -PenableOfflineMeshInRelease="$MESH_FLAG" \
+            -PexpectedSignerSha256="${{ env.EXPECTED_SIGNER_SHA256 }}" \
             --stacktrace
 
-      - name: Verify APK Signer Certificate Fingerprint
+      - name: Verify Google Maps configuration in the signed manifest
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
-          BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
-          APK_SOURCE="mobile-app/app/build/outputs/apk/release/app-release.apk"
-          CERT_DIGEST=$("$BUILD_TOOLS_DIR/apksigner" verify --print-certs "$APK_SOURCE" | grep "Signer #1 certificate SHA-256 digest:" | awk '{print $NF}')
-          echo "APK Signer SHA-256 digest: $CERT_DIGEST"
-          if [ -n "${{ secrets.EXPECTED_SIGNER_SHA256 }}" ]; then
-            if [ "$CERT_DIGEST" != "${{ secrets.EXPECTED_SIGNER_SHA256 }}" ]; then
-              echo "::error::Signer SHA-256 mismatch! Expected ${{ secrets.EXPECTED_SIGNER_SHA256 }} but found $CERT_DIGEST"
-              exit 1
-            fi
-            echo "Signer SHA-256 successfully verified against expected secret."
-          fi
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          tools = pathlib.Path(os.environ["ANDROID_HOME"]) / "build-tools"
+          aapt = sorted(tools.glob("*/aapt2"))[-1]
+          apk = "mobile-app/app/build/outputs/apk/release/app-release.apk"
+          xml = subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
+          key = os.environ["MAPS_API_KEY"]
+          entries = xml.split("com.google.android.geo.API_KEY", 1)
+          if len(entries) != 2 or '"' + key + '"' not in entries[1].split("E:", 1)[0]:
+              raise SystemExit("Google Maps key missing or incorrect in the release APK")
+          print("Verified the configured Android Maps key")
+          PY
 
-      - name: Prepare Versioned Assets & Calculate SHA-256 Checksum
+      - name: Verify Release APK Offline Mesh Flags (WP-153)
+        run: |
+          APK_SOURCE="mobile-app/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Generated APK not found at $APK_SOURCE"
+            exit 1
+          fi
+          DEXDUMP_CMD=""
+          if command -v dexdump >/dev/null 2>&1; then
+            DEXDUMP_CMD="dexdump"
+          elif [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/build-tools" ]; then
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+            if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/dexdump" ]; then
+              DEXDUMP_CMD="$BUILD_TOOLS_DIR/dexdump"
+            fi
+          fi
+          if [ -z "$DEXDUMP_CMD" ]; then
+            echo "::error::dexdump not found on PATH or in ANDROID_HOME/build-tools."
+            exit 1
+          fi
+          TMP_DEX_DIR="$(mktemp -d)"
+          unzip -q -o "$APK_SOURCE" "classes*.dex" -d "$TMP_DEX_DIR"
+          python3 - "$TMP_DEX_DIR" "$DEXDUMP_CMD" << 'PYEOF'
+          import glob, re, subprocess, sys
+          dex_dir, dexdump = sys.argv[1], sys.argv[2]
+          dump = ""
+          for p in sorted(glob.glob(f"{dex_dir}/classes*.dex")):
+              dump += subprocess.check_output([dexdump, "-d", p], text=True, errors="replace")
+          m_mesh = re.search(r"name\s*:\s*'OFFLINE_MESH_BUILD_ENABLED'.{0,200}?(?:value\s*:\s*|=\s*)(true|false)", dump, re.S)
+          m_room = re.search(r"name\s*:\s*'PER_ROOM_OFFLINE_CONFIG_ENABLED'.{0,200}?(?:value\s*:\s*|=\s*)(true|false)", dump, re.S)
+          print(f"Release APK DEX BuildConfig inspection: OFFLINE_MESH_BUILD_ENABLED={m_mesh.group(1) if m_mesh else 'MISSING'}, PER_ROOM_OFFLINE_CONFIG_ENABLED={m_room.group(1) if m_room else 'MISSING'}")
+          if (m_mesh and m_mesh.group(1) == "false") and (m_room and m_room.group(1) == "false"):
+              sys.exit("WP-153 FAILED: Release APK DEX has BOTH OFFLINE_MESH_BUILD_ENABLED and PER_ROOM_OFFLINE_CONFIG_ENABLED set to false!")
+          if not m_mesh or not m_room or (m_mesh.group(1) != "true" and "${{ inputs.enableOfflineMeshInRelease || github.event.inputs.enableOfflineMeshInRelease }}" != "false") or m_room.group(1) != "true":
+              sys.exit("WP-153 FAILED: Release APK DEX flags did not verify true!")
+          PYEOF
+          rm -rf "$TMP_DEX_DIR"
+
+      - name: Prepare Versioned Assets & Verify Cryptographic Identity
         run: |
           APK_SOURCE="mobile-app/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SOURCE" ]; then
@@ -128,22 +266,50 @@ jobs:
             exit 1
           fi
 
+          SOURCE_SHA="$(sha256sum "$APK_SOURCE" | awk '{print $1}')"
+
           TARGET_APK="Rider_APP-${{ env.TAG_NAME }}.apk"
           cp "$APK_SOURCE" "./$TARGET_APK"
+          TARGET_SHA="$(sha256sum "$TARGET_APK" | awk '{print $1}')"
+
+          if [ "$SOURCE_SHA" != "$TARGET_SHA" ]; then
+            echo "::error::Cryptographic mismatch between built APK and target asset $TARGET_APK"
+            exit 1
+          fi
 
           CANONICAL_APK="Rider_APP-v${{ env.VERSION_NAME }}.apk"
           if [ "$TARGET_APK" != "$CANONICAL_APK" ]; then
             cp "$APK_SOURCE" "./$CANONICAL_APK"
-            sha256sum "$CANONICAL_APK" > "${CANONICAL_APK}.sha256"
+            CANONICAL_SHA="$(sha256sum "$CANONICAL_APK" | awk '{print $1}')"
+            if [ "$SOURCE_SHA" != "$CANONICAL_SHA" ]; then
+              echo "::error::Cryptographic mismatch between built APK and canonical asset $CANONICAL_APK"
+              exit 1
+            fi
+            echo "$CANONICAL_SHA  $CANONICAL_APK" > "${CANONICAL_APK}.sha256"
           fi
 
           # Calculate SHA-256 Checksum
-          sha256sum "$TARGET_APK" > "${TARGET_APK}.sha256"
-          CHECKSUM=$(awk '{print $1}' "${TARGET_APK}.sha256")
-          echo "SHA256_HASH=$CHECKSUM" >> $GITHUB_ENV
+          echo "$TARGET_SHA  $TARGET_APK" > "${TARGET_APK}.sha256"
+          echo "SHA256_HASH=$TARGET_SHA" >> $GITHUB_ENV
 
           echo "Generated Asset: $TARGET_APK"
-          echo "SHA-256 Checksum: $CHECKSUM"
+          echo "SHA-256 Checksum: $TARGET_SHA"
+
+      - name: Verify Prepared Release APK Signer Certificate Fingerprint
+        run: |
+          if [ -z "${EXPECTED_SIGNER_SHA256:-}" ]; then
+            echo "::error::EXPECTED_SIGNER_SHA256 is required to verify release APK signature."
+            exit 1
+          fi
+          TARGET_APK="Rider_APP-${{ env.TAG_NAME }}.apk"
+          CANONICAL_APK="Rider_APP-v${{ env.VERSION_NAME }}.apk"
+          if [ -f "$CANONICAL_APK" ] && [ "$TARGET_APK" != "$CANONICAL_APK" ]; then
+            echo "Verifying signing certificates of prepared assets: $TARGET_APK and $CANONICAL_APK"
+            ./.github/scripts/verify-release-apk.sh "$TARGET_APK" "$CANONICAL_APK"
+          else
+            echo "Verifying signing certificate of prepared asset: $TARGET_APK"
+            ./.github/scripts/verify-release-apk.sh "$TARGET_APK"
+          fi
 
       - name: Generate Dynamic Release Description
         id: release_notes
@@ -154,13 +320,23 @@ jobs:
           # 2. Check if a version-specific section exists in RELEASE_NOTES.md or CHANGELOG.md
           CHANGELOG_NOTES=""
           if [ -f "RELEASE_NOTES.md" ]; then
-            CHANGELOG_NOTES=$(cat RELEASE_NOTES.md)
+            CHANGELOG_NOTES=$(awk -v ver="${{ env.VERSION_NAME }}" '
+              $0 ~ "^## .*" ver { p=1; next }
+              $0 ~ "^## " && p { p=0 }
+              p {
+                if ($0 ~ "^\\|" || $0 ~ "^---") next
+                print
+              }
+            ' RELEASE_NOTES.md | head -c 15000)
+            if [ -z "$CHANGELOG_NOTES" ]; then
+              CHANGELOG_NOTES=$(head -c 15000 RELEASE_NOTES.md)
+            fi
           elif [ -f "CHANGELOG.md" ]; then
             CHANGELOG_NOTES=$(awk -v ver="${{ env.VERSION_NAME }}" '
               $0 ~ "^## \\[?" ver { p=1; next }
               $0 ~ "^## " && p { p=0 }
               p { print }
-            ' CHANGELOG.md)
+            ' CHANGELOG.md | head -c 15000)
           fi
 
           # 3. Assemble dynamic release markdown
@@ -177,13 +353,13 @@ jobs:
           echo "| **Package Asset** | \`Rider_APP-${{ env.TAG_NAME }}.apk\` |" >> release_body.md
           echo "" >> release_body.md
 
-          if [ -n "$TAG_ANNOTATION" ]; then
-            echo "### 📋 Release Highlights" >> release_body.md
-            echo "$TAG_ANNOTATION" >> release_body.md
-            echo "" >> release_body.md
-          elif [ -n "$CHANGELOG_NOTES" ]; then
+          if [ -n "$CHANGELOG_NOTES" ]; then
             echo "### 📋 Release Highlights" >> release_body.md
             echo "$CHANGELOG_NOTES" >> release_body.md
+            echo "" >> release_body.md
+          elif [ -n "$TAG_ANNOTATION" ]; then
+            echo "### 📋 Release Highlights" >> release_body.md
+            echo "$TAG_ANNOTATION" >> release_body.md
             echo "" >> release_body.md
           fi
 
@@ -203,7 +379,7 @@ jobs:
           tag_name: ${{ env.TAG_NAME }}
           name: "RiderVoice ${{ env.TAG_NAME }}"
           body_path: release_body.md
-          generate_release_notes: true
+          generate_release_notes: false
           draft: false
           prerelease: false
           files: |
@@ -211,3 +387,11 @@ jobs:
             Rider_APP-*.apk.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Clean Up Temporary Keystore Material
+        if: always()
+        run: |
+          if [ -f "mobile-app/app/release.keystore" ]; then
+            shred -u -z -n 3 mobile-app/app/release.keystore 2>/dev/null || rm -f mobile-app/app/release.keystore
+            echo "Temporary production keystore securely wiped from runner workspace."
+          fi

@@ -17,9 +17,9 @@ export default function Features() {
             transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className={styles.bentoText}>
-              <h2 className={styles.bentoTitle}>Infinite Range VoIP.</h2>
+              <h2 className={styles.bentoTitle}>Cellular VoIP + Offline Mesh Backup.</h2>
               <p className={styles.bentoDesc}>
-                Leave Bluetooth mesh limits behind. Our app uses cellular data to keep your convoy connected in crystal clear audio, whether they are 50 feet or 50 miles away.
+                Ride across open highways on cellular VoIP with automatic offline mesh failover (Wi-Fi Direct, Wi-Fi Aware, and BLE chain) when your convoy hits mountain dead zones.
               </p>
             </div>
             
@@ -80,9 +80,9 @@ export default function Features() {
             transition={{ duration: 0.6, delay: 0.2, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className={styles.bentoText}>
-              <h2 className={styles.bentoTitle}>One-Tap Invites.</h2>
+              <h2 className={styles.bentoTitle}>One-Tap Android Invites.</h2>
               <p className={styles.bentoDesc}>
-                Drop a link in your group chat. iOS or Android, they tap and they&apos;re instantly in the ride.
+                Drop a link or 8-character ride code in your group chat. Android riders tap once and join your convoy lobby immediately.
               </p>
             </div>
             <div className={styles.microUI}>

@@ -7,8 +7,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -23,13 +25,17 @@ fun AudioVuMeter(
     isSpeaking: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val amplitude by viewModel.currentAmplitude.collectAsState()
-    val noiseFloor by viewModel.noiseFloor.collectAsState()
+    val amplitude by viewModel.currentAmplitude.collectAsStateWithLifecycle()
+    val noiseFloor by viewModel.noiseFloor.collectAsStateWithLifecycle()
     val isDark = ThemeState.isDarkTheme
-    val activeLevel = if (noiseFloor > 0 && isSpeaking) {
-        ((amplitude / (noiseFloor * 4.5f)).coerceIn(0f, 1f) * 8).toInt()
-    } else {
-        0
+    val activeLevel by remember(isSpeaking) {
+        derivedStateOf {
+            if (noiseFloor > 0 && isSpeaking) {
+                ((amplitude / (noiseFloor * 4.5f)).coerceIn(0f, 1f) * 8).toInt()
+            } else {
+                0
+            }
+        }
     }
 
     Column(modifier = modifier) {

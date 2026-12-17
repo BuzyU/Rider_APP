@@ -1,8 +1,10 @@
 package com.ridervoice.security
 
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.UserProfileChangeRequest
@@ -74,6 +76,74 @@ class AuthRepository @Inject constructor() {
     fun signOut() {
         com.ridervoice.di.AppModule.AuthTokenCache.clear()
         auth.signOut()
+    }
+
+    sealed class DeleteAccountResult {
+        object Success : DeleteAccountResult()
+        object RequiresRecentLogin : DeleteAccountResult()
+        data class Failure(val message: String) : DeleteAccountResult()
+    }
+
+    /**
+     * Verifies the current Firebase user has a recent authentication session (<= 5 min) or
+     * re-authenticates with [reauthPassword] BEFORE deleting backend user data.
+     */
+    suspend fun verifyDeleteEligibility(reauthPassword: String? = null): DeleteAccountResult {
+        val user = auth.currentUser ?: return DeleteAccountResult.Failure("No signed-in account.")
+        if (!reauthPassword.isNullOrBlank()) {
+            val email = user.email
+            if (email.isNullOrBlank()) {
+                return DeleteAccountResult.RequiresRecentLogin
+            }
+            return try {
+                val credential = EmailAuthProvider.getCredential(email, reauthPassword)
+                user.reauthenticate(credential).await()
+                DeleteAccountResult.Success
+            } catch (e: FirebaseAuthRecentLoginRequiredException) {
+                DeleteAccountResult.RequiresRecentLogin
+            } catch (e: Exception) {
+                DeleteAccountResult.Failure(e.localizedMessage ?: "Re-authentication failed.")
+            }
+        }
+        if (user.isAnonymous || user.email?.endsWith("@guest.ridervoice.local") == true) {
+            return DeleteAccountResult.Success
+        }
+        return try {
+            val tokenResult = user.getIdToken(true).await()
+            val authTimeSec = tokenResult.authTimestamp
+            val nowSec = System.currentTimeMillis() / 1000L
+            if (authTimeSec > 0L && (nowSec - authTimeSec) > 300L) {
+                DeleteAccountResult.RequiresRecentLogin
+            } else {
+                DeleteAccountResult.Success
+            }
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            DeleteAccountResult.RequiresRecentLogin
+        } catch (e: Exception) {
+            DeleteAccountResult.Failure(e.localizedMessage ?: "Unable to verify session.")
+        }
+    }
+
+    suspend fun deleteFirebaseAccount(): DeleteAccountResult {
+        return try {
+            auth.currentUser?.delete()?.await()
+            com.ridervoice.di.AppModule.AuthTokenCache.clear()
+            auth.signOut()
+            DeleteAccountResult.Success
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            // Do NOT sign out on recent-login error so the user can re-authenticate in place.
+            DeleteAccountResult.RequiresRecentLogin
+        } catch (e: Exception) {
+            DeleteAccountResult.Failure(e.localizedMessage ?: "Account deletion failed.")
+        }
+    }
+
+    suspend fun deleteAccount(): String? {
+        return when (val res = deleteFirebaseAccount()) {
+            is DeleteAccountResult.Success -> null
+            is DeleteAccountResult.RequiresRecentLogin -> "Please re-authenticate to delete your account."
+            is DeleteAccountResult.Failure -> res.message
+        }
     }
 
     suspend fun signInWithGoogle(idToken: String): Boolean {

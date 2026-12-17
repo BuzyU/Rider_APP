@@ -9,12 +9,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,7 +21,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ridervoice.navigation.NavGraph
-import androidx.activity.enableEdgeToEdge
 import com.ridervoice.permissions.PermissionManager
 import com.ridervoice.ui.theme.*
 import com.ridervoice.update.AppVersion
@@ -39,6 +35,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var securePreferences: com.ridervoice.security.SecurePreferences
     @Inject lateinit var appEvents: com.ridervoice.state.AppEvents
     @Inject lateinit var apiService: com.ridervoice.network.ApiService
+    @Inject lateinit var inviteStreamClient: com.ridervoice.invites.InviteStreamClient
+    @Inject lateinit var activeRideRepository: com.ridervoice.state.ActiveRideRepository
 
     private val showPermissionRationale = mutableStateOf(false)
 
@@ -52,19 +50,43 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
-        val prefs = com.ridervoice.security.SecurePreferences(newBase)
-        val lang = prefs.getAppLanguage()
+        val lang = com.ridervoice.security.SecurePreferences.readAppLanguageFast(newBase)
         val localized = com.ridervoice.utils.LocaleHelper.getLocalizedContext(newBase, lang)
         super.attachBaseContext(localized)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::inviteStreamClient.isInitialized) {
+            inviteStreamClient.startForeground()
+        }
+    }
+
+    override fun onStop() {
+        if (::inviteStreamClient.isInitialized) {
+            inviteStreamClient.stopForeground()
+        }
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.ridervoice.services.VoiceForegroundService.refreshTypes(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         permissionLauncher.launch(PermissionManager.requiredPermissions)
 
-        com.ridervoice.ui.theme.ThemeState.set(securePreferences.getBoolean("dark_theme_enabled", false))
+        val initialDarkTheme = securePreferences.getBoolean("dark_theme_enabled", false)
+        applyRiderVoiceWindowChrome(initialDarkTheme)
+        com.ridervoice.ui.theme.RideErgonomicsSettings.setHapticFeedbackEnabled(
+            securePreferences.isHapticFeedbackEnabled()
+        )
+        com.ridervoice.ui.theme.RideErgonomicsSettings.setKeepScreenOnDuringRide(
+            securePreferences.isKeepScreenOnDuringRide()
+        )
 
         if (com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null) {
             lifecycleScope.launch {
@@ -74,23 +96,32 @@ class MainActivity : ComponentActivity() {
 
         val deepLinkToken = com.ridervoice.navigation.DeepLinkHolder.parseDeepLinkToken(intent?.data)
         if (!deepLinkToken.isNullOrBlank()) {
+            // Single-source deep-link handoff: NavGraph consumes DeepLinkHolder once after Splash
+            // finishes so cold-start deep links never double-navigate and always keep HOME underneath.
             com.ridervoice.navigation.DeepLinkHolder.set(deepLinkToken)
         }
         val initialRoute = if (!deepLinkToken.isNullOrBlank()) {
-            com.ridervoice.navigation.Routes.joinViaTokenPath(deepLinkToken)
+            null
         } else {
-            intent?.getStringExtra("NAV_ROUTE")
+            com.ridervoice.navigation.DeepLinkHolder.sanitizeNavRoute(
+                intent?.getStringExtra("NAV_ROUTE")
+            )
         }
 
         setContent {
-            val appLang by securePreferences.appLanguage.collectAsState()
+            val appLang by securePreferences.appLanguage.collectAsStateWithLifecycle()
             val localizedContext = remember(appLang) {
                 com.ridervoice.utils.LocaleHelper.getLocalizedContext(this@MainActivity, appLang)
             }
             androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.ui.platform.LocalContext provides localizedContext
+                androidx.compose.ui.platform.LocalContext provides localizedContext,
+                androidx.compose.ui.platform.LocalConfiguration provides localizedContext.resources.configuration
             ) {
                 com.ridervoice.ui.theme.RiderVoiceTheme {
+                val feedbackController = com.ridervoice.ui.components.rememberRvFeedbackController()
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.ridervoice.ui.components.LocalRvFeedback provides feedbackController
+                ) {
                 val showUpdateSuccessDialog = remember { mutableStateOf(false) }
                 val updatedVersionName = remember { mutableStateOf("") }
                 val crashReportText = remember { mutableStateOf<String?>(null) }
@@ -121,7 +152,7 @@ class MainActivity : ComponentActivity() {
                     securePreferences.saveString("installed_version_name", currentVersion)
                 }
 
-                NavGraph(startRoute = initialRoute)
+                NavGraph(startRoute = initialRoute, feedbackController = feedbackController)
 
                 crashReportText.value?.let { report ->
                     AlertDialog(
@@ -129,20 +160,20 @@ class MainActivity : ComponentActivity() {
                             try { java.io.File(filesDir, App.CRASH_FILE_NAME).delete() } catch (_: Exception) {}
                             crashReportText.value = null
                         },
-                        containerColor = DarkSlate,
+                        containerColor = PaperRaised,
                         icon = {
                             Icon(
-                                imageVector = Icons.Default.Warning,
+                                imageVector = RvIcons.Warning,
                                 contentDescription = null,
-                                tint = AlertRed,
+                                tint = Brick,
                                 modifier = Modifier.size(36.dp)
                             )
                         },
                         title = {
                             Text(
-                                text = "DIAGNOSTIC CRASH REPORT",
+                                text = androidx.compose.ui.res.stringResource(R.string.crash_dialog_title),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = AlertRed,
+                                color = Brick,
                                 fontWeight = FontWeight.Bold
                             )
                         },
@@ -154,18 +185,18 @@ class MainActivity : ComponentActivity() {
                                     .verticalScroll(androidx.compose.foundation.rememberScrollState())
                             ) {
                                 Text(
-                                    text = "RiderVoice captured an unexpected crash on the previous run. You can copy this diagnostic log to share with support:",
+                                    text = androidx.compose.ui.res.stringResource(R.string.crash_dialog_body),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary
+                                    color = InkSecondary
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 androidx.compose.foundation.text.selection.SelectionContainer {
                                     Text(
                                         text = report,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextPrimary,
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                        fontSize = 11.sp
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                        ),
+                                        color = Ink
                                     )
                                 }
                             }
@@ -174,15 +205,15 @@ class MainActivity : ComponentActivity() {
                             Button(
                                 onClick = {
                                     val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    val clip = android.content.ClipData.newPlainText("RiderVoice Crash Log", report)
+                                    val clip = android.content.ClipData.newPlainText(getString(R.string.crash_clip_label), report)
                                     clipboard?.setPrimaryClip(clip)
-                                    android.widget.Toast.makeText(this@MainActivity, "Crash log copied to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+                                    feedbackController.showSuccess(getString(R.string.crash_copied_toast))
                                     try { java.io.File(filesDir, App.CRASH_FILE_NAME).delete() } catch (_: Exception) {}
                                     crashReportText.value = null
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
+                                colors = ButtonDefaults.buttonColors(containerColor = Brick)
                             ) {
-                                Text("COPY REPORT", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(androidx.compose.ui.res.stringResource(R.string.crash_copy_button), color = PaperOnBrick, fontWeight = FontWeight.Bold)
                             }
                         },
                         dismissButton = {
@@ -192,7 +223,7 @@ class MainActivity : ComponentActivity() {
                                     crashReportText.value = null
                                 }
                             ) {
-                                Text("DISMISS", color = TextPrimary)
+                                Text(androidx.compose.ui.res.stringResource(R.string.action_dismiss), color = Ink)
                             }
                         }
                     )
@@ -201,36 +232,41 @@ class MainActivity : ComponentActivity() {
                 if (showUpdateSuccessDialog.value) {
                     AlertDialog(
                         onDismissRequest = { showUpdateSuccessDialog.value = false },
-                        containerColor = DarkSlate,
+                        containerColor = PaperRaised,
                         icon = {
                             Icon(
-                                imageVector = Icons.Default.CheckCircle,
+                                imageVector = RvIcons.CheckCircle,
                                 contentDescription = null,
-                                tint = TechGreen,
+                                tint = Moss,
                                 modifier = Modifier.size(36.dp)
                             )
                         },
                         title = {
                             Text(
-                                text = "UPDATE COMPLETE",
+                                text = androidx.compose.ui.res.stringResource(R.string.update_complete_title),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
+                                color = Ink,
                                 fontWeight = FontWeight.Bold
                             )
                         },
                         text = {
+                            val cleanUpdatedVer = updatedVersionName.value.removePrefix("v").removePrefix("V")
                             Text(
-                                text = "RiderVoice has been successfully updated to v${updatedVersionName.value}.",
+                                text = androidx.compose.ui.res.stringResource(R.string.update_complete_body, cleanUpdatedVer),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
+                                color = InkSecondary
                             )
                         },
                         confirmButton = {
                             Button(
                                 onClick = { showUpdateSuccessDialog.value = false },
-                                colors = ButtonDefaults.buttonColors(containerColor = TechGreen)
+                                colors = ButtonDefaults.buttonColors(containerColor = Pop)
                             ) {
-                                Text("CONTINUE", color = Color.Black, fontWeight = FontWeight.Bold)
+                                Text(
+                                    androidx.compose.ui.res.stringResource(R.string.action_continue),
+                                    color = PaperOnPop,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     )
@@ -245,28 +281,28 @@ class MainActivity : ComponentActivity() {
                 if (isUpdateRequired.value) {
                     AlertDialog(
                         onDismissRequest = {},
-                        containerColor = DarkSlate,
+                        containerColor = PaperRaised,
                         icon = {
                             Icon(
-                                imageVector = Icons.Default.Warning,
+                                imageVector = RvIcons.Warning,
                                 contentDescription = null,
-                                tint = NeonOrange,
+                                tint = Pop,
                                 modifier = Modifier.size(36.dp)
                             )
                         },
                         title = {
                             Text(
-                                text = "Update required",
+                                text = androidx.compose.ui.res.stringResource(R.string.update_required_title),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
+                                color = Ink,
                                 fontWeight = FontWeight.Bold
                             )
                         },
                         text = {
                             Text(
-                                text = "This version of RiderVoice is no longer supported. Please update to continue riding with your group.",
+                                text = androidx.compose.ui.res.stringResource(R.string.update_required_body),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
+                                color = InkSecondary
                             )
                         },
                         confirmButton = {
@@ -275,9 +311,9 @@ class MainActivity : ComponentActivity() {
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/BuzyU/Rider_APP/releases/latest"))
                                     startActivity(intent)
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = NeonOrange)
+                                colors = ButtonDefaults.buttonColors(containerColor = Pop)
                             ) {
-                                Text("Update app", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(androidx.compose.ui.res.stringResource(R.string.update_required_button), color = PaperOnPop, fontWeight = FontWeight.Bold)
                             }
                         }
                     )
@@ -286,9 +322,9 @@ class MainActivity : ComponentActivity() {
                 if (showPermissionRationale.value) {
                     AlertDialog(
                         onDismissRequest = { showPermissionRationale.value = false },
-                        title = { Text("Permissions Required") },
+                        title = { Text(androidx.compose.ui.res.stringResource(R.string.perm_rationale_title)) },
                         text = {
-                            Text("RiderVoice requires Microphone and Bluetooth permissions to enable helmet intercom and wireless PTT functionality. Please grant them in Settings.")
+                            Text(androidx.compose.ui.res.stringResource(R.string.perm_rationale_body))
                         },
                         confirmButton = {
                             Button(onClick = {
@@ -298,16 +334,17 @@ class MainActivity : ComponentActivity() {
                                 }
                                 startActivity(intent)
                             }) {
-                                Text("Open Settings")
+                                Text(androidx.compose.ui.res.stringResource(R.string.perm_open_settings))
                             }
                         },
                         dismissButton = {
                             TextButton(onClick = { showPermissionRationale.value = false }) {
-                                Text("Continue Anyway")
+                                Text(androidx.compose.ui.res.stringResource(R.string.perm_continue_anyway))
                             }
                         }
                     )
                 }
+            }
             }
         }
     }
@@ -319,6 +356,11 @@ class MainActivity : ComponentActivity() {
         val token = com.ridervoice.navigation.DeepLinkHolder.parseDeepLinkToken(intent.data)
         if (!token.isNullOrBlank()) {
             com.ridervoice.navigation.DeepLinkHolder.set(token)
+        } else {
+            val navRoute = intent.getStringExtra("NAV_ROUTE")
+            if (!navRoute.isNullOrBlank()) {
+                com.ridervoice.navigation.DeepLinkHolder.setNavRoute(navRoute)
+            }
         }
     }
 

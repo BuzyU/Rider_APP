@@ -20,14 +20,19 @@ class CacheService {
             this.misses++
             return null
         }
+        // WP-29: True LRU — refresh insertion order on hit so keys().next() is least recently used.
+        this.cache.delete(key)
+        this.cache.set(key, item)
         this.hits++
         return item.value
     }
 
     set(key, value, ttlMs = 60000) {
-        if (this.cache.size >= this.maxSize) {
+        if (this.cache.has(key)) {
+            this.cache.delete(key)
+        } else if (this.cache.size >= this.maxSize) {
             const oldestKey = this.cache.keys().next().value
-            if (oldestKey) this.cache.delete(oldestKey)
+            if (oldestKey !== undefined) this.cache.delete(oldestKey)
         }
         this.cache.set(key, {
             value,

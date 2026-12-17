@@ -1,3 +1,6 @@
+-- DEPRECATED (NON-CANONICAL): Retained only for legacy migration regression tests.
+-- Authoritative database schema & migrations live exclusively in backend/prisma/schema.prisma
+-- and backend/prisma/migrations/ (bootstrapped via `npx prisma migrate deploy`).
 -- CreateSchema
 CREATE SCHEMA IF NOT EXISTS "public";
 

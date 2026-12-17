@@ -2,6 +2,7 @@ const { RoomServiceClient } = require('livekit-server-sdk')
 const prisma = require('../db')
 const { markRoomEnded, invalidateRoom, resolveLkRoomName } = require('./roomResolver')
 const diagnosticService = require('./diagnosticService')
+const timeLimits = require('../config/timeLimits')
 
 let cachedSweeperClient = null
 let cachedSweeperKey = null
@@ -61,6 +62,7 @@ function clearPendingCleanups() {
 
 let hasLkRoomNameColumn = true
 let hasLastEmptyAtColumn = true
+let hasOfflineBackupCodeColumn = true
 
 async function countActiveClaimants(lkName) {
     if (typeof prisma.room?.count !== 'function') return 0
@@ -97,12 +99,14 @@ async function countActiveClaimants(lkName) {
 }
 
 async function safeFindRooms(whereClause, extraSelect = {}) {
-    const query = async (withLk, withLastEmpty) => {
+    const query = async (withLk, withLastEmpty, withOffline) => {
         const sel = { id: true, name: true, ...extraSelect }
         if (withLk && hasLkRoomNameColumn) sel.lkRoomName = true
         else delete sel.lkRoomName
         if (withLastEmpty && hasLastEmptyAtColumn && extraSelect.lastEmptyAt) sel.lastEmptyAt = true
         else delete sel.lastEmptyAt
+        if (withOffline && hasOfflineBackupCodeColumn && extraSelect.offlineBackupCode) sel.offlineBackupCode = true
+        else delete sel.offlineBackupCode
         return await prisma.room.findMany({
             where: whereClause,
             select: sel
@@ -110,11 +114,11 @@ async function safeFindRooms(whereClause, extraSelect = {}) {
     }
 
     try {
-        return await query(hasLkRoomNameColumn, hasLastEmptyAtColumn)
+        return await query(hasLkRoomNameColumn, hasLastEmptyAtColumn, hasOfflineBackupCodeColumn)
     } catch (err) {
         const isP2022 = err.code === 'P2022'
         const msg = err.message || ''
-        if (isP2022 || msg.includes('lkRoomName') || msg.includes('lastEmptyAt')) {
+        if (isP2022 || msg.includes('lkRoomName') || msg.includes('lastEmptyAt') || msg.includes('offlineBackupCode')) {
             if (hasLkRoomNameColumn && (isP2022 || msg.includes('lkRoomName'))) {
                 hasLkRoomNameColumn = false
                 console.warn('[roomSweeper] lkRoomName column missing in DB; querying without lkRoomName')
@@ -123,10 +127,15 @@ async function safeFindRooms(whereClause, extraSelect = {}) {
                 hasLastEmptyAtColumn = false
                 console.warn('[roomSweeper] lastEmptyAt column missing in DB; querying without lastEmptyAt')
             }
-            return await query(hasLkRoomNameColumn, hasLastEmptyAtColumn).catch(async () => {
+            if (hasOfflineBackupCodeColumn && (isP2022 || msg.includes('offlineBackupCode'))) {
+                hasOfflineBackupCodeColumn = false
+                console.warn('[roomSweeper] offlineBackupCode column missing in DB; querying without offlineBackupCode')
+            }
+            return await query(hasLkRoomNameColumn, hasLastEmptyAtColumn, hasOfflineBackupCodeColumn).catch(async () => {
                 hasLkRoomNameColumn = false
                 hasLastEmptyAtColumn = false
-                return await query(false, false)
+                hasOfflineBackupCodeColumn = false
+                return await query(false, false, false)
             })
         }
         throw err
@@ -160,7 +169,9 @@ async function deleteLiveKitRoom(lkName, roomId = null, client = null) {
                         }
                     }
                 }
-            } catch (_) {}
+            } catch (listErr) {
+                console.warn(`[roomSweeper] listParticipants cleanup skipped for ${lkName}:`, listErr?.message || listErr)
+            }
         }
         await livekitClient.deleteRoom(lkName)
         pendingCleanups.delete(lkName)
@@ -215,12 +226,33 @@ async function retryPendingCleanups(client = null) {
     return retried
 }
 
+const SWEEP_CONCURRENCY = 5
+let isSweepRunning = false
+
+async function runWithConcurrency(items, concurrency, worker) {
+    if (!Array.isArray(items) || items.length === 0) return
+    const limit = Math.max(1, Math.min(concurrency, items.length))
+    let nextIndex = 0
+    const runners = Array.from({ length: limit }, async () => {
+        while (nextIndex < items.length) {
+            const current = nextIndex++
+            await worker(items[current])
+        }
+    })
+    await Promise.all(runners)
+}
+
 async function sweepStaleRooms(deps = {}) {
+    if (isSweepRunning) {
+        console.warn('[roomSweeper] Previous sweep still running; skipping overlapping cycle')
+        return []
+    }
+    isSweepRunning = true
     const livekitClient = deps.roomServiceClient || getRoomServiceClient()
     const now = new Date()
-    const sixHoursAgo = new Date(now.getTime() - 6 * 60 * 60 * 1000)
-    const twelveHoursAgo = new Date(now.getTime() - 12 * 60 * 60 * 1000)
-    const fifteenMinMs = 15 * 60 * 1000
+    const lobbyIdleAgo = new Date(now.getTime() - timeLimits.LOBBY_IDLE_MS)
+    const roomCeilingAgo = new Date(now.getTime() - timeLimits.ROOM_CEILING_MS)
+    const standardEmptyTimeoutMs = timeLimits.STANDARD_EMPTY_TIMEOUT_MS
 
     const swept = []
 
@@ -230,7 +262,7 @@ async function sweepStaleRooms(deps = {}) {
         if (typeof prisma.room?.findMany === 'function') {
             const staleLobbies = await safeFindRooms({
                 status: 'LOBBY',
-                createdAt: { lte: sixHoursAgo },
+                createdAt: { lte: lobbyIdleAgo },
                 invites: {
                     none: { status: 'ACCEPTED' }
                 }
@@ -247,11 +279,11 @@ async function sweepStaleRooms(deps = {}) {
                 }
             }
 
-            // 1b. R15: LOBBY older than 24h regardless of accepted riders -> ENDED
-            const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000)
+            // 1b. R15: LOBBY older than max hours regardless of accepted riders -> ENDED
+            const ancientLobbiesAgo = new Date(now.getTime() - timeLimits.LOBBY_MAX_MS)
             const ancientLobbies = await safeFindRooms({
                 status: 'LOBBY',
-                createdAt: { lte: twentyFourHoursAgo }
+                createdAt: { lte: ancientLobbiesAgo }
             })
 
             for (const lobby of ancientLobbies) {
@@ -266,18 +298,19 @@ async function sweepStaleRooms(deps = {}) {
                 }
             }
 
-            // 2. ACTIVE older than 12h -> ENDED (reason ABANDONED) unless riders are connected (F-18)
+            // 2. ACTIVE older than ceiling (12h default) -> ENDED (reason ABANDONED) unless riders are connected (F-18)
             const ancientActive = await safeFindRooms({
                 status: 'ACTIVE',
                 OR: [
-                    { startedAt: { lte: twelveHoursAgo } },
-                    { startedAt: null, createdAt: { lte: twelveHoursAgo } }
+                    { startedAt: { lte: roomCeilingAgo } },
+                    { startedAt: null, createdAt: { lte: roomCeilingAgo } }
                 ]
             })
 
-            for (const room of ancientActive) {
+            await runWithConcurrency(ancientActive, SWEEP_CONCURRENCY, async (room) => {
                 const targetName = resolveLkRoomName(room)
                 let connectedCount = null
+                let livekitErrored = false
                 try {
                     if (livekitClient && typeof livekitClient.listParticipants === 'function') {
                         const participants = await livekitClient.listParticipants(targetName)
@@ -286,13 +319,23 @@ async function sweepStaleRooms(deps = {}) {
                         }
                     }
                 } catch (e) {
-                    connectedCount = null
+                    if (!isNotFoundError(e)) {
+                        livekitErrored = true
+                        console.warn(`[roomSweeper] LiveKit listParticipants failed for ancient active room ${room.id}; skipping sweep:`, e.message)
+                    } else {
+                        connectedCount = 0
+                    }
+                }
+
+                // WP-21: Never end a potentially active room when LiveKit is unreachable/erroring
+                if (livekitErrored) {
+                    return
                 }
 
                 // F-18: If riders are currently connected in LiveKit, skip ending this active room
                 if (connectedCount !== null && connectedCount > 0) {
-                    console.log(`[roomSweeper] Active room ${room.id} (${room.name}) is older than 12h but has ${connectedCount} connected participants; skipping sweep.`)
-                    continue
+                    console.log(`[roomSweeper] Active room ${room.id} (${room.name}) is older than ceiling but has ${connectedCount} connected participants; skipping sweep.`)
+                    return
                 }
 
                 const updated = await prisma.room.updateMany({
@@ -303,15 +346,17 @@ async function sweepStaleRooms(deps = {}) {
                     await finalizeSweptRoom(room, 'ABANDONED', livekitClient)
                     swept.push({ id: room.id, reason: 'ABANDONED' })
                 }
-            }
+            })
 
-            // 3. ACTIVE with listParticipants empty or lastEmptyAt older than 15 min (R1 + R15)
+            // 3. ACTIVE with listParticipants empty or lastEmptyAt older than threshold (FX-09):
+            // Rooms with an active offline mesh session/backup code have an 8h offline continuity lease.
+            // Standard online-only rooms without offline capability timeout after 15 min.
             const activeRooms = await safeFindRooms(
                 { status: 'ACTIVE' },
-                { lastEmptyAt: true }
+                { lastEmptyAt: true, offlineBackupCode: true, offlineMeshEnabled: true }
             )
 
-            for (const room of activeRooms) {
+            await runWithConcurrency(activeRooms, SWEEP_CONCURRENCY, async (room) => {
                 const targetName = resolveLkRoomName(room)
                 let participants = null
                 try {
@@ -320,6 +365,7 @@ async function sweepStaleRooms(deps = {}) {
                     }
                 } catch (e) {
                     // If LiveKit is unreachable, do nothing
+                    console.warn(`[roomSweeper] LiveKit listParticipants error for active room ${room.id}:`, e?.message || e)
                     participants = null
                 }
 
@@ -341,7 +387,10 @@ async function sweepStaleRooms(deps = {}) {
                             })
                         }
 
-                        if (Date.now() - emptySince >= fifteenMinMs) {
+                        // WP-21: Tie offline continuity lease strictly to offlineMeshEnabled (not lazy-backfilled backup code alone)
+                        const hasOfflineLease = room.offlineMeshEnabled !== false && Boolean(room.offlineBackupCode)
+                        const emptyTimeoutThreshold = hasOfflineLease ? timeLimits.OFFLINE_BUDGET_MS : standardEmptyTimeoutMs
+                        if (Date.now() - emptySince >= emptyTimeoutThreshold) {
                             const updated = await prisma.room.updateMany({
                                 where: { id: room.id, status: 'ACTIVE' },
                                 data: { status: 'ENDED', endedAt: now, joinCode: null }
@@ -366,10 +415,12 @@ async function sweepStaleRooms(deps = {}) {
                         }
                     }
                 }
-            }
+            })
         }
     } catch (err) {
         console.warn('[roomSweeper] sweep cycle error:', err.message)
+    } finally {
+        isSweepRunning = false
     }
 
     return swept

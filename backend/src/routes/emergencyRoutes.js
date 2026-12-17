@@ -71,7 +71,9 @@ const emergencyRateLimiter = (req, res, next) => {
 router.post('/alert', emergencyRateLimiter, async (req, res, next) => {
     const userId = req.user.uid
     const { roomName, lat, lng } = req.body
-
+    const clientAlertId = typeof req.body.clientAlertId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(req.body.clientAlertId)
+        ? req.body.clientAlertId
+        : null
     // C3 - GLOBAL or missing room: return 200 with sent: false and regional emergency number
     if (!roomName || isReservedName(roomName)) {
         const emergency = getRegionalEmergency(req)
@@ -132,8 +134,14 @@ router.post('/alert', emergencyRateLimiter, async (req, res, next) => {
         }
 
         const recipientList = Array.from(recipientIds)
-        const parsedLat = typeof lat === 'number' ? lat : (lat ? parseFloat(lat) : null)
-        const parsedLng = typeof lng === 'number' ? lng : (lng ? parseFloat(lng) : null)
+        const hasLat = lat !== undefined && lat !== null && lat !== ''
+        const hasLng = lng !== undefined && lng !== null && lng !== ''
+        const parsedLat = hasLat ? Number(lat) : null
+        const parsedLng = hasLng ? Number(lng) : null
+        if ((hasLat && (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90)) ||
+            (hasLng && (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180))) {
+            return res.status(400).json({ error: 'Invalid GPS coordinates', code: 'INVALID_COORDINATES' })
+        }
 
         const senderUser = typeof prisma.user?.findUnique === 'function' ? await prisma.user.findUnique({
             where: { id: userId },
@@ -142,6 +150,20 @@ router.post('/alert', emergencyRateLimiter, async (req, res, next) => {
         const senderName = riderCallsign(senderUser || { id: userId })
 
         let alertId = null
+        if (clientAlertId && typeof prisma.emergencyAlert?.findFirst === 'function') {
+            const prior = await prisma.emergencyAlert.findFirst({
+                where: { senderId: userId, clientAlertId },
+                select: { id: true, status: true, recipients: true }
+            }).catch(() => null)
+            if (prior) {
+                return res.status(200).json({
+                    sent: prior.status === 'DELIVERED' || prior.status === 'SENT',
+                    alertId: prior.id,
+                    duplicate: true,
+                    recipientsCount: Array.isArray(prior.recipients) ? prior.recipients.length : 0
+                })
+            }
+        }
         if (typeof prisma.emergencyAlert?.create === 'function') {
             const alert = await prisma.emergencyAlert.create({
                 data: {
@@ -151,13 +173,21 @@ router.post('/alert', emergencyRateLimiter, async (req, res, next) => {
                     lat: parsedLat,
                     lng: parsedLng,
                     recipients: recipientList,
-                    status: 'SENT'
+                    status: 'SENT',
+                    ...(clientAlertId ? { clientAlertId } : {})
                 },
                 select: { id: true }
-            }).catch(err => {
+            }).catch(async err => {
+                if (err && err.code === 'P2002' && clientAlertId) {
+                    const dup = await prisma.emergencyAlert.findFirst({ where: { senderId: userId, clientAlertId }, select: { id: true } }).catch(() => null)
+                    if (dup) return { id: dup.id, __dup: true }
+                }
                 console.warn('[Emergency] Alert create warning:', err.message)
                 return null
             })
+            if (alert && alert.__dup) {
+                return res.status(200).json({ sent: true, alertId: alert.id, duplicate: true, recipientsCount: recipientList.length })
+            }
             alertId = alert?.id || null
         }
 
@@ -213,7 +243,13 @@ router.post('/alert', emergencyRateLimiter, async (req, res, next) => {
 router.post('/cancel', async (req, res, next) => {
     const userId = req.user?.uid
     const { roomName, alertId, reason } = req.body
+    const cancelReason = reason || 'FALSE_ALARM'
     try {
+        let notifyRecipients = []
+        let notifyRoomName = roomName || ''
+        let notifyAlertId = alertId || ''
+        let notifyLkRoomName = null
+
         if (alertId) {
             const alert = await prisma.emergencyAlert.findUnique({
                 where: { id: alertId }
@@ -221,12 +257,13 @@ router.post('/cancel', async (req, res, next) => {
             if (!alert) return res.status(404).json({ error: 'Alert not found' })
 
             let canCancel = (alert.senderId === userId)
-            if (!canCancel && alert.roomId) {
-                const room = await prisma.room.findUnique({
+            let room = null
+            if (alert.roomId && typeof prisma.room?.findUnique === 'function') {
+                room = await prisma.room.findUnique({
                     where: { id: alert.roomId },
-                    select: { ownerId: true }
-                })
-                if (room?.ownerId === userId) canCancel = true
+                    select: { id: true, name: true, lkRoomName: true, ownerId: true }
+                }).catch(() => null)
+                if (!canCancel && room?.ownerId === userId) canCancel = true
             }
 
             if (!canCancel) {
@@ -237,15 +274,91 @@ router.post('/cancel', async (req, res, next) => {
                 where: { id: alertId },
                 data: { status: 'CANCELLED' }
             })
+            notifyRecipients = Array.isArray(alert.recipients) ? alert.recipients.filter(id => id && id !== userId) : []
+            notifyRoomName = alert.roomName || room?.name || notifyRoomName
+            notifyAlertId = alert.id
+            notifyLkRoomName = room?.lkRoomName || null
         } else if (roomName && userId) {
+            const activeAlerts = typeof prisma.emergencyAlert?.findMany === 'function'
+                ? await prisma.emergencyAlert.findMany({
+                    where: { roomName, senderId: userId, status: { not: 'CANCELLED' } },
+                    select: { id: true, recipients: true, roomId: true }
+                }).catch(() => [])
+                : []
+
             await prisma.emergencyAlert.updateMany({
                 where: { roomName: roomName, senderId: userId },
                 data: { status: 'CANCELLED' }
             })
+
+            const recSet = new Set()
+            for (const a of activeAlerts) {
+                if (!notifyAlertId && a.id) notifyAlertId = a.id
+                if (Array.isArray(a.recipients)) {
+                    for (const rid of a.recipients) {
+                        if (rid && rid !== userId) recSet.add(rid)
+                    }
+                }
+            }
+            if (recSet.size === 0 && !isReservedName(roomName)) {
+                const room = await resolveRoom(roomName, {
+                    allowEnded: true,
+                    select: {
+                        id: true,
+                        name: true,
+                        lkRoomName: true,
+                        ownerId: true,
+                        invites: { where: { status: 'ACCEPTED' }, select: { inviteeId: true } }
+                    }
+                }).catch(() => null)
+                if (room) {
+                    notifyRoomName = room.name || notifyRoomName
+                    notifyLkRoomName = room.lkRoomName || null
+                    if (room.ownerId && room.ownerId !== userId) recSet.add(room.ownerId)
+                    for (const inv of (room.invites || [])) {
+                        if (inv.inviteeId && inv.inviteeId !== userId) recSet.add(inv.inviteeId)
+                    }
+                }
+            }
+            notifyRecipients = Array.from(recSet)
         } else {
             return res.status(400).json({ error: 'alertId or roomName is required' })
         }
-        res.status(200).json({ cancelled: true, reason: reason || 'FALSE_ALARM' })
+
+        if (notifyRecipients.length > 0 && typeof notificationService.sendEmergencyCancelled === 'function') {
+            const senderUser = typeof prisma.user?.findUnique === 'function'
+                ? await prisma.user.findUnique({ where: { id: userId }, select: { handle: true, displayName: true } }).catch(() => null)
+                : null
+            const senderName = riderCallsign(senderUser || { id: userId })
+            await notificationService.sendEmergencyCancelled(
+                notifyRecipients,
+                notifyRoomName,
+                notifyAlertId,
+                senderName,
+                cancelReason
+            ).catch(err => console.warn('[Emergency] sendEmergencyCancelled warning:', err.message))
+        }
+
+        if (notifyLkRoomName && process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET) {
+            try {
+                const { RoomServiceClient, DataPacket_Kind } = require('livekit-server-sdk')
+                const client = new RoomServiceClient(
+                    process.env.LIVEKIT_URL.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:'),
+                    process.env.LIVEKIT_API_KEY,
+                    process.env.LIVEKIT_API_SECRET
+                )
+                const dataPayload = Buffer.from(JSON.stringify({
+                    type: 'EMERGENCY_CANCELLED',
+                    alertId: notifyAlertId,
+                    roomName: notifyRoomName,
+                    senderId: userId,
+                    reason: cancelReason
+                }))
+                await client.sendData(notifyLkRoomName, dataPayload, DataPacket_Kind?.RELIABLE ?? 0).catch(() => {})
+            } catch { /* non-fatal LiveKit cancel broadcast */ }
+        }
+
+        res.status(200).json({ cancelled: true, reason: cancelReason, notifiedCount: notifyRecipients.length })
     } catch (error) {
         next(error)
     }

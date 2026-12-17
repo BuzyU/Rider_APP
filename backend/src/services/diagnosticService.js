@@ -14,8 +14,8 @@ function createMailer() {
     }
     const host = process.env.SMTP_HOST || 'smtp.gmail.com'
     const port = parseInt(process.env.SMTP_PORT || '465', 10)
-    const user = process.env.SMTP_USER || 'a07631356@gmail.com'
-    const pass = (process.env.SMTP_PASS || 'orvr bsie eyks kbyb').replace(/\s+/g, '')
+    const user = process.env.SMTP_USER || ''
+    const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '')
     return nodemailer.createTransport({
         host,
         port,
@@ -361,8 +361,8 @@ function sanitizeZipSegment(name, fallback = 'item') {
     return clean || fallback
 }
 
-async function buildRunExportData(runId) {
-    const run = await prisma.diagnosticRun.findUnique({
+async function buildRunExportData(runId, preloadedRun = null) {
+    const run = preloadedRun || await prisma.diagnosticRun.findUnique({
         where: { id: runId },
         include: {
             room: true,
@@ -374,6 +374,9 @@ async function buildRunExportData(runId) {
     })
 
     if (!run) return null
+    if (preloadedRun && Array.isArray(run.batches)) {
+        run.batches.sort((a, b) => (a.sequenceNumber ?? 0) - (b.sequenceNumber ?? 0))
+    }
 
     const convoyClean = sanitizeZipSegment(run.room?.name, 'Convoy')
     const testFolder = `Test_${run.testNumber}`
@@ -523,6 +526,8 @@ async function buildRunExportData(runId) {
 
         const avgRtt = rttValues.length > 0 ? (rttValues.reduce((a, b) => a + b, 0) / rttValues.length).toFixed(1) : 'N/A'
         const lossPercent = (totalPacketsRecv + totalPacketsLost) > 0
+            ? ((totalPacketsLost / (totalPacketsRecv + totalPacketsLost)) * 100).toFixed(2)
+            : '0.00'
         riderSelfRows[participant.riderId] = selfRows
 
         const isOptedOut = participant.isOptedOut || (participant.handle && (participant.handle.toLowerCase().includes('opted-out') || participant.handle.toLowerCase().includes('optedout'))) || (participant.lastSeq === 0 && (!riderBatches || riderBatches.length === 0))
@@ -648,17 +653,38 @@ ${participantSummaries.map(p => `| ${p.handle} | ${p.totalBatches} | ${p.lastSeq
     }
 }
 
+function createZipArchive() {
+    const archiverModule = require('archiver')
+    return archiverModule.ZipArchive
+        ? new archiverModule.ZipArchive({ zlib: { level: 9 } })
+        : (typeof archiverModule === 'function' ? archiverModule('zip', { zlib: { level: 9 } }) : archiverModule.default('zip', { zlib: { level: 9 } }))
+}
+
 function buildZipBuffer(files) {
     return new Promise((resolve, reject) => {
-        const archiverModule = require('archiver')
-        const archive = archiverModule.ZipArchive
-            ? new archiverModule.ZipArchive({ zlib: { level: 9 } })
-            : (typeof archiverModule === 'function' ? archiverModule('zip', { zlib: { level: 9 } }) : archiverModule.default('zip', { zlib: { level: 9 } }))
+        const archive = createZipArchive()
         const chunks = []
 
         archive.on('data', chunk => chunks.push(chunk))
         archive.on('end', () => resolve(Buffer.concat(chunks)))
         archive.on('error', reject)
+
+        for (const file of files) {
+            archive.append(file.content, { name: file.name })
+        }
+
+        archive.finalize()
+    })
+}
+
+function streamZipToResponse(files, writableStream) {
+    return new Promise((resolve, reject) => {
+        const archive = createZipArchive()
+        writableStream.on('close', resolve)
+        writableStream.on('finish', resolve)
+        writableStream.on('error', reject)
+        archive.on('error', reject)
+        archive.pipe(writableStream)
 
         for (const file of files) {
             archive.append(file.content, { name: file.name })
@@ -786,6 +812,114 @@ async function buildExcelBuffer(exportData) {
     return Buffer.from(buffer)
 }
 
+async function streamExcelToResponse(exportData, writableStream) {
+    const { run, participantSummaries, riderSelfRows } = exportData
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: writableStream })
+    workbook.creator = 'RiderVoice Diagnostics'
+    workbook.created = new Date()
+
+    function toNumeric(val) {
+        if (val === null || val === undefined || val === '') return null
+        if (typeof val === 'number') return val
+        const n = Number(val)
+        return isNaN(n) ? neutralizeFormula(val) : n
+    }
+
+    function toDateCell(epochMs, fallbackSec) {
+        if (epochMs && !isNaN(epochMs)) return new Date(Number(epochMs))
+        if (fallbackSec && !isNaN(fallbackSec)) return new Date(Number(fallbackSec) * 1000)
+        return null
+    }
+
+    const summarySheet = workbook.addWorksheet('Summary')
+    summarySheet.columns = [
+        { header: 'Property', key: 'property', width: 28 },
+        { header: 'Value', key: 'value', width: 45 }
+    ]
+
+    summarySheet.addRow({ property: 'Convoy Name', value: neutralizeFormula(run.room?.name || 'Convoy') }).commit()
+    summarySheet.addRow({ property: 'Convoy ID', value: run.convoyId || '' }).commit()
+    summarySheet.addRow({ property: 'Test Run Number', value: Number(run.testNumber || 1) }).commit()
+    summarySheet.addRow({ property: 'Run ID', value: run.id }).commit()
+    summarySheet.addRow({ property: 'Created At', value: run.createdAt ? new Date(run.createdAt) : new Date() }).commit()
+    summarySheet.addRow({ property: 'Closed At', value: run.closedAt ? new Date(run.closedAt) : new Date() }).commit()
+    summarySheet.addRow({ property: 'Total Participants', value: Number(run.participants ? run.participants.length : 0) }).commit()
+    summarySheet.addRow({ property: 'Total Batches', value: Number(run.batches ? run.batches.length : 0) }).commit()
+    summarySheet.addRow({}).commit()
+    summarySheet.addRow({ property: 'PARTICIPANTS SUMMARY', value: '' }).commit()
+    summarySheet.addRow(['Rider Handle', 'Rider UID', 'Status', 'Batches', 'Avg RTT (ms)', 'Packet Loss %', 'Self Samples', 'Joined At', 'Stopped At']).commit()
+
+    for (const p of (participantSummaries || [])) {
+        summarySheet.addRow([
+            neutralizeFormula(p.handle),
+            p.riderId,
+            p.isOptedOut ? 'OPTED_OUT' : (p.isIncomplete ? 'INCOMPLETE' : 'COMPLETED'),
+            toNumeric(p.totalBatches || 0),
+            p.avgRttMs !== 'N/A' ? toNumeric(p.avgRttMs) : 'N/A',
+            p.lossPercent,
+            toNumeric(p.totalSelfSamples || 0),
+            p.joinedAt ? new Date(p.joinedAt) : '-',
+            p.stoppedAt ? new Date(p.stoppedAt) : (p.isIncomplete ? 'INCOMPLETE' : '-')
+        ]).commit()
+    }
+    await summarySheet.commit()
+
+    const usedNames = new Set(['summary'])
+    function sanitizeSheetName(rawName) {
+        let clean = (rawName || '').replace(/[\[\]:*?/\\]/g, '').trim()
+        if (!clean) clean = 'Rider'
+        if (clean.length > 31) clean = clean.substring(0, 31)
+        let candidate = clean
+        let counter = 2
+        while (usedNames.has(candidate.toLowerCase())) {
+            const suffix = `_${counter}`
+            const maxLen = 31 - suffix.length
+            candidate = `${clean.substring(0, maxLen)}${suffix}`
+            counter++
+        }
+        usedNames.add(candidate.toLowerCase())
+        return candidate
+    }
+
+    for (const p of (participantSummaries || [])) {
+        const sheetName = sanitizeSheetName(p.handle)
+        const sheet = workbook.addWorksheet(sheetName)
+        sheet.addRow([`Telemetry for ${neutralizeFormula(p.handle)} (${p.riderId})`]).commit()
+        sheet.addRow([`Status: ${p.isOptedOut ? 'OPTED_OUT' : (p.isIncomplete ? 'INCOMPLETE' : 'COMPLETED')}`]).commit()
+        sheet.addRow([]).commit()
+        sheet.addRow([
+            'timestamp', 'deviceEpochMs', 'elapsedRealtimeMs',
+            'rtt_ms', 'packets_sent', 'packets_received', 'packets_lost',
+            'jitter_ms', 'bitrate_kbps', 'network_type', 'cell_operator',
+            'signal_strength_dbm', 'battery_level', 'thermal_status', 'is_foreground'
+        ]).commit()
+
+        const rows = (riderSelfRows && riderSelfRows[p.riderId]) || []
+        for (const r of rows) {
+            sheet.addRow([
+                toDateCell(r.device_epoch_ms || r.deviceEpochMs, r.timestamp) || new Date(),
+                toNumeric(r.device_epoch_ms || r.deviceEpochMs),
+                toNumeric(r.elapsedRealtimeMs),
+                toNumeric(r.rtt_ms),
+                toNumeric(r.packets_sent),
+                toNumeric(r.packets_received),
+                toNumeric(r.packets_lost),
+                toNumeric(r.jitter_ms),
+                toNumeric(r.bitrate_kbps),
+                neutralizeFormula(r.network_type),
+                neutralizeFormula(r.cell_operator),
+                toNumeric(r.signal_strength_dbm),
+                toNumeric(r.battery_level),
+                neutralizeFormula(r.thermal_status),
+                Boolean(r.is_foreground)
+            ]).commit()
+        }
+        await sheet.commit()
+    }
+
+    await workbook.commit()
+}
+
 async function closeAndExportRun(runId, options = {}) {
     
     const runState = await prisma.diagnosticRun.findUnique({
@@ -820,6 +954,7 @@ async function closeAndExportRun(runId, options = {}) {
         ? 'CLOSED_PENDING_EMAIL'
         : 'ACTIVE'
 
+    const closedAt = new Date()
     const updateCount = await prisma.diagnosticRun.updateMany({
         where: {
             id: runId,
@@ -827,7 +962,7 @@ async function closeAndExportRun(runId, options = {}) {
         },
         data: {
             status: 'CLOSED',
-            closedAt: new Date()
+            closedAt
         }
     })
 
@@ -835,7 +970,9 @@ async function closeAndExportRun(runId, options = {}) {
         return false
     }
 
-    const exportData = await buildRunExportData(runId)
+    runState.status = 'CLOSED'
+    runState.closedAt = closedAt
+    const exportData = await buildRunExportData(runId, runState)
     if (!exportData) return false
 
     const { run, convoyClean, participantSummaries, runSummaryMd, files } = exportData
@@ -917,20 +1054,28 @@ async function closeAndExportRun(runId, options = {}) {
 
             try {
                 await mailer.sendMail(mailOptions)
+                clearEmailRetryState(run.id)
                 console.log(`[Diagnostic] Emailed Excel report to ${emailTo} (size: ${(excelBuffer.length / 1024).toFixed(1)} KB)`)
                 await prisma.diagnosticRun.update({
                     where: { id: run.id },
                     data: { status: 'CLOSED' }
                 }).catch(() => {})
             } catch (emailErr) {
+                const retryInfo = recordEmailRetryFailure(run.id, typeof options.nowMs === 'number' ? options.nowMs : Date.now())
+                const exhausted = retryInfo.attempts >= MAX_EMAIL_RETRIES
                 await prisma.diagnosticRun.update({
                     where: { id: run.id },
                     data: {
-                        status: 'CLOSED_PENDING_EMAIL',
+                        status: exhausted ? 'CLOSED' : 'CLOSED_PENDING_EMAIL',
                         emailedAt: null
                     }
                 }).catch(() => {})
-                console.error('[Diagnostic] SMTP dispatch failed, released email claim:', emailErr.message)
+                if (exhausted) {
+                    clearEmailRetryState(run.id)
+                    console.error(`[Diagnostic] SMTP dispatch failed after ${retryInfo.attempts} attempts; marking run ${run.id} CLOSED:`, emailErr.message)
+                } else {
+                    console.error(`[Diagnostic] SMTP dispatch failed (attempt ${retryInfo.attempts}/${MAX_EMAIL_RETRIES}, next retry at ${new Date(retryInfo.nextRetryAt).toISOString()}):`, emailErr.message)
+                }
             }
         }
     }
@@ -976,13 +1121,15 @@ async function checkIdleDiagnosticRuns() {
 async function scheduleIdleRunClose(roomName, roomId) {
     try {
         if (!roomName && !roomId) return
+        const orFilters = []
+        if (roomId) orFilters.push({ convoyId: roomId })
+        if (roomName) orFilters.push({ room: { name: roomName } })
+        if (orFilters.length === 0) return
+
         const run = await prisma.diagnosticRun.findFirst({
             where: {
                 status: 'ACTIVE',
-                OR: [
-                    ...(roomId ? [{ roomId }] : []),
-                    ...(roomName ? [{ convoyName: roomName }] : [])
-                ]
+                OR: orFilters
             }
         })
         if (run) {
@@ -996,17 +1143,78 @@ async function scheduleIdleRunClose(roomName, roomId) {
     }
 }
 
+// Egress guard: exponential backoff & hard retry cap for failed diagnostic emails
+// so a broken/rate-limited SMTP config never downloads multi-MB DiagnosticBatch blobs
+// from PostgreSQL every 60 seconds indefinitely.
+const EMAIL_RETRY_BACKOFF_MS = [
+    5 * 60 * 1000,       // attempt 1 -> wait 5 min
+    15 * 60 * 1000,      // attempt 2 -> wait 15 min
+    60 * 60 * 1000,      // attempt 3 -> wait 1 hour
+    4 * 60 * 60 * 1000,  // attempt 4 -> wait 4 hours
+    12 * 60 * 60 * 1000  // attempt 5 -> wait 12 hours, then give up -> CLOSED
+]
+const MAX_EMAIL_RETRIES = EMAIL_RETRY_BACKOFF_MS.length
+const emailRetryState = new Map() // runId -> { attempts, nextRetryAt }
+
+function recordEmailRetryFailure(runId, nowMs = Date.now()) {
+    const prev = emailRetryState.get(runId) || { attempts: 0, nextRetryAt: 0 }
+    const attempts = prev.attempts + 1
+    const delayMs = EMAIL_RETRY_BACKOFF_MS[Math.min(attempts - 1, EMAIL_RETRY_BACKOFF_MS.length - 1)]
+    const next = { attempts, nextRetryAt: nowMs + delayMs }
+    emailRetryState.set(runId, next)
+    if (emailRetryState.size > 1000) {
+        const oldestKey = emailRetryState.keys().next().value
+        if (oldestKey !== undefined) emailRetryState.delete(oldestKey)
+    }
+    return next
+}
+
+function clearEmailRetryState(runId) {
+    if (runId) emailRetryState.delete(runId)
+    else emailRetryState.clear()
+}
+
+const MAX_EMAIL_RETRY_AGE_MS = 24 * 60 * 60 * 1000 // Never retry emailing runs older than 24h across restarts
+
 async function retryPendingDiagnosticEmails(options = {}) {
     try {
+        const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now()
+        // Auto-close any stale (>24h) pending email runs in a single UPDATE without downloading batches
+        if (typeof prisma.diagnosticRun?.updateMany === 'function') {
+            const staleCutoff = new Date(nowMs - MAX_EMAIL_RETRY_AGE_MS)
+            await prisma.diagnosticRun.updateMany({
+                where: {
+                    status: 'CLOSED_PENDING_EMAIL',
+                    emailedAt: null,
+                    createdAt: { lt: staleCutoff }
+                },
+                data: { status: 'CLOSED' }
+            }).catch(() => {})
+        }
+
         const pendingRuns = await prisma.diagnosticRun.findMany({
             where: {
                 status: 'CLOSED_PENDING_EMAIL',
                 emailedAt: null
             },
+            select: { id: true },
             take: 10
         })
 
         for (const run of pendingRuns) {
+            const state = emailRetryState.get(run.id)
+            if (state && state.attempts >= MAX_EMAIL_RETRIES) {
+                console.warn(`[Diagnostic] Run ${run.id} exceeded max email retries (${MAX_EMAIL_RETRIES}); marking CLOSED to prevent unbounded DB egress.`)
+                await prisma.diagnosticRun.update({
+                    where: { id: run.id },
+                    data: { status: 'CLOSED' }
+                }).catch(() => {})
+                emailRetryState.delete(run.id)
+                continue
+            }
+            if (state && nowMs < state.nextRetryAt) {
+                continue
+            }
             console.log(`[Diagnostic] Retrying email dispatch for run ${run.id}`)
             await closeAndExportRun(run.id, options)
         }
@@ -1043,10 +1251,15 @@ module.exports = {
     closeAndExportRun,
     finalizeAndExportRun: closeAndExportRun,
     buildExcelBuffer,
+    streamExcelToResponse,
     checkIdleDiagnosticRuns,
     scheduleIdleRunClose,
     retryPendingDiagnosticEmails,
+    clearEmailRetryState,
+    _emailRetryState: emailRetryState,
+    MAX_EMAIL_RETRIES,
     cleanOldDiagnosticRuns,
     buildRunExportData,
-    buildZipBuffer
+    buildZipBuffer,
+    streamZipToResponse
 }

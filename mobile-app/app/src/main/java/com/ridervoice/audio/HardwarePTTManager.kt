@@ -18,7 +18,10 @@ class HardwarePTTManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private var mediaSession: MediaSessionCompat? = null
-    private var isMicOpen = false
+    @Volatile private var isMicOpen = false
+
+    /** When true, ACTION_DOWN opens mic and ACTION_UP closes mic (hold-to-talk). When false, toggles on ACTION_DOWN. */
+    @Volatile var holdToTalkMode: Boolean = false
 
     private val _debugLogs = MutableStateFlow<List<String>>(emptyList())
     val debugLogs: StateFlow<List<String>> = _debugLogs
@@ -27,6 +30,51 @@ class HardwarePTTManager @Inject constructor(
     private val DEBOUNCE_MS = 300L
 
     var onMicToggleRequest: ((Boolean) -> Unit)? = null
+
+    /** Syncs internal state from the active voice transport's single source of truth. */
+    fun syncMicState(open: Boolean) {
+        isMicOpen = open
+    }
+
+    fun isMicOpenState(): Boolean = isMicOpen
+
+    internal fun handleKeyEvent(keyEvent: KeyEvent?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (keyEvent == null) return false
+        val supported = keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+            keyEvent.keyCode == KeyEvent.KEYCODE_HEADSETHOOK
+        if (!supported) return false
+
+        if (holdToTalkMode) {
+            when (keyEvent.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (!isMicOpen && keyEvent.repeatCount == 0) {
+                        isMicOpen = true
+                        onMicToggleRequest?.invoke(true)
+                        logDebug("PTT Hold: ACTION_DOWN -> mic OPEN")
+                    }
+                }
+                KeyEvent.ACTION_UP -> {
+                    if (isMicOpen) {
+                        isMicOpen = false
+                        onMicToggleRequest?.invoke(false)
+                        logDebug("PTT Hold: ACTION_UP -> mic CLOSED")
+                    }
+                }
+            }
+            return true
+        }
+
+        if (keyEvent.action == KeyEvent.ACTION_DOWN) {
+            if (nowMs - lastEventTime > DEBOUNCE_MS) {
+                lastEventTime = nowMs
+                handlePttToggle()
+                logDebug("AVRCP: KEYCODE_MEDIA_PLAY_PAUSE (ACTION_DOWN) - Accepted")
+            } else {
+                logDebug("AVRCP: KEYCODE_MEDIA_PLAY_PAUSE (ACTION_DOWN) - DEBOUNCED GHOST")
+            }
+        }
+        return true
+    }
 
     fun activateSession() {
         if (mediaSession?.isActive == true) {
@@ -44,18 +92,7 @@ class HardwarePTTManager @Inject constructor(
                         @Suppress("DEPRECATION")
                         mediaButtonEvent?.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
                     }
-                    if (keyEvent != null && (keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyEvent.keyCode == KeyEvent.KEYCODE_HEADSETHOOK)) {
-
-                        val now = System.currentTimeMillis()
-                        if (keyEvent.action == KeyEvent.ACTION_DOWN) {
-                            if (now - lastEventTime > DEBOUNCE_MS) {
-                                lastEventTime = now
-                                handlePttToggle()
-                                logDebug("AVRCP: KEYCODE_MEDIA_PLAY_PAUSE (ACTION_DOWN) - Accepted")
-                            } else {
-                                logDebug("AVRCP: KEYCODE_MEDIA_PLAY_PAUSE (ACTION_DOWN) - DEBOUNCED GHOST")
-                            }
-                        }
+                    if (handleKeyEvent(keyEvent)) {
                         return true
                     }
                     return super.onMediaButtonEvent(mediaButtonEvent)

@@ -28,6 +28,7 @@
 'use strict'
 
 const express = require('express')
+const crypto = require('crypto')
 const router = express.Router()
 const prisma = require('../db')
 const { RoomServiceClient } = require('livekit-server-sdk')
@@ -35,16 +36,93 @@ const diagnosticService = require('../services/diagnosticService')
 const emailService = require('../services/emailService')
 const notificationService = require('../services/notificationService')
 const cacheService = require('../services/cacheService')
-const { resolveRoom, markRoomEnded, generateUniqueJoinCode, isReservedName, ResolverError, invalidateRoom, lkRoomName: _lkRoomName } = require('../services/roomResolver')
+const inviteEventHub = require('../services/inviteEventHub')
+const { resolveRoom, markRoomEnded, generateUniqueJoinCode, isReservedName, isMember, ResolverError, invalidateRoom, lkRoomName: _lkRoomName } = require('../services/roomResolver')
 const { issueRoomToken, lkRoomName } = require('../services/tokenService')
 const { selfJoin, removeRider, leaveRoom, notifyJoined } = require('../services/membershipService')
 const { joinLimiter, recordFailedJoinCode } = require('../middleware/rateLimiter')
 const { joinWithLinkToken, joinWithCode, joinAsMember, extractCleanToken } = require('../services/joinService')
+const MESH_CAPABLE_STATUSES = new Set([
+    'READY', 'CONFIGURING', 'CHECKING', 'PROVISIONING', 'NOT_STARTED', 'NEEDS_PERMISSION'
+])
+
+function stableSessionUuidBytes(roomId) {
+    const trimmed = String(roomId || '').trim()
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+        return Buffer.from(trimmed.replace(/-/g, ''), 'hex')
+    }
+    const md5 = crypto.createHash('md5').update(Buffer.from(trimmed.normalize('NFC'), 'utf8')).digest()
+    md5[6] = (md5[6] & 0x0f) | 0x30
+    md5[8] = (md5[8] & 0x3f) | 0x80
+    return md5
+}
+
+function isMeshCapableStatus(status) {
+    return status == null || MESH_CAPABLE_STATUSES.has(status)
+}
+
+/**
+ * Computes canonical 8-byte rosterHash8 hex (16 lowercase hex chars) matching
+ * Android ConvoyHash.computeRosterHash(sessionId, sortedCanonicalMembers) byte-for-byte.
+ */
+function computeCanonicalRosterHash8(roomId, hostId, hostStatus, acceptedInvites, offlineMeshEnabled) {
+    if (!roomId) return null
+    const seen = new Set()
+    const members = []
+    const offlineOn = offlineMeshEnabled !== false
+    if (hostId && String(hostId).trim()) {
+        const norm = String(hostId).trim().normalize('NFC')
+        if (!seen.has(norm)) {
+            seen.add(norm)
+            members.push({
+                idBuf: Buffer.from(norm, 'utf8'),
+                roleByte: (offlineOn && isMeshCapableStatus(hostStatus)) ? 0x01 : 0x02
+            })
+        }
+    }
+    for (const inv of (acceptedInvites || [])) {
+        const uid = inv?.invitee?.id || inv?.inviteeId
+        if (!uid || !String(uid).trim()) continue
+        const norm = String(uid).trim().normalize('NFC')
+        if (seen.has(norm)) continue
+        seen.add(norm)
+        const st = inv?.offlineConfigStatus ?? null
+        members.push({
+            idBuf: Buffer.from(norm, 'utf8'),
+            roleByte: (offlineOn && isMeshCapableStatus(st)) ? 0x01 : 0x02
+        })
+    }
+    if (members.length === 0) return null
+    members.sort((a, b) => Buffer.compare(a.idBuf, b.idBuf))
+    const sha = crypto.createHash('sha256')
+    sha.update(Buffer.from([0x01]))
+    sha.update(stableSessionUuidBytes(roomId))
+    sha.update(Buffer.from([members.length & 0xff]))
+    const lenBuf = Buffer.alloc(2)
+    for (const m of members) {
+        lenBuf.writeUInt16BE(m.idBuf.length, 0)
+        sha.update(lenBuf)
+        sha.update(m.idBuf)
+        sha.update(Buffer.from([m.roleByte]))
+    }
+    return sha.digest().subarray(0, 8).toString('hex')
+}
+
 const { deleteLiveKitRoom } = require('../services/roomSweeper')
-const { setSchemaHealth } = require('./healthRoute')
+const healthRoute = require('./healthRoute')
 const { riderCallsign } = require('../services/identity')
 
 // --- Helpers -----------------------------------------------------------------
+
+const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+function generateOfflineBackupCode() {
+    const bytes = crypto.randomBytes(16)
+    let code = ''
+    for (let i = 0; i < 16; i++) {
+        code += CROCKFORD_ALPHABET[bytes[i] % 32]
+    }
+    return code
+}
 
 function getLiveKitHttpUrl() {
     const raw = process.env.LIVEKIT_URL || ''
@@ -74,7 +152,6 @@ async function removeLiveKitParticipant(lkRoomName, userId) {
     }
 }
 
-const crypto = require('crypto')
 
 function computeCreatePayloadHash(payload) {
     const normalized = {
@@ -89,8 +166,19 @@ function computeCreatePayloadHash(payload) {
     return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }
 
-// In-memory fallback only when database model is unavailable in tests
+// In-memory fallback only when database model is unavailable in tests (bounded LRU eviction)
+const MAX_IN_MEMORY_FALLBACK_REQUESTS = 500
 const inMemoryFallbackRequests = new Map()
+
+function rememberFallbackRequest(key, value) {
+    if (inMemoryFallbackRequests.has(key)) {
+        inMemoryFallbackRequests.delete(key)
+    } else if (inMemoryFallbackRequests.size >= MAX_IN_MEMORY_FALLBACK_REQUESTS) {
+        const oldestKey = inMemoryFallbackRequests.keys().next().value
+        if (oldestKey !== undefined) inMemoryFallbackRequests.delete(oldestKey)
+    }
+    inMemoryFallbackRequests.set(key, value)
+}
 
 // --- POST /lobby/create -------------------------------------------------------
 
@@ -131,8 +219,7 @@ router.post('/create', async (req, res, next) => {
         allowSolo
     })
 
-    let rideCreateRequestTableUnavailable = false
-    // 1. Check durable idempotency if clientRequestId is provided
+    // 1. Check durable idempotency if clientRequestId is provided (V3-4)
     if (clientRequestId && typeof clientRequestId === 'string') {
         try {
             if (typeof prisma.rideCreateRequest?.findUnique === 'function') {
@@ -172,6 +259,7 @@ router.post('/create', async (req, res, next) => {
                         return res.status(200).json({
                             roomId: existingReq.room.id,
                             convoyName: existingReq.room.name,
+                            lkRoomName: existingReq.room.lkRoomName || `rv_${existingReq.room.id}`,
                             hostId: existingReq.room.ownerId,
                             diagnosticsEnabled: existingReq.room.diagnosticsEnabled,
                             joinCode: existingReq.room.joinCode,
@@ -184,22 +272,19 @@ router.post('/create', async (req, res, next) => {
                 }
             }
         } catch (err) {
-            if (err.code === 'P2021' || (err.message && err.message.includes('RideCreateRequest'))) {
-                rideCreateRequestTableUnavailable = true
-            }
-            console.warn('[LobbyCreate] Idempotency lookup notice:', err.message)
-        }
-
-        // Fallback to in-memory idempotency cache if DB lookup didn't match or failed
-        if (inMemoryFallbackRequests.has(`${hostId}:${clientRequestId}`)) {
-            const cached = inMemoryFallbackRequests.get(`${hostId}:${clientRequestId}`)
-            if (cached.payloadHash !== payloadHash) {
-                return res.status(409).json({
-                    error: 'Idempotency key reused with different request payload',
-                    code: 'IDEMPOTENCY_KEY_REUSED'
+            if (err.code === 'P2021' || err.code === 'P2022' || (err.message && err.message.includes('RideCreateRequest'))) {
+                console.error('[LobbyCreate] Structural DB error during idempotency lookup (scoped 503, not poisoning global flag):', err.message)
+                if (typeof healthRoute.scheduleRevalidation === 'function') {
+                    healthRoute.scheduleRevalidation()
+                }
+                res.set('Retry-After', '30')
+                return res.status(503).json({
+                    error: 'Service Unavailable: Database schema structural validation failed or degraded',
+                    code: 'SCHEMA_DEGRADED',
+                    details: { error: err.message }
                 })
             }
-            return res.status(200).json(cached.response)
+            console.warn('[LobbyCreate] Idempotency lookup notice:', err.message)
         }
     }
 
@@ -248,122 +333,68 @@ router.post('/create', async (req, res, next) => {
 
         const diagBool = diagnosticsEnabled === true
         const joinCode = await generateUniqueJoinCode()
+        const offlineBackupCode = generateOfflineBackupCode()
+        const offlineMeshEnabled = req.body.offlineMeshEnabled !== false
 
         const newRoomId = crypto.randomUUID()
         // P0-A (F-01): Canonical, unique, immutable LiveKit room identity for all newly created rooms
         const initialLkRoomName = `rv_${newRoomId}`
 
-        const createRoomRecord = async (client, withLkRoomName) => {
-            const data = {
-                id: newRoomId,
-                name: finalConvoyName,
-                ownerId: hostId,
-                diagnosticsEnabled: diagBool,
-                joinCode,
-                origin: origin ? origin.trim() : null,
-                destination: destination ? destination.trim() : null,
-                meetupPoint: meetupPoint ? meetupPoint.trim() : null,
-                estimatedDurationMin: estimatedDurationMin ? parseInt(estimatedDurationMin, 10) : null
-            }
-            const select = {
-                id: true,
-                name: true,
-                ownerId: true,
-                diagnosticsEnabled: true,
-                joinCode: true,
-                origin: true,
-                destination: true,
-                meetupPoint: true,
-                estimatedDurationMin: true
-            }
-            if (withLkRoomName) {
-                data.lkRoomName = initialLkRoomName
-                select.lkRoomName = true
-            }
-            const created = await client.room.create({ data, select })
-            if (!created.lkRoomName) {
-                created.lkRoomName = initialLkRoomName
-            }
-            return created
+        const roomData = {
+            id: newRoomId,
+            name: finalConvoyName,
+            lkRoomName: initialLkRoomName,
+            ownerId: hostId,
+            diagnosticsEnabled: diagBool,
+            joinCode,
+            offlineBackupCode,
+            offlineMeshEnabled,
+            origin: origin ? origin.trim() : null,
+            destination: destination ? destination.trim() : null,
+            meetupPoint: meetupPoint ? meetupPoint.trim() : null,
+            estimatedDurationMin: estimatedDurationMin ? parseInt(estimatedDurationMin, 10) : null
+        }
+        const roomSelect = {
+            id: true,
+            name: true,
+            ownerId: true,
+            diagnosticsEnabled: true,
+            joinCode: true,
+            offlineBackupCode: true,
+            offlineMeshEnabled: true,
+            origin: true,
+            destination: true,
+            meetupPoint: true,
+            estimatedDurationMin: true,
+            lkRoomName: true
         }
 
         let room
         try {
-            if (clientRequestId && !rideCreateRequestTableUnavailable && typeof prisma.$transaction === 'function') {
-                try {
-                    room = await prisma.$transaction(async (tx) => {
-                        let createdRoom
-                        try {
-                            createdRoom = await createRoomRecord(tx, true)
-                        } catch (createErr) {
-                            if (createErr.code === 'P2022' || (createErr.message && createErr.message.includes('lkRoomName'))) {
-                                console.error('[LobbyCreate] Schema degraded: lkRoomName column missing in DB; creating without lkRoomName')
-                                setSchemaHealth(false, { error: 'Missing lkRoomName column in database' })
-                                createdRoom = await createRoomRecord(tx, false)
-                            } else {
-                                throw createErr
-                            }
-                        }
-
-                        if (typeof tx.rideCreateRequest?.create === 'function') {
-                            await tx.rideCreateRequest.create({
-                                data: {
-                                    ownerId: hostId,
-                                    clientRequestId,
-                                    payloadHash,
-                                    roomId: createdRoom.id
-                                }
-                            })
-                        }
-
-                        return createdRoom
+            if (clientRequestId && typeof prisma.$transaction === 'function') {
+                room = await prisma.$transaction(async (tx) => {
+                    const createdRoom = await tx.room.create({
+                        data: roomData,
+                        select: roomSelect
                     })
-                } catch (txErr) {
-                    if (txErr.code === 'P2002') {
-                        throw txErr // Let outer catch handle concurrent winner or unique name conflict
-                    }
-                    if (txErr.code === 'P2021' || txErr.code === 'P2022' || (txErr.message && (txErr.message.includes('RideCreateRequest') || txErr.message.includes('lkRoomName')))) {
-                        console.warn('[LobbyCreate] DB schema fallback during transaction; creating room directly:', txErr.message)
-                        rideCreateRequestTableUnavailable = true
-                        try {
-                            room = await createRoomRecord(prisma, true)
-                        } catch (directErr) {
-                            if (directErr.code === 'P2022' || (directErr.message && directErr.message.includes('lkRoomName'))) {
-                                console.error('[LobbyCreate] Schema degraded: lkRoomName column missing in DB; creating without lkRoomName')
-                                setSchemaHealth(false, { error: 'Missing lkRoomName column in database' })
-                                room = await createRoomRecord(prisma, false)
-                            } else {
-                                throw directErr
-                            }
-                        }
-                    } else {
-                        throw txErr
-                    }
-                }
-            } else {
-                try {
-                    room = await createRoomRecord(prisma, true)
-                } catch (directErr) {
-                    if (directErr.code === 'P2022' || (directErr.message && directErr.message.includes('lkRoomName'))) {
-                        console.error('[LobbyCreate] Schema degraded: lkRoomName column missing in DB; creating without lkRoomName')
-                        setSchemaHealth(false, { error: 'Missing lkRoomName column in database' })
-                        room = await createRoomRecord(prisma, false)
-                    } else {
-                        throw directErr
-                    }
-                }
-            }
 
-            if (clientRequestId && !rideCreateRequestTableUnavailable && typeof prisma.rideCreateRequest?.create === 'function') {
-                await prisma.rideCreateRequest.create({
-                    data: {
-                        ownerId: hostId,
-                        clientRequestId,
-                        payloadHash,
-                        roomId: room.id
+                    if (typeof tx.rideCreateRequest?.create === 'function') {
+                        await tx.rideCreateRequest.create({
+                            data: {
+                                ownerId: hostId,
+                                clientRequestId,
+                                payloadHash,
+                                roomId: createdRoom.id
+                            }
+                        })
                     }
-                }).catch(err => {
-                    console.warn('[LobbyCreate] rideCreateRequest create notice:', err.message)
+
+                    return createdRoom
+                })
+            } else {
+                room = await prisma.room.create({
+                    data: roomData,
+                    select: roomSelect
                 })
             }
         } catch (dbErr) {
@@ -386,6 +417,7 @@ router.post('/create', async (req, res, next) => {
                             return res.status(200).json({
                                 roomId: winnerReq.room.id,
                                 convoyName: winnerReq.room.name,
+                                lkRoomName: winnerReq.room.lkRoomName || `rv_${winnerReq.room.id}`,
                                 hostId: winnerReq.room.ownerId,
                                 diagnosticsEnabled: winnerReq.room.diagnosticsEnabled,
                                 joinCode: winnerReq.room.joinCode,
@@ -397,7 +429,7 @@ router.post('/create', async (req, res, next) => {
                         } else if (winnerReq && winnerReq.payloadHash !== payloadHash) {
                             return res.status(409).json({
                                 error: 'Idempotency key reused with different request payload',
-                                code: 'IDEMPOTENCY_KEY_REUSED'
+                                code: 'IDEMPOTENCY_CONFLICT'
                             })
                         }
                     }
@@ -409,6 +441,20 @@ router.post('/create', async (req, res, next) => {
                     })
                 }
             }
+
+            if (dbErr.code === 'P2021' || dbErr.code === 'P2022' || (dbErr.message && (dbErr.message.includes('lkRoomName') || dbErr.message.includes('RideCreateRequest')))) {
+                console.error('[LobbyCreate] Structural failure on this request (scoped 503, not setting global sticky flag):', dbErr.message)
+                if (typeof healthRoute.scheduleRevalidation === 'function') {
+                    healthRoute.scheduleRevalidation()
+                }
+                res.set('Retry-After', '30')
+                return res.status(503).json({
+                    error: 'Service Unavailable: Database schema structural validation failed or degraded',
+                    code: 'SCHEMA_DEGRADED',
+                    details: { error: dbErr.message }
+                })
+            }
+
             throw dbErr
         }
 
@@ -434,9 +480,12 @@ router.post('/create', async (req, res, next) => {
         const respPayload = {
             roomId: room.id,
             convoyName: room.name,
+            lkRoomName: room.lkRoomName || `rv_${room.id}`,
             hostId,
             diagnosticsEnabled: room.diagnosticsEnabled,
             joinCode: room.joinCode,
+            offlineBackupCode: room.offlineBackupCode || offlineBackupCode,
+            offlineMeshEnabled: room.offlineMeshEnabled !== false,
             origin: room.origin,
             destination: room.destination,
             meetupPoint: room.meetupPoint,
@@ -444,7 +493,7 @@ router.post('/create', async (req, res, next) => {
         }
 
         if (clientRequestId) {
-            inMemoryFallbackRequests.set(`${hostId}:${clientRequestId}`, { response: respPayload, payloadHash })
+            rememberFallbackRequest(`${hostId}:${clientRequestId}`, { response: respPayload, payloadHash })
         }
 
         res.status(201).json(respPayload)
@@ -458,8 +507,21 @@ router.post('/create', async (req, res, next) => {
 router.get('/:roomRef/status', async (req, res, next) => {
     const { roomRef } = req.params
     const requesterId = req.user.uid
+    const allowSolo = req.query.allowSolo === 'true' || req.query.allowSolo === true || req.body?.allowSolo === true
 
     try {
+        // Fast pre-DB cache check: avoid running a full Room+Owner+Invites JOIN on every lobby poll
+        const normalizedRef = String(roomRef || '').trim().toLowerCase()
+        const mappedRoomId = cacheService.get(`lobby_ref_id:${normalizedRef}`)
+        if (mappedRoomId) {
+            const preCacheKey = `lobby_status:${mappedRoomId}:${requesterId}:${allowSolo ? '1' : '0'}`
+            const preCached = cacheService.get(preCacheKey)
+            if (preCached) {
+                cacheService.set(`lobby_presence:${mappedRoomId}:${requesterId}`, Date.now(), 60_000)
+                return res.json(preCached)
+            }
+        }
+
         // Resolve room and include owner and non-REMOVED invites
         const room = await resolveRoom(roomRef, {
             select: {
@@ -473,6 +535,10 @@ router.get('/:roomRef/status', async (req, res, next) => {
                         id: true,
                         status: true,
                         source: true,
+                        createdAt: true,
+                        offlineConfigStatus: true,
+                        offlineConfigUpdatedAt: true,
+                        lastLobbyPollAt: true,
                         invitee: {
                             select: { id: true, handle: true, displayName: true, bikeModel: true }
                         }
@@ -481,11 +547,38 @@ router.get('/:roomRef/status', async (req, res, next) => {
             }
         })
 
-        // Check cache (per-viewer 1.5s cache)
-        const cacheKey = `lobby_status:${room.id}:${requesterId}`
+        // Cache ref -> roomId mapping (5 min) and check per-viewer status cache
+        cacheService.set(`lobby_ref_id:${normalizedRef}`, room.id, 5 * 60 * 1000)
+        const cacheKey = `lobby_status:${room.id}:${requesterId}:${allowSolo ? '1' : '0'}`
         const cached = cacheService.get(cacheKey)
         if (cached) {
             return res.json(cached)
+        }
+
+        const serverNow = new Date()
+        const serverNowMs = serverNow.getTime()
+
+        // A2: Record lobby presence for requester in memory every poll, and throttle DB write to once / 30s
+        cacheService.set(`lobby_presence:${room.id}:${requesterId}`, serverNowMs, 60_000)
+        const dbPollThrottleKey = `lobby_poll_db:${room.id}:${requesterId}`
+        if (!cacheService.get(dbPollThrottleKey) && typeof prisma.rideInvite?.updateMany === 'function') {
+            cacheService.set(dbPollThrottleKey, serverNowMs, 30_000)
+            prisma.rideInvite.updateMany({
+                where: { roomId: room.id, inviteeId: requesterId },
+                data: { lastLobbyPollAt: serverNow }
+            }).catch(() => {})
+        }
+
+        // A1: Lazy backfill offlineBackupCode if room is active/lobby and code is null
+        if (!room.offlineBackupCode && room.status !== 'ENDED') {
+            const backfilledCode = generateOfflineBackupCode()
+            room.offlineBackupCode = backfilledCode
+            if (typeof prisma.room?.updateMany === 'function') {
+                prisma.room.updateMany({
+                    where: { id: room.id, offlineBackupCode: null },
+                    data: { offlineBackupCode: backfilledCode }
+                }).catch(() => {})
+            }
         }
 
         // Authorization: owner or ACCEPTED member only
@@ -524,49 +617,91 @@ router.get('/:roomRef/status', async (req, res, next) => {
         const declinedCount = allInvites.filter(inv => inv.status === 'DECLINED').length
         const leftCount = allInvites.filter(inv => inv.status === 'LEFT').length
 
+        const TERMINAL_CONFIG_STATUSES = new Set(['READY', 'OPTED_OUT', 'UNAVAILABLE', 'UNAVAILABLE_DEVICE', 'FAILED', 'TIMED_OUT'])
+
+        const formatInviteRow = (inv) => {
+            const riderId = inv.invitee?.id
+            const configCache = riderId ? cacheService.get(`offline_config:${room.id}:${riderId}`) : null
+            const rawStatus = configCache?.status || inv.offlineConfigStatus || 'CONFIGURING'
+            const updatedAtMs = configCache?.updatedAtMs || (inv.offlineConfigUpdatedAt ? new Date(inv.offlineConfigUpdatedAt).getTime() : null)
+            const joinedAtMs = inv.createdAt ? new Date(inv.createdAt).getTime() : serverNowMs
+            const lastActivityMs = Math.max(joinedAtMs, updatedAtMs || 0)
+
+            const lastPresence = riderId ? cacheService.get(`lobby_presence:${room.id}:${riderId}`) : null
+            const isPresent = lastPresence != null && (serverNowMs - lastPresence) <= 30000
+
+            let effectiveConfigStatus = rawStatus
+            // A3: If room-level offline backup is OFF, every rider's status is terminal OPTED_OUT
+            if (room.offlineMeshEnabled === false) {
+                effectiveConfigStatus = 'OPTED_OUT'
+            } else if (!TERMINAL_CONFIG_STATUSES.has(rawStatus)) {
+                // A2: Server now minus max(joinedAt, offlineConfigUpdatedAt) > 90s => TIMED_OUT (terminal)
+                if (serverNowMs - lastActivityMs > 90000) {
+                    effectiveConfigStatus = 'TIMED_OUT'
+                }
+            }
+
+            return {
+                inviteId: inv.id,
+                status: inv.status,
+                source: inv.source,
+                offlineConfigStatus: effectiveConfigStatus,
+                offlineConfigUpdatedAt: updatedAtMs ? new Date(updatedAtMs).toISOString() : (inv.createdAt ? new Date(inv.createdAt).toISOString() : serverNow.toISOString()),
+                isPresent,
+                invitee: {
+                    id: inv.invitee?.id,
+                    handle: inv.invitee?.handle || null,
+                    displayName: inv.invitee?.displayName || null,
+                    callsign: riderCallsign(inv.invitee),
+                    bikeModel: inv.invitee?.bikeModel || null
+                }
+            }
+        }
+
         // R16: Separate left riders from active formatted invites
         const leftRiders = visibleInvites
             .filter(inv => inv.status === 'LEFT')
-            .map(inv => ({
-                inviteId: inv.id,
-                status: inv.status,
-                source: inv.source,
-                invitee: {
-                    id: inv.invitee?.id,
-                    handle: inv.invitee?.handle || null,
-                    displayName: inv.invitee?.displayName || null,
-                    callsign: riderCallsign(inv.invitee),
-                    bikeModel: inv.invitee?.bikeModel || null
-                }
-            }))
+            .map(formatInviteRow)
 
         const formattedInvites = visibleInvites
             .filter(inv => inv.status !== 'LEFT')
-            .map(inv => ({
-                inviteId: inv.id,
-                status: inv.status,
-                source: inv.source,
-                invitee: {
-                    id: inv.invitee?.id,
-                    handle: inv.invitee?.handle || null,
-                    displayName: inv.invitee?.displayName || null,
-                    callsign: riderCallsign(inv.invitee),
-                    bikeModel: inv.invitee?.bikeModel || null
-                }
-            }))
+            .map(formatInviteRow)
 
-        const allowSolo = req.query.allowSolo === 'true' || req.query.allowSolo === true
-        const canStart = isOwner && (acceptedCount >= 1 || allowSolo)
+        // A2 StartRideGate:
+        // 1. Must be owner
+        // 2. acceptedCount >= 1 || allowSolo
+        // 3. For every ACCEPTED rider who has live lobby presence (isPresent === true):
+        //    they must have reached a terminal state (effectiveStatus in READY, OPTED_OUT, UNAVAILABLE, TIMED_OUT).
+        //    Absent riders (isPresent === false) do NOT block Start.
+        const acceptedInvites = formattedInvites.filter(inv => inv.status === 'ACCEPTED' && inv.invitee?.id !== room.ownerId)
+        const blockingRiders = room.offlineMeshEnabled === false ? [] : acceptedInvites.filter(inv => {
+            return inv.isPresent && !TERMINAL_CONFIG_STATUSES.has(inv.offlineConfigStatus)
+        })
+
+        const canStart = isOwner && (acceptedCount >= 1 || allowSolo) && blockingRiders.length === 0
         const isRideStarted = room.status === 'ACTIVE' || Boolean(room.startedAt)
 
         const hostCallsign = room.owner ? riderCallsign(room.owner) : 'Host'
+        const hostId = room.owner?.id || room.ownerId
+        const hostConfigCache = hostId ? cacheService.get(`offline_config:${room.id}:${hostId}`) : null
         const host = {
-            id: room.owner?.id || room.ownerId,
+            id: hostId,
             callsign: hostCallsign,
             handle: room.owner?.handle || null,
             displayName: room.owner?.displayName || null,
-            bikeModel: room.owner?.bikeModel || null
+            bikeModel: room.owner?.bikeModel || null,
+            offlineConfigStatus: room.offlineMeshEnabled === false
+                ? 'OPTED_OUT'
+                : (hostConfigCache?.status || null)
         }
+
+        const rosterHash8 = computeCanonicalRosterHash8(
+            room.id,
+            host.id,
+            host.offlineConfigStatus,
+            formattedInvites.filter(inv => inv.status === 'ACCEPTED'),
+            room.offlineMeshEnabled !== false
+        )
 
         const payload = {
             roomId: room.id,
@@ -577,7 +712,9 @@ router.get('/:roomRef/status', async (req, res, next) => {
             isOwner,                                   // new alias
             isRideStarted,                             // legacy name, REQUIRED by current app
             startedAt: room.startedAt ? (room.startedAt instanceof Date ? room.startedAt.toISOString() : new Date(room.startedAt).toISOString()) : null,
+            serverTime: serverNow.toISOString(),       // A2: Server time
             diagnosticsEnabled: Boolean(room.diagnosticsEnabled),
+            offlineMeshEnabled: room.offlineMeshEnabled !== false,
             origin: room.origin || null,
             destination: room.destination || null,
             meetupPoint: room.meetupPoint || null,
@@ -589,11 +726,14 @@ router.get('/:roomRef/status', async (req, res, next) => {
             acceptedCount,
             pendingCount,
             declinedCount,
+            blockingRidersCount: blockingRiders.length,
             canStart,
+            offlineBackupCode: room.offlineBackupCode || null,
+            rosterHash8,
             joinCode: isOwner ? room.joinCode : undefined
         }
 
-        cacheService.set(cacheKey, payload, 1.5)
+        cacheService.set(cacheKey, payload, 2000)
         res.json(payload)
     } catch (error) {
         if (error instanceof ResolverError) {
@@ -627,7 +767,7 @@ router.post('/:roomRef/start', async (req, res, next) => {
         const acceptedCount = await prisma.rideInvite.count({
             where: { roomId: room.id, status: 'ACCEPTED' }
         })
-        const allowSolo = req.body.allowSolo === true || req.query.allowSolo === 'true'
+        const allowSolo = req.body?.allowSolo === true || req.query.allowSolo === 'true'
         if (acceptedCount < 1 && !allowSolo) {
             return res.status(400).json({
                 error: 'No riders have accepted yet. Invite at least one rider or pass allowSolo=true.',
@@ -635,25 +775,105 @@ router.post('/:roomRef/start', async (req, res, next) => {
             })
         }
 
-        // Transition room to ACTIVE conditionally
-        if (typeof prisma.room.updateMany === 'function') {
-            await prisma.room.updateMany({
-                where: { id: room.id, status: 'LOBBY' },
-                data: { startedAt: new Date(), status: 'ACTIVE' }
-            }).catch(() => null)
-        } else if (typeof prisma.room.update === 'function') {
-            await prisma.room.update({
-                where: { id: room.id },
-                data: { startedAt: new Date(), status: 'ACTIVE' }
-            }).catch(() => null)
+        // A2: StartRideGate check if not allowSolo and mesh is enabled
+        if (!allowSolo && room.offlineMeshEnabled !== false) {
+            const serverNowMs = Date.now()
+            const TERMINAL = new Set(['READY', 'OPTED_OUT', 'UNAVAILABLE', 'UNAVAILABLE_DEVICE', 'FAILED', 'TIMED_OUT'])
+            const allInvites = typeof prisma.rideInvite?.findMany === 'function' ? await prisma.rideInvite.findMany({
+                where: { roomId: room.id, status: 'ACCEPTED' },
+                select: {
+                    id: true,
+                    inviteeId: true,
+                    createdAt: true,
+                    offlineConfigStatus: true,
+                    offlineConfigUpdatedAt: true,
+                    lastLobbyPollAt: true
+                }
+            }).catch(() => []) : []
+
+            for (const inv of allInvites) {
+                const riderId = inv.inviteeId || inv.invitee?.id
+                if (!riderId || riderId === user.uid) continue
+
+                const configCache = cacheService.get(`offline_config:${room.id}:${riderId}`)
+                const rawStatus = configCache?.status || inv.offlineConfigStatus || 'CONFIGURING'
+                const updatedAtMs = configCache?.updatedAtMs || (inv.offlineConfigUpdatedAt ? new Date(inv.offlineConfigUpdatedAt).getTime() : null)
+                const joinedAtMs = inv.createdAt ? new Date(inv.createdAt).getTime() : serverNowMs
+                const lastActivityMs = Math.max(joinedAtMs, updatedAtMs || 0)
+
+                const lastPollMs = inv.lastLobbyPollAt ? new Date(inv.lastLobbyPollAt).getTime() : null
+                const lastPresenceCache = cacheService.get(`lobby_presence:${room.id}:${riderId}`)
+                const lastPresence = Math.max(lastPresenceCache || 0, lastPollMs || 0)
+                const isPresent = lastPresence > 0 && (serverNowMs - lastPresence) <= 30000
+
+                let effective = rawStatus
+                if (!TERMINAL.has(rawStatus) && (serverNowMs - lastActivityMs > 90000)) {
+                    effective = 'TIMED_OUT'
+                }
+
+                if (isPresent && !TERMINAL.has(effective)) {
+                    return res.status(400).json({
+                        error: 'Cannot start ride: riders are still configuring offline backup',
+                        code: 'WAITING_ROOM_CONFIGURING',
+                        blockingRiderId: riderId
+                    })
+                }
+            }
+        }
+
+        // Transition room to ACTIVE atomically (FX-02)
+        const offlineBackupCode = room.offlineBackupCode || generateOfflineBackupCode()
+        const startedAt = new Date()
+
+        const updateRes = await prisma.room.updateMany({
+            where: { id: room.id, status: 'LOBBY' },
+            data: { startedAt, status: 'ACTIVE', offlineBackupCode }
+        })
+
+        let activeRoom
+        if ((updateRes?.count || 0) > 0) {
+            activeRoom = { ...room, status: 'ACTIVE', startedAt, offlineBackupCode }
+        } else {
+            // Count 0: Re-read room to check status for idempotent or conflict paths
+            const currentRoom = await prisma.room.findUnique({ where: { id: room.id } })
+            if (!currentRoom) {
+                return res.status(404).json({ error: 'Room not found', code: 'ROOM_NOT_FOUND' })
+            }
+            if (currentRoom.status === 'ACTIVE') {
+                // Idempotent path: room transitioned concurrently
+                activeRoom = currentRoom
+            } else if (currentRoom.status === 'ENDED') {
+                return res.status(409).json({ error: 'Ride has already ended', code: 'ROOM_ENDED' })
+            } else {
+                return res.status(409).json({
+                    error: `Cannot start ride: room is currently ${currentRoom.status}`,
+                    code: 'ROOM_STATUS_CONFLICT'
+                })
+            }
         }
 
         invalidateRoom(room.id)
 
         // Issue token via tokenService (A1 + A2 + F3)
-        const tokenResult = await issueRoomToken(user, { ...room, status: 'ACTIVE' })
+        const tokenResult = await issueRoomToken(user, activeRoom)
+        const acceptedForHash = typeof prisma.rideInvite?.findMany === 'function' ? await prisma.rideInvite.findMany({
+            where: { roomId: room.id, status: 'ACCEPTED' },
+            select: { inviteeId: true, offlineConfigStatus: true }
+        }).catch(() => []) : []
+        const hostConfigCache = cacheService.get(`offline_config:${room.id}:${activeRoom.ownerId}`)
+        const hostStatus = activeRoom.offlineMeshEnabled === false ? 'OPTED_OUT' : (hostConfigCache?.status || null)
+        const rosterHash8 = computeCanonicalRosterHash8(
+            activeRoom.id,
+            activeRoom.ownerId,
+            hostStatus,
+            acceptedForHash.map(inv => ({
+                inviteeId: inv.inviteeId,
+                offlineConfigStatus: cacheService.get(`offline_config:${room.id}:${inv.inviteeId}`)?.status || inv.offlineConfigStatus || null
+            })),
+            activeRoom.offlineMeshEnabled !== false
+        )
 
-        res.json(tokenResult)
+        res.json({ ...tokenResult, rosterHash8 })
     } catch (error) {
         if (error instanceof ResolverError) {
             return res.status(error.status).json({ error: error.message, code: error.code })
@@ -724,8 +944,7 @@ router.post('/:roomRef/share-link', async (req, res, next) => {
             }
         }
 
-        const crypto = require('crypto')
-        const tokenValue = crypto.randomBytes(8).toString('hex')
+                const tokenValue = crypto.randomBytes(8).toString('hex')
         const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
 
         // R4: create join token without swallowing database error
@@ -796,12 +1015,18 @@ router.post('/join-code', joinLimiter, async (req, res, next) => {
         const tokenResult = await joinWithCode(joinCode, req.user)
         res.json(tokenResult)
     } catch (error) {
-        recordFailedJoinCode(ip)
-        recordFailedJoinCode(`${ip}:${uid}`)
         if (error instanceof ResolverError) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         if (error.status) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         next(error)
@@ -836,12 +1061,18 @@ router.post('/join', joinLimiter, async (req, res, next) => {
         }
         res.json(result)
     } catch (error) {
-        recordFailedJoinCode(ip)
-        recordFailedJoinCode(`${ip}:${uid}`)
         if (error instanceof ResolverError) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         if (error.status) {
+            if (error.status >= 400 && error.status < 500) {
+                recordFailedJoinCode(ip)
+                recordFailedJoinCode(`${ip}:${uid}`)
+            }
             return res.status(error.status).json({ error: error.message, code: error.code })
         }
         next(error)
@@ -907,8 +1138,22 @@ router.delete('/:roomRef/riders/:userId', async (req, res, next) => {
             }).catch(() => { })
         }
 
+        // WP-21: Rotate offlineBackupCode on kick so removed riders cannot derive fresh offline mesh keys
+        let rotatedCode = null
+        if (room.offlineBackupCode && typeof prisma.room?.update === 'function') {
+            rotatedCode = generateOfflineBackupCode()
+            await prisma.room.update({
+                where: { id: room.id },
+                data: { offlineBackupCode: rotatedCode },
+                select: { id: true }
+            }).catch((err) => {
+                console.warn(`[lobbyRoutes] Failed to rotate offlineBackupCode after kick: ${err.message}`)
+                rotatedCode = null
+            })
+        }
+
         invalidateRoom(room.id)
-        res.json({ success: true, removedUserId: userId })
+        res.json({ success: true, removedUserId: userId, offlineBackupCodeRotated: Boolean(rotatedCode) })
     } catch (error) {
         if (error instanceof ResolverError) {
             return res.status(error.status).json({ error: error.message, code: error.code })
@@ -956,6 +1201,29 @@ router.post('/:roomRef/end', async (req, res, next) => {
         await sendLiveKitData(lkRoomName(room), { type: 'CONVOY_ENDED', roomId: room.id, endedAt: endedRoom.endedAt })
         await new Promise(r => setTimeout(r, 400))
         await deleteLiveKitRoom(lkRoomName(room), room.id)
+
+        if (typeof prisma.rideInvite?.findMany === 'function') {
+            const members = await prisma.rideInvite.findMany({
+                where: { roomId: room.id, status: { in: ['ACCEPTED', 'PENDING'] } },
+                select: { inviteeId: true, status: true }
+            }).catch(() => [])
+            const acceptedRecipientIds = (members || [])
+                .filter(m => m.status === 'ACCEPTED' || !m.status)
+                .map(m => m.inviteeId)
+                .filter(uid => uid && uid !== hostId)
+            const allInvitees = (members || [])
+                .map(m => m.inviteeId)
+                .filter(uid => uid && uid !== hostId)
+            if (acceptedRecipientIds.length > 0 && typeof notificationService.sendConvoyEnded === 'function') {
+                notificationService.sendConvoyEnded(acceptedRecipientIds, room.name, room.id).catch(() => {})
+            }
+            for (const uid of allInvitees) {
+                inviteEventHub.publish(uid, 'ROOM_ENDED', {
+                    roomId: room.id,
+                    roomName: room.name
+                })
+            }
+        }
 
         // B6 - Diagnostics: close active run; persist closeAt on DB row
         try {
@@ -1040,30 +1308,48 @@ router.post('/:roomRef/transfer-host', async (req, res, next) => {
             })
         }
 
-        // H5 - old host gets ACCEPTED invite so they remain a member
-        await prisma.rideInvite.upsert({
-            where: { roomId_inviteeId: { roomId: room.id, inviteeId: hostId } },
-            create: {
-                roomId: room.id,
-                inviterId: newHostId,
-                inviteeId: hostId,
-                status: 'ACCEPTED',
-                source: 'HOST_INVITE'
-            },
-            update: { status: 'ACCEPTED', updatedAt: new Date() }
-        })
+        // WP-21: Wrap ownership transfer atomically in prisma.$transaction and remove new host's
+        // ACCEPTED invite so acceptedCount does not double-count the new host.
+        const runTransfer = async (tx) => {
+            await tx.rideInvite.upsert({
+                where: { roomId_inviteeId: { roomId: room.id, inviteeId: hostId } },
+                create: {
+                    roomId: room.id,
+                    inviterId: newHostId,
+                    inviteeId: hostId,
+                    status: 'ACCEPTED',
+                    source: 'HOST_INVITE'
+                },
+                update: { status: 'ACCEPTED', updatedAt: new Date() }
+            })
 
-        await prisma.room.update({
-            where: { id: room.id },
-            data: { ownerId: newHostId },
-            select: { id: true }
-        })
+            if (typeof tx.rideInvite?.deleteMany === 'function') {
+                await tx.rideInvite.deleteMany({
+                    where: { roomId: room.id, inviteeId: newHostId }
+                })
+            }
 
-        // H6 - revoke share links created by old host
-        await prisma.roomJoinToken.updateMany({
-            where: { roomId: room.id, createdById: hostId, revokedAt: null },
-            data: { revokedAt: new Date() }
-        })
+            await tx.room.update({
+                where: { id: room.id },
+                data: { ownerId: newHostId },
+                select: { id: true }
+            })
+
+            // H6 - revoke share links created by old host
+            if (typeof tx.roomJoinToken?.updateMany === 'function') {
+                await tx.roomJoinToken.updateMany({
+                    where: { roomId: room.id, createdById: hostId, revokedAt: null },
+                    data: { revokedAt: new Date() }
+                })
+            }
+        }
+
+        if (typeof prisma.$transaction === 'function') {
+            await prisma.$transaction(runTransfer)
+        } else {
+            await runTransfer(prisma)
+        }
+        invalidateRoom(room.id)
 
         // R12: Send HOST_TRANSFERRED event to LiveKit room data channel
         const newHostUser = await prisma.user.findUnique({
@@ -1130,5 +1416,117 @@ async function updateDiagnosticsHandler(req, res, next) {
 
 router.patch('/:roomRef/diagnostics', updateDiagnosticsHandler)
 router.put('/:roomRef/diagnostics', updateDiagnosticsHandler)
+
+// --- POST /lobby/:roomRef/offline-config --------------------------------------
+// A2: Rider reports their offline backup readiness in waiting room
+router.post('/:roomRef/offline-config', async (req, res, next) => {
+    const { roomRef } = req.params
+    const user = req.user
+    const { status } = req.body || {}
+
+    const validStatuses = [
+        'CONFIGURING', 'CHECKING', 'NEEDS_PERMISSION', 'PROVISIONING', 'NOT_STARTED',
+        'READY', 'OPTED_OUT', 'UNAVAILABLE', 'UNAVAILABLE_DEVICE', 'FAILED', 'TIMED_OUT'
+    ]
+    if (!status || !validStatuses.includes(status)) {
+        return res.status(400).json({
+            error: `status must be one of: ${validStatuses.join(', ')}`,
+            code: 'INVALID_STATUS'
+        })
+    }
+
+    try {
+        const room = await resolveRoom(roomRef)
+        const authorized = room.ownerId === user.uid || await isMember(room.id, user.uid)
+        if (!authorized) {
+            return res.status(403).json({
+                error: 'Only convoy members can report offline configuration status',
+                code: 'NOT_A_MEMBER'
+            })
+        }
+        const now = new Date()
+
+        // Refresh presence (60s TTL in ms)
+        cacheService.set(`lobby_presence:${room.id}:${user.uid}`, now.getTime(), 60_000)
+
+        // Store config state (24h TTL in ms)
+        const configData = {
+            status,
+            updatedAt: now.toISOString(),
+            updatedAtMs: now.getTime()
+        }
+        cacheService.set(`offline_config:${room.id}:${user.uid}`, configData, 24 * 3600 * 1000)
+
+        if (typeof prisma.rideInvite?.updateMany === 'function') {
+            await prisma.rideInvite.updateMany({
+                where: { roomId: room.id, inviteeId: user.uid },
+                data: {
+                    offlineConfigStatus: status,
+                    offlineConfigUpdatedAt: now,
+                    lastLobbyPollAt: now
+                }
+            }).catch(() => {})
+        }
+
+        invalidateRoom(room.id)
+        cacheService.del(`lobby_status:${room.name}`)
+        cacheService.del(`lobby_status:${room.id}`)
+
+        res.json({
+            success: true,
+            status,
+            offlineConfigUpdatedAt: now.toISOString(),
+            serverTime: now.toISOString()
+        })
+    } catch (err) {
+        if (err instanceof ResolverError) {
+            return res.status(err.status).json({ error: err.message, code: err.code })
+        }
+        next(err)
+    }
+})
+
+// --- PATCH /lobby/:roomRef/offline-mesh ---------------------------------------
+// A3: Host toggles room-level offline backup switch
+router.patch('/:roomRef/offline-mesh', async (req, res, next) => {
+    const { roomRef } = req.params
+    const user = req.user
+    const { enabled } = req.body || {}
+
+    if (enabled === undefined) {
+        return res.status(400).json({ error: 'enabled is required', code: 'MISSING_FIELD' })
+    }
+
+    try {
+        const room = await resolveRoom(roomRef)
+        if (room.ownerId !== user.uid) {
+            return res.status(403).json({ error: 'Only the host can modify offline backup settings' })
+        }
+        if (room.status !== 'LOBBY' || room.startedAt) {
+            return res.status(400).json({ error: 'Cannot change offline backup setting after ride has started' })
+        }
+
+        const boolVal = Boolean(enabled)
+        if (typeof prisma.room?.update === 'function') {
+            await prisma.room.update({
+                where: { id: room.id },
+                data: { offlineMeshEnabled: boolVal }
+            }).catch(() => {})
+        }
+
+        invalidateRoom(room.id)
+        cacheService.del(`lobby_status:${room.name}`)
+        cacheService.del(`lobby_status:${room.id}`)
+
+        res.json({ success: true, offlineMeshEnabled: boolVal })
+    } catch (err) {
+        if (err instanceof ResolverError) {
+            return res.status(err.status).json({ error: err.message, code: err.code })
+        }
+        next(err)
+    }
+})
+
+router.computeCanonicalRosterHash8 = computeCanonicalRosterHash8
 
 module.exports = router

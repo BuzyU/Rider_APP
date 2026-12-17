@@ -38,6 +38,7 @@ interface AudioManagerGateway {
 
     fun startBluetoothSco()
     fun stopBluetoothSco()
+    fun isWiredHeadsetOn(): Boolean = false
 
     fun registerAudioDeviceCallback(callback: AudioDeviceCallback, handler: Handler?)
     fun unregisterAudioDeviceCallback(callback: AudioDeviceCallback)
@@ -172,6 +173,13 @@ class AndroidAudioManagerGateway(
     override fun stopBluetoothSco() {
         @Suppress("DEPRECATION")
         audioManager.stopBluetoothSco()
+    }
+
+    override fun isWiredHeadsetOn(): Boolean {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            audioManager.isWiredHeadsetOn
+        }.getOrDefault(false)
     }
 
     override fun registerAudioDeviceCallback(callback: AudioDeviceCallback, handler: Handler?) {

@@ -19,6 +19,13 @@ object EmergencyNumbers {
 
     const val DEFAULT_NUMBER = "112"
 
+    @Volatile
+    private var cachedUserOverrideIso: String? = null
+
+    fun updateCachedCountry(countryIso: String?) {
+        cachedUserOverrideIso = countryIso?.takeIf { it.isNotBlank() }?.trim()?.uppercase(Locale.ROOT)
+    }
+
     data class Info(
         val countryIso: String?,
         val number: String,
@@ -83,14 +90,8 @@ object EmergencyNumbers {
     }
 
     fun resolve(context: Context? = null, overrideIso: String? = null): Info {
-        // 1. User manual override (passed directly or read from SecurePreferences)
-        val userOverride = overrideIso ?: if (context != null) {
-            try {
-                com.ridervoice.security.SecurePreferences(context).getEmergencyCountry()
-            } catch (_: Exception) {
-                null
-            }
-        } else null
+        // 1. User manual override (explicit parameter, or cached override when a Context is provided)
+        val userOverride = overrideIso ?: if (context != null) cachedUserOverrideIso else null
 
         if (!userOverride.isNullOrBlank()) {
             val iso = userOverride.trim().uppercase(Locale.ROOT)

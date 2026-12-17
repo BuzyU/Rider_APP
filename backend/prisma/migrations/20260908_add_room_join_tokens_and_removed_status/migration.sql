@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS "RoomJoinToken" (
 
 -- Indices and Constraints
 CREATE UNIQUE INDEX IF NOT EXISTS "RoomJoinToken_token_key" ON "RoomJoinToken"("token");
+CREATE INDEX IF NOT EXISTS "RoomJoinToken_roomId_idx" ON "RoomJoinToken"("roomId");
 
 DO $$
 BEGIN

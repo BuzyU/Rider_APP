@@ -1,23 +1,43 @@
 package com.ridervoice.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ridervoice.R
+import com.ridervoice.ui.components.ConfirmDialog
 import com.ridervoice.ui.theme.*
+import java.util.Locale
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import com.ridervoice.ui.components.rvBringIntoViewOnFocus
+import com.ridervoice.ui.theme.RvDateFormat
+import com.ridervoice.ui.theme.rememberAppLocale
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import com.ridervoice.ui.components.RvTextField
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,317 +49,387 @@ fun PostRideSummaryScreen(
     testNumber: Int = 1,
     sampleCount: Int = 0,
     lastMetric: com.ridervoice.diagnostics.models.SelfMetricSample? = null,
-    onSaveToLogbook: (privacy: String) -> Unit,
+    onSaveToLogbook: (title: String, privacy: String) -> Unit = { _, _ -> },
+    onSaveWithNotes: ((title: String, privacy: String, notes: String) -> Unit)? = null,
     onDiscard: () -> Unit
 ) {
-    val isDark = ThemeState.isDarkTheme
-    var selectedPrivacy by remember { mutableStateOf("SQUAD") }
-    var rideTitle by remember { mutableStateOf("") }
-    var rideNotes by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    var selectedPrivacy by rememberSaveable { mutableStateOf("SQUAD") }
+    var rideTitle by rememberSaveable { mutableStateOf("") }
+    var rideNotes by rememberSaveable { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
-    var showDiscardConfirmDialog by remember { mutableStateOf(false) }
+    var showDiscardConfirmDialog by rememberSaveable { mutableStateOf(false) }
+
+    val avgSpeedKmh = if (durationMinutes > 0) (distanceKm / (durationMinutes / 60f)) else 0f
+    val durationFormatted = if (durationMinutes >= 60) {
+        "${durationMinutes / 60}h ${durationMinutes % 60}m"
+    } else {
+        "${durationMinutes}m"
+    }
 
     if (showDiscardConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showDiscardConfirmDialog = false },
-            title = {
-                Text(
-                    text = "DISCARD RIDE RECORDING?",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary
-                )
+        ConfirmDialog(
+            title = stringResource(R.string.summary_discard_title),
+            body = stringResource(R.string.summary_discard_body),
+            confirmLabel = stringResource(R.string.action_discard),
+            dismissLabel = stringResource(R.string.summary_keep_recording),
+            destructive = true,
+            onConfirm = {
+                showDiscardConfirmDialog = false
+                onDiscard()
             },
-            text = {
-                Text(
-                    text = "Are you sure you want to discard this ride? All recorded GPS waypoints and ride stats will be permanently erased.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDiscardConfirmDialog = false
-                        onDiscard()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
-                ) {
-                    Text("DISCARD PERMANENTLY", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = { showDiscardConfirmDialog = false }) {
-                    Text("KEEP RECORDING", color = TextPrimary)
-                }
-            },
-            containerColor = DarkSlate
+            onDismiss = { showDiscardConfirmDialog = false }
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(GraphiteBase),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            color = DarkSlate,
-            shape = RoundedCornerShape(20.dp),
-            border = androidx.compose.foundation.BorderStroke(1.5.dp, BorderColor),
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .padding(vertical = 32.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(24.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
+    Scaffold(
+        containerColor = PaperSunken,
+        contentWindowInsets = ZeroWindowInsets,
+        bottomBar = {
+            Surface(
+                color = PaperRaised,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "RIDE SUMMARY",
-                    color = NeonOrange,
-                    style = MaterialTheme.typography.labelSmall,
-                    letterSpacing = 2.sp
-                )
-                Text(
-                    text = "RIDE COMPLETE",
-                    color = TextPrimary,
-                    style = MaterialTheme.typography.displayLarge,
-                    fontSize = 28.sp
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Surface(
-                    color = Gunmetal,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, BorderColor),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Column(modifier = Modifier.fillMaxWidth().rvBottomSafeArea()) {
+                    Divider(color = InkHairline, thickness = 1.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        StatBox("TIME", "${durationMinutes}M")
-                        StatBox("DISTANCE", "${String.format("%.1f", distanceKm)} KM")
+                        Button(
+                            onClick = {
+                                isSaving = true
+                                if (onSaveWithNotes != null) {
+                                    onSaveWithNotes(rideTitle.trim(), selectedPrivacy, rideNotes.trim())
+                                } else {
+                                    onSaveToLogbook(rideTitle.trim(), selectedPrivacy)
+                                }
+                            },
+                            enabled = !isSaving,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .testTag("summary_save_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Pop,
+                                contentColor = PaperOnPop
+                            ),
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            if (isSaving) {
+                                CircularProgressIndicator(
+                                    color = PaperOnPop,
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(stringResource(R.string.summary_saving), color = PaperOnPop, style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Icon(RvIcons.BookmarkAdded, contentDescription = null, modifier = Modifier.size(19.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.summary_save_to_logbook),
+                                    color = PaperOnPop,
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                        }
 
-                        StatBox("TOP SPEED", "${String.format("%.0f", topSpeed)} KM/H")
+                        OutlinedButton(
+                            onClick = { showDiscardConfirmDialog = true },
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, Brick),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = BrickContainer.copy(alpha = 0.35f),
+                                contentColor = Brick
+                            ),
+                            modifier = Modifier.height(54.dp)
+                        ) {
+                            Icon(RvIcons.DeleteOutline, contentDescription = stringResource(R.string.action_discard), modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .rvTopSafeArea()
+                .rvHorizontalSafeArea()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header Badges (Matches Image 3 Ride Summary)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Surface(
-                    color = Gunmetal,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, TechGreen.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
+                    color = MossContainer,
+                    shape = RoundedCornerShape(RvRadius.pill)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "RIDE DIAGNOSTICS",
-                                color = NeonOrange,
-                                style = MaterialTheme.typography.labelSmall,
-                                letterSpacing = 1.sp
-                            )
-                            Surface(
-                                color = TechGreen.copy(alpha = 0.2f),
-                                shape = RoundedCornerShape(4.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, TechGreen)
-                            ) {
-                                Text(
-                                    text = "TEST #$testNumber",
-                                    color = TechGreen,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = androidx.compose.material.icons.Icons.Default.CheckCircle,
-                                contentDescription = "Email Exported",
-                                tint = TechGreen,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Exported to code4changeteam@gmail.com in Excel (.xlsx) format",
-                                color = TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(
-                                    text = "${lastMetric?.rttMs?.toInt() ?: "--"} ms",
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text("AVG PING", color = TextSecondary, fontSize = 9.sp)
-                            }
-                            Column {
-                                Text(
-                                    text = "${lastMetric?.packetsLost ?: 0}",
-                                    color = if ((lastMetric?.packetsLost ?: 0) > 0) AlertRed else TechGreen,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text("PKTS LOST", color = TextSecondary, fontSize = 9.sp)
-                            }
-                            Column {
-                                Text(
-                                    text = "$sampleCount",
-                                    color = ElectricCyan,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text("SAMPLES", color = TextSecondary, fontSize = 9.sp)
-                            }
-                            Column {
-                                Text(
-                                    text = lastMetric?.networkType ?: "CELL/WIFI",
-                                    color = TextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text("CARRIER", color = TextSecondary, fontSize = 9.sp)
-                            }
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Moss))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.summary_status_completed),
+                            color = Moss,
+                            style = RvTypography.microBadge
+                        )
                     }
                 }
+                if (sampleCount > 0) {
+                    Surface(
+                        color = PaperSunken,
+                        shape = RoundedCornerShape(RvRadius.pill)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.summary_test_samples, testNumber, sampleCount),
+                            color = InkSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                OutlinedTextField(
-                    value = rideTitle,
-                    onValueChange = { rideTitle = it },
-                    placeholder = { Text("Ride Title (e.g. Tiger Point Monsoon Run)", color = TextSecondary, style = MaterialTheme.typography.bodyMedium) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = TextFieldDefaults.outlinedTextFieldColors(
-                        focusedBorderColor = NeonOrange,
-                        unfocusedBorderColor = BorderColor,
-                        containerColor = DarkSlate,
-                        textColor = TextPrimary
-                    )
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedTextField(
-                    value = rideNotes,
-                    onValueChange = { rideNotes = it },
-                    placeholder = { Text("Trip Notes / Route condition (optional)", color = TextSecondary, style = MaterialTheme.typography.bodyMedium) },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = TextFieldDefaults.outlinedTextFieldColors(
-                        focusedBorderColor = NeonOrange,
-                        unfocusedBorderColor = BorderColor,
-                        containerColor = DarkSlate,
-                        textColor = TextPrimary
-                    )
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
+            Column {
                 Text(
-                    text = "PRIVACY LEVEL",
-                    color = TextSecondary,
-                    style = MaterialTheme.typography.labelSmall,
-                    letterSpacing = 1.sp
+                    text = convoyName.ifBlank { stringResource(R.string.summary_ride_summary) },
+                    color = Ink,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    PrivacyChip(
-                        label = "SQUAD VISIBLE",
-                        isSelected = selectedPrivacy == "SQUAD",
-                        modifier = Modifier.weight(1f)
-                    ) { selectedPrivacy = "SQUAD" }
+                Text(
+                    text = stringResource(R.string.summary_review_desc),
+                    color = InkSecondary,
+                    style = MaterialTheme.typography.titleSmall
+                )
+            }
 
-                    PrivacyChip(
-                        label = "PRIVATE LOGBOOK",
-                        isSelected = selectedPrivacy == "PRIVATE",
-                        modifier = Modifier.weight(1f)
-                    ) { selectedPrivacy = "PRIVATE" }
-                }
+            // 2x2 Convoy Telemetry Bento Grid (Matches Image 3)
+            Text(
+                text = stringResource(R.string.summary_section_telemetry),
+                color = InkSecondary,
+                style = MaterialTheme.typography.labelSmall
+            )
 
-                Spacer(modifier = Modifier.height(28.dp))
+            val appLocale = rememberAppLocale()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SummaryBentoTile(
+                    label = stringResource(R.string.summary_stat_distance),
+                    value = RvDateFormat.formatDecimal(distanceKm, 1, appLocale),
+                    unit = stringResource(R.string.unit_km),
+                    icon = RvIcons.Straighten,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryBentoTile(
+                    label = stringResource(R.string.summary_stat_moving_time),
+                    value = durationFormatted,
+                    unit = "",
+                    icon = RvIcons.Timer,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-                Button(
-                    onClick = {
-                        isSaving = true
-                        onSaveToLogbook(selectedPrivacy)
-                    },
-                    enabled = !isSaving,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = TechGreen),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            color = if (isDark) Color.Black else Color.White,
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SummaryBentoTile(
+                    label = stringResource(R.string.summary_stat_avg_speed),
+                    value = RvDateFormat.formatDecimal(avgSpeedKmh, 0, appLocale),
+                    unit = stringResource(R.string.unit_kmh),
+                    icon = RvIcons.Speed,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryBentoTile(
+                    label = stringResource(R.string.summary_stat_top_speed),
+                    value = RvDateFormat.formatDecimal(topSpeed, 0, appLocale),
+                    unit = stringResource(R.string.unit_kmh),
+                    icon = RvIcons.Bolt,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Diagnostics Telemetry Card
+            Surface(
+                color = PaperSunken,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, InkHairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "SAVING RIDE...",
-                            color = if (isDark) Color.Black else Color.White,
-                            style = MaterialTheme.typography.labelLarge
+                            text = stringResource(R.string.summary_section_net_diag),
+                            color = InkSecondary,
+                            style = MaterialTheme.typography.labelSmall
                         )
-                    } else {
-                        Text(
-                            text = "SAVE TO LOGBOOK",
-                            color = if (isDark) Color.Black else Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.sp
+                        lastMetric?.networkType?.takeIf { it.isNotBlank() }?.let { netType ->
+                            Text(
+                                text = netType,
+                                color = Ink,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        StatBox(stringResource(R.string.summary_diag_avg_ping), "${lastMetric?.rttMs?.toInt() ?: "--"} ms")
+                        StatBox(
+                            label = stringResource(R.string.summary_diag_pkts_lost),
+                            value = lastMetric?.packetsLost?.toString() ?: "--",
+                            valueModifier = Modifier.testTag("summary_diag_pkts_lost_value")
                         )
+                        StatBox(stringResource(R.string.summary_diag_samples), "$sampleCount")
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(14.dp))
+            // Ride Logbook Notes Inputs
+            RvTextField(
+                value = rideTitle,
+                onValueChange = { rideTitle = it },
+                placeholder = { Text(stringResource(R.string.summary_title_placeholder), color = InkSecondary) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .rvBringIntoViewOnFocus()
+                    .testTag("summary_ride_title_input"),
+                shape = RoundedCornerShape(16.dp),
+                colors = TextFieldDefaults.outlinedTextFieldColors(
+                    focusedBorderColor = Pop,
+                    unfocusedBorderColor = InkBorderStrong,
+                    containerColor = PaperSunken,
+                    textColor = Ink
+                )
+            )
 
-                OutlinedButton(
-                    onClick = { showDiscardConfirmDialog = true },
-                    shape = RoundedCornerShape(8.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, AlertRed.copy(alpha = 0.8f)),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+            RvTextField(
+                value = rideNotes,
+                onValueChange = { rideNotes = it },
+                placeholder = { Text(stringResource(R.string.summary_notes_placeholder), color = InkSecondary) },
+                maxLines = 3,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                modifier = Modifier.fillMaxWidth().rvBringIntoViewOnFocus().testTag("summary_ride_notes_input"),
+                shape = RoundedCornerShape(16.dp),
+                colors = TextFieldDefaults.outlinedTextFieldColors(
+                    focusedBorderColor = Pop,
+                    unfocusedBorderColor = InkBorderStrong,
+                    containerColor = PaperSunken,
+                    textColor = Ink
+                )
+            )
+
+            // Privacy Selector
+            Text(
+                text = stringResource(R.string.summary_section_visibility),
+                color = InkSecondary,
+                style = MaterialTheme.typography.labelSmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PrivacyChip(
+                    label = stringResource(R.string.summary_privacy_squad),
+                    isSelected = selectedPrivacy == "SQUAD",
+                    modifier = Modifier.weight(1f)
+                ) { selectedPrivacy = "SQUAD" }
+
+                PrivacyChip(
+                    label = stringResource(R.string.summary_privacy_private),
+                    isSelected = selectedPrivacy == "PRIVATE",
+                    modifier = Modifier.weight(1f)
+                ) { selectedPrivacy = "PRIVATE" }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun SummaryBentoTile(
+    label: String,
+    value: String,
+    unit: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = PaperRaised,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, InkHairline),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    color = InkSecondary,
+                    style = RvTypography.microBadge
+                )
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = InkSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = value,
+                    color = Ink,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold
+                )
+                if (unit.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "DISCARD RECORDING",
-                        color = AlertRed,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
+                        text = unit,
+                        color = InkSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 4.dp)
                     )
                 }
             }
@@ -348,21 +438,24 @@ fun PostRideSummaryScreen(
 }
 
 @Composable
-fun StatBox(label: String, value: String) {
+fun StatBox(
+    label: String,
+    value: String,
+    valueModifier: Modifier = Modifier
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = value,
-            color = TextPrimary,
-            style = MaterialTheme.typography.labelLarge,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Black
+            color = Ink,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = valueModifier
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            color = TextSecondary,
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = 9.sp
+            color = InkSecondary,
+            style = RvTypography.microBadge
         )
     }
 }
@@ -374,26 +467,28 @@ fun PrivacyChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val isDark = ThemeState.isDarkTheme
-
     Surface(
-        color = if (isSelected) (if (isDark) DarkPalette.SurfaceAlt else LightPalette.SurfaceAlt) else DarkSlate,
-        shape = RoundedCornerShape(8.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (isSelected) NeonOrange else BorderColor
-        ),
-        modifier = modifier.clickable { onClick() }
+        color = if (isSelected) PopContainer else PaperRaised,
+        shape = RoundedCornerShape(RvRadius.pill),
+        border = BorderStroke(1.dp, if (isSelected) Pop else InkBorderStrong),
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .selectable(
+                selected = isSelected,
+                role = Role.RadioButton,
+                onClick = onClick
+            )
     ) {
-        Text(
-            text = label,
-            color = if (isSelected) NeonOrange else TextSecondary,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            fontSize = 11.sp,
-            modifier = Modifier
-                .padding(vertical = 10.dp)
-                .wrapContentWidth(Alignment.CenterHorizontally)
-        )
+        Box(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (isSelected) Pop else InkSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+            )
+        }
     }
 }

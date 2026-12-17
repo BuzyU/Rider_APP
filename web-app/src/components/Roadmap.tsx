@@ -1,7 +1,9 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import styles from './Roadmap.module.css';
-import TesterApplication from './TesterApplication';
+
+const TesterApplication = dynamic(() => import('./TesterApplication'), { ssr: false });
 
 export default function Roadmap() {
   return (

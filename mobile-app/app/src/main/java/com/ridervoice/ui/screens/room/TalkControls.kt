@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,28 +15,45 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ridervoice.R
+import com.ridervoice.ui.components.CapChromeFontScale
 import com.ridervoice.ui.theme.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.traversalIndex
 
 @Composable
 fun TalkControls(
@@ -50,125 +68,186 @@ fun TalkControls(
     onSosClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    KeepRideScreenOnEffect()
+
+    val haptic = LocalHapticFeedback.current
+    val rvHaptics = rememberRvHapticsController()
+    val hapticEnabled by rememberUpdatedState(RideErgonomicsSettings.hapticFeedbackEnabled)
+    var seenInitialVox by remember { mutableStateOf(false) }
+    var prevVoxOpen by remember { mutableStateOf(isVoxOpen) }
+    LaunchedEffect(isVoxOpen) {
+        if (!seenInitialVox) {
+            seenInitialVox = true
+            prevVoxOpen = isVoxOpen
+        } else if (isVoxOpen != prevVoxOpen) {
+            prevVoxOpen = isVoxOpen
+            if (hapticEnabled && !isPttPressed) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(76.dp),
+            .rvBottomSafeArea()
+            .systemGestureExclusion()
+            .heightIn(min = RvTouchTarget.ptt)
+            .semantics { isTraversalGroup = true },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 1. Mic toggle button
+        // 1. Mic toggle button (56dp ride-time primary touch target)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(end = 4.dp)
+            modifier = Modifier.width(58.dp)
         ) {
             FilledIconButton(
-                onClick = onToggleMic,
+                onClick = {
+                    rvHaptics.toggle()
+                    onToggleMic()
+                },
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(56.dp)
+                    .semantics { traversalIndex = 4f }
+                    .testTag("talk_controls_mic")
                     .border(
                         1.5.dp,
-                        if (isMicEnabled) ElectricCyan else BorderColor,
+                        if (isMicEnabled) Pop else InkHairline,
                         CircleShape
                     ),
                 colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = if (isMicEnabled) DarkPalette.SurfaceAlt else Gunmetal
+                    containerColor = if (isMicEnabled) PopContainer else PaperSunken
                 )
             ) {
                 Icon(
-                    imageVector = if (isMicEnabled) Icons.Default.Mic else Icons.Default.MicOff,
-                    contentDescription = if (isMicEnabled) "Microphone is on, tap to mute" else "Microphone muted, tap to turn on",
-                    tint = if (isMicEnabled) ElectricCyan else TextSecondary,
+                    imageVector = if (isMicEnabled) RvIcons.Mic else RvIcons.MicOff,
+                    contentDescription = if (isMicEnabled) stringResource(R.string.cd_mic_on_tap_mute) else stringResource(R.string.cd_mic_muted_tap_on),
+                    tint = if (isMicEnabled) Pop else InkSecondary,
                     modifier = Modifier.size(24.dp)
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = if (isMicEnabled) "MIC ON" else "MUTED",
-                color = if (isMicEnabled) ElectricCyan else TextSecondary,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold
-            )
+            CapChromeFontScale(maxScale = 1.3f) {
+                Text(
+                    text = if (isMicEnabled) stringResource(R.string.talk_mic_on) else stringResource(R.string.talk_mic_muted),
+                    modifier = Modifier.testTag("talk_controls_mic_label"),
+                    color = if (isMicEnabled) Pop else InkSecondary,
+                    style = RvTypography.microBadge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
-        // 2. Deafen toggle button
+        Spacer(modifier = Modifier.width(2.dp))
+
+        // 2. Deafen toggle button (56dp ride-time primary touch target)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(end = 6.dp)
+            modifier = Modifier.width(58.dp)
         ) {
             FilledIconButton(
-                onClick = onToggleDeafen,
+                onClick = {
+                    rvHaptics.toggle()
+                    onToggleDeafen()
+                },
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(56.dp)
+                    .semantics { traversalIndex = 4.2f }
+                    .testTag("talk_controls_deafen")
                     .border(
                         1.5.dp,
-                        if (isDeafened) AlertRed else BorderColor,
+                        if (isDeafened) Brick else InkHairline,
                         CircleShape
                     ),
                 colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = if (isDeafened) DarkPalette.EmergencyContainer else Gunmetal
+                    containerColor = if (isDeafened) BrickContainer else PaperSunken
                 )
             ) {
                 Icon(
-                    imageVector = if (isDeafened) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                    contentDescription = if (isDeafened) "Audio deafened, tap to hear" else "Tap to deafen audio",
-                    tint = if (isDeafened) AlertRed else TextSecondary,
+                    imageVector = if (isDeafened) RvIcons.VolumeOff else RvIcons.VolumeUp,
+                    contentDescription = if (isDeafened) stringResource(R.string.cd_deafened_tap_hear) else stringResource(R.string.cd_tap_to_deafen),
+                    tint = if (isDeafened) Brick else InkSecondary,
                     modifier = Modifier.size(24.dp)
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = if (isDeafened) "DEAFENED" else "HEARING",
-                color = if (isDeafened) AlertRed else TextSecondary,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold
-            )
+            CapChromeFontScale(maxScale = 1.3f) {
+                Text(
+                    text = if (isDeafened) stringResource(R.string.talk_deafened) else stringResource(R.string.talk_hearing),
+                    modifier = Modifier.testTag("talk_controls_deafen_label"),
+                    color = if (isDeafened) Brick else InkSecondary,
+                    style = RvTypography.microBadge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
-        // 3. PTT Capsule Button (72dp height, gloved-hand friendly)
+        Spacer(modifier = Modifier.width(2.dp))
+
+        // 3. PTT Capsule Button (76dp height, gloved-hand friendly)
         PttPerforatedButton(
             isPressed = isPttPressed,
             isVoxOpen = isVoxOpen,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .padding(horizontal = 4.dp),
+                .height(RvTouchTarget.ptt)
+                .semantics { traversalIndex = 3f },
             onPressStart = onPttPressStart,
             onPressEnd = onPttPressEnd
         )
 
-        // 4. Emergency SOS Button
+        // Guaranteed >= 16dp clear separation between PTT and Emergency SOS
+        Spacer(modifier = Modifier.width(16.dp))
+
+        // 4. Emergency SOS Button (56dp ride-time primary touch target)
+        val sosBtnCd = stringResource(R.string.cd_emergency_sos_button)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(start = 6.dp)
+            modifier = Modifier.width(56.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(HazardContainer)
-                    .border(2.dp, AlertRed, RoundedCornerShape(10.dp))
-                    .clickable { onSosClick() }
-                    .semantics { contentDescription = "Emergency SOS button" },
+                    .size(56.dp)
+                    .testTag("talk_controls_sos")
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(BrickContainer)
+                    .border(2.dp, Brick, RoundedCornerShape(14.dp))
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.cd_emergency_sos_button)
+                    ) { onSosClick() }
+                    .semantics {
+                        contentDescription = sosBtnCd
+                        traversalIndex = 5f
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = "SOS",
-                    tint = AlertRed,
+                    imageVector = RvIcons.Warning,
+                    contentDescription = stringResource(R.string.mesh_sos),
+                    tint = Brick,
                     modifier = Modifier.size(26.dp)
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "SOS",
-                color = AlertRed,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Black
-            )
+            CapChromeFontScale(maxScale = 1.3f) {
+                Text(
+                    text = stringResource(R.string.mesh_sos),
+                    modifier = Modifier.testTag("talk_controls_sos_label"),
+                    color = Brick,
+                    style = RvTypography.microBadge,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
@@ -181,56 +260,103 @@ fun PttPerforatedButton(
     onPressStart: () -> Unit,
     onPressEnd: () -> Unit
 ) {
-    val isDark = ThemeState.isDarkTheme
     val isActive = isPressed || isVoxOpen
-
-    val pulseTransition = rememberInfiniteTransition(label = "ptt")
-    val scale by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isActive) 1.04f else 1f,
-        animationSpec = infiniteRepeatable(tween(400, easing = LinearEasing), RepeatMode.Reverse),
-        label = "pttScale"
-    )
+    val reduceMotion = rememberIsReduceMotionEnabled()
 
     val buttonBg = when {
-        isPressed -> if (isDark) AmberContainer else LightPalette.AccentAmber
-        isVoxOpen -> if (isDark) DarkPalette.SurfaceAlt else LightPalette.SurfaceAlt
-        else      -> if (isDark) DarkPalette.SurfaceAlt else LightPalette.Surface
+        isPressed -> Pop
+        isVoxOpen -> PopContainer
+        else      -> PaperSunken
     }
 
-    val rimColor = when {
-        isPressed -> NeonOrange
-        isVoxOpen -> ElectricCyan
-        else      -> BorderColor
-    }
+    val staticRimColor = if (isActive) Pop else InkHairline
 
-    val dotColor = when {
-        isPressed -> if (isDark) NeonOrange.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.6f)
-        else      -> if (isDark) Color(0xFF101316) else Color(0xFF5A626E).copy(alpha = 0.25f)
+    val pttBtnCd = stringResource(R.string.cd_ptt_button)
+    val pttActionLabel = stringResource(R.string.cd_ptt_action_label)
+    val currentOnPressStart by rememberUpdatedState(onPressStart)
+    val currentOnPressEnd by rememberUpdatedState(onPressEnd)
+    val haptic = LocalHapticFeedback.current
+    val currentHapticEnabled by rememberUpdatedState(RideErgonomicsSettings.hapticFeedbackEnabled)
+    var isHoldingGesture by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && isHoldingGesture) {
+                isHoldingGesture = false
+                currentOnPressEnd()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (isHoldingGesture) {
+                isHoldingGesture = false
+                currentOnPressEnd()
+            }
+        }
     }
 
     Box(
         modifier = modifier
-            .scale(scale)
-            .clip(RoundedCornerShape(18.dp))
+            .systemGestureExclusion()
+            .clip(RoundedCornerShape(16.dp))
             .background(buttonBg)
-            .border(2.dp, rimColor, RoundedCornerShape(18.dp))
+            .then(
+                if (!isActive || reduceMotion) {
+                    Modifier.border(2.dp, staticRimColor, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier
+                }
+            )
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
-                        onPressStart()
-                        tryAwaitRelease()
-                        onPressEnd()
+                        isHoldingGesture = true
+                        if (currentHapticEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        currentOnPressStart()
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (isHoldingGesture) {
+                                isHoldingGesture = false
+                                if (currentHapticEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                currentOnPressEnd()
+                            }
+                        }
                     }
                 )
             }
-            .semantics { contentDescription = "Push To Talk button" },
+            .semantics {
+                contentDescription = pttBtnCd
+                onClick(label = pttActionLabel) {
+                    currentOnPressStart()
+                    currentOnPressEnd()
+                    true
+                }
+            }
+            .testTag("talk_controls_ptt"),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        if (isActive && !reduceMotion) {
+            PttActiveRimPulse(
+                color = Pop,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val dotColor = when {
+                isPressed -> PaperOnPop.copy(alpha = 0.25f)
+                isVoxOpen -> Pop.copy(alpha = 0.2f)
+                else      -> InkSecondary.copy(alpha = 0.16f)
+            }
             val stepX = 14.dp.toPx()
             val stepY = 10.dp.toPx()
-            val dotRadius = 1.5.dp.toPx()
+            val dotRadius = 1.4.dp.toPx()
             val cols = (size.width / stepX).toInt()
             val rows = (size.height / stepY).toInt()
 
@@ -248,33 +374,64 @@ fun PttPerforatedButton(
         }
 
         Surface(
-            color = if (isPressed) NeonOrange else Gunmetal.copy(alpha = 0.9f),
-            shape = RoundedCornerShape(12.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, rimColor)
+            color = if (isPressed) Pop else PaperRaised.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, staticRimColor),
+            modifier = Modifier.widthIn(min = 64.dp)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.Mic,
+                    imageVector = RvIcons.Mic,
                     contentDescription = null,
-                    tint = if (isPressed) (if (isDark) Color.Black else Color.White) else (if (isActive) ElectricCyan else TextPrimary),
+                    tint = if (isPressed) PaperOnPop else (if (isVoxOpen) Pop else Ink),
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = when {
-                        isPressed -> "TALKING"
-                        isVoxOpen -> "VOX ACTIVE"
-                        else      -> "HOLD TO TALK"
+                        isPressed -> stringResource(R.string.talk_ptt_talking)
+                        isVoxOpen -> stringResource(R.string.talk_ptt_vox_active)
+                        else      -> stringResource(R.string.talk_ptt_hold)
                     },
-                    color = if (isPressed) (if (isDark) Color.Black else Color.White) else TextPrimary,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    color = if (isPressed) PaperOnPop else (if (isVoxOpen) Pop else Ink),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
     }
+}
+
+@Composable
+private fun PttActiveRimPulse(
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "ptt")
+    val pulseAlpha = pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.55f,
+        animationSpec = infiniteRepeatable(tween(450, easing = LinearEasing), RepeatMode.Reverse),
+        label = "pttPulseAlpha"
+    )
+    Box(
+        modifier = modifier
+            .drawBehind {
+                val strokePx = 2.dp.toPx()
+                val cornerPx = 16.dp.toPx()
+                drawRoundRect(
+                    color = color.copy(alpha = pulseAlpha.value),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    style = Stroke(width = strokePx)
+                )
+            }
+            .testTag("ptt_rim_pulse_active")
+    )
 }

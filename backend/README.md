@@ -69,7 +69,7 @@ Backend API and real-time coordination service for RiderVoice, built with Node.j
    - `AccessToken` issued with `roomCreate: false`.
    - `video.room` contains canonical immutable LiveKit room identity `rv_<roomId>` (or legacy fallback for older un-migrated rooms).
    - Response payload includes `lkRoomName` along with `roomId` and display `roomName` for client verification.
-   - TTL: 2 hours (7200 seconds).
+   - TTL: 30 minutes (`30m` / 1800 seconds).
 2. **Token Refresh (`POST /api/rooms/token/refresh`)**:
    - Available when token has less than 5 minutes remaining.
    - Refreshes credentials without re-entering the lobby.

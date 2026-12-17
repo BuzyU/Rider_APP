@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
-class VoiceForegroundService : Service() {
+open class VoiceForegroundService : Service() {
 
     @Inject
     lateinit var liveKitManager: LiveKitManager
@@ -58,6 +58,9 @@ class VoiceForegroundService : Service() {
     @Inject
     lateinit var serviceWatchdog: ServiceWatchdog
 
+    @Inject
+    lateinit var offlineRoomEnginePort: dagger.Lazy<com.ridervoice.engine.OfflineRoomEnginePort>
+
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val channelId = "tactical_voice_channel"
     private val notificationId = 1
@@ -67,11 +70,46 @@ class VoiceForegroundService : Service() {
     private var currentConvoyState: String = "Connecting..."
     private var currentActiveSpeaker: String = "Nobody"
     private var isMuted: Boolean = false
+    private var isOfflineActive: Boolean = false
+
+    private fun isOfflineEngineCurrentlyActive(): Boolean = runCatching {
+        if (::offlineRoomEnginePort.isInitialized) {
+            offlineRoomEnginePort.get().isOfflineEngineActive.value
+        } else {
+            false
+        }
+    }.getOrDefault(false)
 
     private var updateJob: Job? = null
 
+    internal var sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT }
+    internal var appVisibilityProvider: () -> Boolean = { isAppVisible() }
+    internal var permissionChecker: (String) -> Int = { perm ->
+        androidx.core.content.ContextCompat.checkSelfPermission(this, perm)
+    }
+    internal var stopSelfAction: () -> Unit = { stopSelf() }
+
+    private fun isAppVisible(): Boolean {
+        return try {
+            val appProcessInfo = android.app.ActivityManager.RunningAppProcessInfo()
+            android.app.ActivityManager.getMyMemoryState(appProcessInfo)
+            appProcessInfo.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+                appProcessInfo.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
+
+        val hasMic = permissionChecker(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            android.util.Log.w("VoiceForegroundService", "RECORD_AUDIO missing on onCreate; terminating")
+            stopSelfAction()
+            return
+        }
 
         try {
             createNotificationChannel()
@@ -81,27 +119,70 @@ class VoiceForegroundService : Service() {
             } else {
                 startForeground(notificationId, buildTacticalNotification())
             }
+            if (::activeRideRepository.isInitialized) {
+                activeRideRepository.setVoiceServiceError(null)
+            }
         } catch (se: SecurityException) {
             android.util.Log.e("VoiceForegroundService", "startForeground SecurityException: ${se.message}")
-            try {
-                startForeground(notificationId, buildTacticalNotification())
-            } catch (_: Exception) {}
+            if (::activeRideRepository.isInitialized) {
+                activeRideRepository.setVoiceServiceError("voice stopped, reopen the app")
+            }
+            stopSelfAction()
+            return
         } catch (e: Exception) {
             android.util.Log.e("VoiceForegroundService", "startForeground failed", e)
+            if (::activeRideRepository.isInitialized) {
+                activeRideRepository.setVoiceServiceError("voice stopped, reopen the app")
+            }
+            stopSelfAction()
+            return
         }
 
-        // Manage connection state updates and wake lock
+        // Manage connection state updates and wake lock (online + offline mesh)
         serviceScope.launch {
-            liveKitManager.connectionState.collectLatest { state ->
-                currentConvoyState = when (state) {
-                    ConnectionState.CONNECTED -> getString(R.string.notif_convoy_live)
-                    ConnectionState.CONNECTING -> getString(R.string.notif_convoy_connecting)
-                    ConnectionState.RECONNECTING -> getString(R.string.notif_convoy_reconnecting)
-                    ConnectionState.FAILED -> getString(R.string.notif_convoy_failed)
-                    ConnectionState.DISCONNECTED -> getString(R.string.notif_convoy_disconnected)
+            val offlineFlow = if (::offlineRoomEnginePort.isInitialized) {
+                offlineRoomEnginePort.get().isOfflineEngineActive
+            } else {
+                kotlinx.coroutines.flow.MutableStateFlow(false)
+            }
+            combine(liveKitManager.connectionState, offlineFlow) { state, offlineActive ->
+                Pair(state, offlineActive)
+            }.collectLatest { (state, offlineActive) ->
+                isOfflineActive = offlineActive
+                currentConvoyState = if (offlineActive) {
+                    getString(R.string.notif_convoy_offline_mesh)
+                } else {
+                    when (state) {
+                        ConnectionState.CONNECTED -> getString(R.string.notif_convoy_live)
+                        ConnectionState.CONNECTING -> getString(R.string.notif_convoy_connecting)
+                        ConnectionState.RECONNECTING -> getString(R.string.notif_convoy_reconnecting)
+                        ConnectionState.FAILED -> getString(R.string.notif_convoy_failed)
+                        ConnectionState.DISCONNECTED -> getString(R.string.notif_convoy_disconnected)
+                    }
                 }
-                updateWakeLock(state)
+                updateWakeLock(state, offlineActive)
                 debouncedUpdateNotification()
+            }
+        }
+
+        serviceScope.launch {
+            val offlineFlow = if (::offlineRoomEnginePort.isInitialized) {
+                offlineRoomEnginePort.get().isOfflineEngineActive
+            } else {
+                kotlinx.coroutines.flow.MutableStateFlow(false)
+            }
+            val offlineMutedFlow = if (::offlineRoomEnginePort.isInitialized) {
+                offlineRoomEnginePort.get().userMuted
+            } else {
+                kotlinx.coroutines.flow.MutableStateFlow(false)
+            }
+            combine(liveKitManager.isUserMuted, offlineMutedFlow, offlineFlow) { onlineMuted, offlineMuted, offlineActive ->
+                if (offlineActive) offlineMuted else onlineMuted
+            }.collectLatest { muted ->
+                if (isMuted != muted) {
+                    isMuted = muted
+                    debouncedUpdateNotification()
+                }
             }
         }
 
@@ -153,7 +234,7 @@ class VoiceForegroundService : Service() {
                     diagnosticsEnabled = rideEnabled,
                     isRiderOptedOut = isOptedOut
                 )
-                Pair(shouldRun, rideState?.displayName ?: "Ride")
+                Pair(shouldRun, rideState?.roomId?.takeIf { it.isNotBlank() } ?: rideState?.displayName ?: "Ride")
             }.collectLatest { (shouldRun, convoyId) ->
                 if (shouldRun) {
                     networkDiagnosticsCollector.startSession(convoyId)
@@ -172,9 +253,18 @@ class VoiceForegroundService : Service() {
                 return START_NOT_STICKY
             }
             "ACTION_MUTE" -> {
-                isMuted = !liveKitManager.isUserMuted.value
-                liveKitManager.setUserMuted(isMuted)
+                if (isOfflineEngineCurrentlyActive()) {
+                    val port = offlineRoomEnginePort.get()
+                    isMuted = !port.userMuted.value
+                    port.setUserMuted(isMuted)
+                } else {
+                    isMuted = !liveKitManager.isUserMuted.value
+                    liveKitManager.setUserMuted(isMuted)
+                }
                 updateNotificationImmediate()
+            }
+            "ACTION_REFRESH_TYPES" -> {
+                updateForegroundServiceTypeIfRunning()
             }
         }
 
@@ -188,16 +278,57 @@ class VoiceForegroundService : Service() {
                 }
             } else {
                 serviceScope.launch {
-                    activeRideRepository.ensureFreshToken()
+                    val tokenResult = activeRideRepository.ensureFreshToken()
+                    if (tokenResult.isSuccess) {
+                        val currentRide = activeRideRepository.state.value ?: active
+                        val effectiveUrl = currentRide.livekitUrl?.takeIf { it.isNotBlank() }
+                            ?: com.ridervoice.utils.Constants.LIVEKIT_URL
+                        runCatching {
+                            liveKitManager.connect(
+                                url = effectiveUrl,
+                                roomId = currentRide.roomId,
+                                tokenProvider = { activeRideRepository.ensureFreshToken().getOrThrow() },
+                                expectedLkRoomName = currentRide.lkRoomName
+                            )
+                        }
+                    }
                 }
             }
+        } else if (intent.action != "ACTION_STOP_SERVICE") {
+            updateForegroundServiceTypeIfRunning()
         }
 
         return START_REDELIVER_INTENT
     }
 
-    private fun updateWakeLock(state: ConnectionState) {
-        val shouldHold = state == ConnectionState.CONNECTED || state == ConnectionState.RECONNECTING
+    open fun updateForegroundServiceTypeIfRunning() {
+        try {
+            val mask = getForegroundServiceTypeMask()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mask != 0) {
+                startForeground(notificationId, buildTacticalNotification(), mask)
+            } else {
+                startForeground(notificationId, buildTacticalNotification())
+            }
+            if (::activeRideRepository.isInitialized) {
+                activeRideRepository.setVoiceServiceError(null)
+            }
+        } catch (se: SecurityException) {
+            android.util.Log.e("VoiceForegroundService", "updateForegroundServiceType failed SecurityException: ${se.message}")
+            if (::activeRideRepository.isInitialized) {
+                activeRideRepository.setVoiceServiceError("voice stopped, reopen the app")
+            }
+            stopSelfAction()
+        } catch (e: Exception) {
+            android.util.Log.e("VoiceForegroundService", "updateForegroundServiceType failed", e)
+            if (::activeRideRepository.isInitialized) {
+                activeRideRepository.setVoiceServiceError("voice stopped, reopen the app")
+            }
+            stopSelfAction()
+        }
+    }
+
+    private fun updateWakeLock(state: ConnectionState, offlineActive: Boolean = isOfflineActive) {
+        val shouldHold = offlineActive || state == ConnectionState.CONNECTED || state == ConnectionState.RECONNECTING
         if (shouldHold) {
             if (wakeLock == null) {
                 try {
@@ -211,7 +342,8 @@ class VoiceForegroundService : Service() {
             }
             wakeLock?.let {
                 if (!it.isHeld) {
-                    it.acquire()
+                    it.acquire(4 * 60 * 60 * 1000L) // 4 hours safety timeout cap (WP-143 / WP-120)
+                    com.ridervoice.diagnostics.PowerProbe.recordWakeLockAcquired("VoiceFGS")
                     com.ridervoice.utils.RvLog.d("BAT", "WakeLock acquired while connected/reconnecting")
                 }
             }
@@ -219,26 +351,39 @@ class VoiceForegroundService : Service() {
             wakeLock?.let {
                 if (it.isHeld) {
                     it.release()
+                    com.ridervoice.diagnostics.PowerProbe.recordWakeLockReleased("VoiceFGS")
                     com.ridervoice.utils.RvLog.d("BAT", "WakeLock released")
                 }
             }
         }
     }
 
-    private fun getForegroundServiceTypeMask(): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+    @android.annotation.SuppressLint("InlinedApi")
+    internal fun getForegroundServiceTypeMask(): Int {
+        val sdk = sdkIntProvider()
+        if (sdk < Build.VERSION_CODES.Q) return 0
         var mask = 0
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (sdk >= Build.VERSION_CODES.R && permissionChecker(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             mask = mask or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-             checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED)) {
-            mask = mask or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        val hasFine = permissionChecker(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = permissionChecker(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasLocationPerm = hasFine || hasCoarse
+        val locationStartAllowed = if (sdk >= Build.VERSION_CODES.S) {
+            appVisibilityProvider()
+        } else {
+            true
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
-                mask = mask or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (sdk >= Build.VERSION_CODES.R && hasLocationPerm && locationStartAllowed) {
+            @Suppress("InlinedApi")
+            val locType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            mask = mask or locType
+        }
+        if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (permissionChecker(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+                @Suppress("InlinedApi")
+                val connType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                mask = mask or connType
             }
         }
         return mask
@@ -294,14 +439,9 @@ class VoiceForegroundService : Service() {
         expandedViews.setImageViewResource(R.id.btn_mute_expanded, muteIcon)
 
         val muteIntent = PendingIntent.getService(this, 1, Intent(this, VoiceForegroundService::class.java).apply { action = "ACTION_MUTE" }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val pingIntent = PendingIntent.getService(this, 2, Intent(this, VoiceForegroundService::class.java).apply { action = "ACTION_PING" }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val hazardIntent = PendingIntent.getService(this, 3, Intent(this, VoiceForegroundService::class.java).apply { action = "ACTION_HAZARD" }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
         collapsedViews.setOnClickPendingIntent(R.id.btn_mute, muteIntent)
-
         expandedViews.setOnClickPendingIntent(R.id.btn_mute_expanded, muteIntent)
-        expandedViews.setOnClickPendingIntent(R.id.btn_ping, pingIntent)
-        expandedViews.setOnClickPendingIntent(R.id.btn_hazard, hazardIntent)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)
@@ -324,6 +464,7 @@ class VoiceForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isRunning = false
         serviceScope.cancel()
         locationService.stopTracking()
         rideRecorder.stopRecording()
@@ -332,12 +473,57 @@ class VoiceForegroundService : Service() {
         networkDiagnosticsCollector.stopSession()
         liveKitManager.disconnect()
         wakeLock?.let {
-            if (it.isHeld) it.release()
+            if (it.isHeld) {
+                it.release()
+                com.ridervoice.diagnostics.PowerProbe.recordWakeLockReleased("VoiceFGS")
+            }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     companion object {
+        @Volatile
+        var isRunning: Boolean = false
+            internal set
+
+        fun refreshTypes(context: Context) {
+            if (!isRunning) return
+            try {
+                val intent = Intent(context, VoiceForegroundService::class.java).apply {
+                    action = "ACTION_REFRESH_TYPES"
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("VoiceForegroundService", "refreshTypes failed: ${e.message}")
+            }
+        }
+
+        fun start(context: Context) {
+            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                android.util.Log.w("VoiceForegroundService", "start refused: RECORD_AUDIO missing")
+                return
+            }
+            val intent = Intent(context, VoiceForegroundService::class.java)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                // Handles ForegroundServiceStartNotAllowedException on Android 12+ and IllegalStateException
+                android.util.Log.w("VoiceForegroundService", "startForegroundService failed: ${e.javaClass.simpleName}", e)
+            }
+        }
+
         fun stop(context: Context) {
             try {
                 context.stopService(Intent(context, VoiceForegroundService::class.java))

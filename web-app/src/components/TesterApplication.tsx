@@ -27,6 +27,7 @@ export default function TesterApplication() {
   // State
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [emailSent, setEmailSent] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,6 +59,7 @@ export default function TesterApplication() {
         throw new Error(data.error || 'Failed to submit application. Please try again.');
       }
 
+      setEmailSent(Boolean(data.emailSent));
       setViewState('success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Something went wrong. Please try again.';
@@ -75,6 +77,7 @@ export default function TesterApplication() {
     setMotorcycleModel('');
     setExperienceNotes('');
     setErrorMsg('');
+    setEmailSent(false);
     setViewState('prompt');
   };
 
@@ -265,8 +268,12 @@ export default function TesterApplication() {
             </h3>
 
             <p className={styles.successDesc}>
-              Thank you, <strong>{name}</strong>! Your application has been logged and your spot is confirmed on our priority waiting list. 
-              A confirmation email has been dispatched to <strong>{email}</strong>.
+              Thank you, <strong>{name}</strong>! Your application has been logged and your spot is confirmed on our priority waiting list.{' '}
+              {emailSent ? (
+                <>A confirmation email has been dispatched to <strong>{email}</strong>.</>
+              ) : (
+                <>Your spot is saved; confirmation email delivery is temporarily unavailable, so no further action is needed.</>
+              )}
             </p>
 
             <div className={styles.confirmationBadge}>

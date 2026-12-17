@@ -79,4 +79,14 @@
     <string name="split_error">Could not open expenses. Check your account and device storage.</string>
     <string name="split_save_error">Could not save changes. Please try again.</string>
     <string name="split_share_error">No sharing app available.</string>
+    <string name="split_pending">Saved on this phone · Sharing pending</string>
+    <string name="split_retry">Saved on this phone. Tap to retry sharing.</string>
+    <string name="split_relink">Check linked riders in the group roster. Tap to retry.</string>
+    <string name="split_check_group">Check the group details and size. Tap to retry.</string>
+    <string name="gps_one">One GPS location recorded</string>
+    <string name="gps_one_hint">A single location cannot show a path or speed.</string>
+    <string name="gps_map">Show on Google Maps</string>
+    <string name="gps_hide">Hide map</string>
+    <string name="gps_backup_point">Back up GPS location</string>
+    <string name="gps_longer">A longer route is available. Restore it to this phone.</string>
 </resources>

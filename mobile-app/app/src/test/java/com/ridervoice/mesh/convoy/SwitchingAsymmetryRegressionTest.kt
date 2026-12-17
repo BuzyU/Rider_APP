@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -69,7 +70,11 @@ class SwitchingAsymmetryRegressionTest {
         )
         exec.onDesiredDecision(dec)
 
-        var now = 1_000L
+        assertNotNull(exec.pollNextCommand(0, true, false))
+        exec.interruptHandoff(500)
+        assertFalse(exec.isInFlight())
+        assertNull(exec.pollNextCommand(1000, true, false))
+        var now = 3_000L
         repeat(3) {
             val cmd = exec.pollNextCommand(now, canFallbackToMesh = true, canRecoverToLiveKit = false)
             assertNotNull("Attempt ${it + 1} should return fallback command", cmd)

@@ -629,5 +629,47 @@ async function ensureDbSchema(prisma) {
     }
 }
 
-module.exports = { ensureDbSchema, assertSchema, checkUniqueViolations, MIGRATION_STATEMENTS, ADVISORY_LOCK_ID }
+const fs = require('node:fs')
+const path = require('node:path')
+
+// Keep optional record storage independent of the structural guard for calls and rooms.
+let ready = false
+
+async function checkStorage(db) {
+    const [row] = await db.$queryRaw`
+        SELECT NOT row_security_active('"ExpenseGroup"'::regclass)
+            AND has_table_privilege('"ExpenseGroup"', 'SELECT')
+            AND has_table_privilege('"ExpenseGroup"', 'INSERT')
+            AND has_table_privilege('"ExpenseGroup"', 'UPDATE')
+            AND has_table_privilege('"ExpenseGroup"', 'DELETE') AS usable
+    `
+    if (!row.usable) throw new Error('Expense storage unavailable to server role')
+    await db.$queryRaw`SELECT "ownerId", "id", "payload", "revision", "updatedAt" FROM "ExpenseGroup" LIMIT 0`
+    await db.$queryRaw`SELECT "routeJson" FROM "RideSession" LIMIT 0`
+}
+
+async function ensureRecordStorage(db) {
+    ready = false
+    try {
+        await checkStorage(db)
+    } catch {
+        if (process.env.AUTO_SCHEMA_REPAIR === 'false') return false
+        // Run the canonical migration, including the role revocations, in one transaction.
+        const sql = fs.readFileSync(path.join(__dirname,
+            '../../prisma/migrations/20261217_expense_groups/migration.sql'), 'utf8')
+        const statements = sql.split(/;\s*(?=ALTER TABLE|DO \$\$)/)
+        if (statements.length !== 3) throw new Error('Unexpected expense migration layout')
+        await db.$transaction(async tx => {
+            const [lock] = await tx.$queryRawUnsafe(`SELECT pg_try_advisory_xact_lock(${ADVISORY_LOCK_ID}) AS locked`)
+            if (!lock.locked) throw new Error('Record migration busy')
+            for (const statement of statements) await tx.$executeRawUnsafe(statement)
+            await tx.$executeRaw`ALTER TABLE "RideSession" ADD COLUMN IF NOT EXISTS "routeJson" TEXT`
+            await checkStorage(tx)
+        }, { timeout: 20000 })
+    }
+    ready = true
+    return true
+}
+
+module.exports = { ensureRecordStorage, isRecordStorageReady: () => ready, ensureDbSchema, assertSchema, checkUniqueViolations, MIGRATION_STATEMENTS, ADVISORY_LOCK_ID }
 

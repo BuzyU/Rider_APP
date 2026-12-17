@@ -1,3 +1,29 @@
+## RiderVoice v0.0.3.42 Release Notes
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.42` |
+| **Version Code** | `3042` |
+| **Release Tag** | `v0.0.3.42` |
+| **Download APK** | `Rider_APP-v0.0.3.42.apk` |
+
+### Split sync and notifications
+
+- Shared expenses retry when connectivity returns. A pending label and retry action show which changes are still on your phone.
+- Linked riders receive updates and can see their balance and group activity. Open groups refresh periodically if a live event is missed. Link each rider through their squad handle and allow notifications for background alerts.
+- Private groups stay local until you choose to sync them.
+
+### GPS and logbook
+
+- Back up and restore even one recorded GPS location. A shorter recording cannot replace a longer route backup.
+- View recorded points on Google Maps from Ride Summary. The offline replay remains available. GPS backup stays optional.
+- Live maps filter stale and inaccurate fixes, and short rides record smaller movements.
+
+### Online and offline intercom
+
+- The app checks for a stable voice connection before switching back online, reduces repeated announcements and retries interrupted handoffs.
+- Offline voice can recover from microphone read failures while the microphone is enabled.
+
 ## RiderVoice v0.0.3.41 Release Notes
 
 | Attribute | Value |

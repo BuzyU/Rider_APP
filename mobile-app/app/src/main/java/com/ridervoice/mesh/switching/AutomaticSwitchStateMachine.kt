@@ -39,6 +39,7 @@ class AutomaticSwitchStateMachine(
 
     private enum class Direction { TO_OFFLINE, TO_ONLINE }
     private class Pending(val dir: Direction)
+    private var activeHandoff: Pending? = null
     private companion object {
         const val HANDOFF_TIMEOUT_MS = 20_000L
         const val TAG = "SwitchSM"
@@ -72,6 +73,7 @@ class AutomaticSwitchStateMachine(
         failureHistory.clear()
         backoffMultiplier = 1
         recoveryBackoffMultiplier = 1
+        activeHandoff = null
         _state.value = AutoSwitchState.ONLINE
     }
 
@@ -180,7 +182,7 @@ class AutomaticSwitchStateMachine(
         } else {
             transitionTo(AutoSwitchState.HANDING_BACK_TO_LIVEKIT, "Recovery window satisfied")
         }
-        return Pending(dir)
+        return Pending(dir).also { activeHandoff = it }
     }
 
     private suspend fun runHandoff(p: Pending) {
@@ -192,6 +194,17 @@ class AutomaticSwitchStateMachine(
             MeshLog.w(TAG, "handoff ${p.dir} timed out")
             false
         } catch (e: CancellationException) {
+            // collectLatest can restart the driver for the same ride. The coordinator already
+            // rolled back audio, so the next evaluation must be able to try again.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                mutex.withLock {
+                    if (activeHandoff === p) {
+                        activeHandoff = null
+                        val prior = if (p.dir == Direction.TO_OFFLINE) AutoSwitchState.ONLINE else AutoSwitchState.OFFLINE_ACTIVE
+                        transitionTo(prior, "Interrupted handoff rolled back")
+                    }
+                }
+            }
             throw e
         } catch (e: Exception) {
             MeshLog.w(TAG, "handoff ${p.dir} failed: ${e.javaClass.simpleName}")
@@ -199,7 +212,8 @@ class AutomaticSwitchStateMachine(
         }
 
         mutex.withLock {
-            if (_state.value == AutoSwitchState.SESSION_ENDED) return
+            if (activeHandoff !== p || _state.value == AutoSwitchState.SESSION_ENDED) return
+            activeHandoff = null
             val now = clock.nowMs()
             if (p.dir == Direction.TO_OFFLINE) {
                 if (ok) {
@@ -241,6 +255,7 @@ class AutomaticSwitchStateMachine(
         failureHistory.clear()
         backoffMultiplier = 1
         recoveryBackoffMultiplier = 1
+        activeHandoff = null
         transitionTo(AutoSwitchState.SESSION_ENDED, "Session ended")
     }
 

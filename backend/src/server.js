@@ -216,6 +216,9 @@ async function ensureDbExtensions() {
             console.warn('[DB] Schema structural validation passed, but data warnings present:', schemaResult.violations)
         }
     }
+    const { ensureRecordStorage } = require('./services/schemaMigration')
+    const recordsReady = await ensureRecordStorage(prisma).catch(() => false)
+    if (!recordsReady) console.error('[DB] Expense and route storage check failed. Verify record migrations and server role.')
     initSchemaHealthRevalidation(prisma, assertSchema, ensureDbSchema)
     return schemaResult
 }

@@ -14,6 +14,20 @@ import java.util.Locale
 
 class VoiceAnnouncementManagerTest {
     @Test
+    fun repeatedNetworkChangesDoNotDrownOutTheCommittedMode() {
+        var now = 1000L
+        val mgr = VoiceAnnouncementManager(FakeCuePlayer(), SecurePreferences(context = null)) { now }
+        assertTrue(mgr.announce(AnnouncementEvent.ConnectionLost))
+        now += 1000L
+        assertTrue(mgr.announce(AnnouncementEvent.ConnectionRestored))
+        now += 13000L
+        assertFalse(mgr.announce(AnnouncementEvent.ConnectionLost))
+        assertTrue(mgr.announce(AnnouncementEvent.SwitchedToOffline))
+        now += 31000L
+        assertTrue(mgr.announce(AnnouncementEvent.ConnectionLost))
+    }
+
+    @Test
     fun staticSpeechTracksCanReceiveTheirFirstWrite() {
         val pending = android.media.AudioTrack.STATE_NO_STATIC_DATA
         assertTrue(AndroidMeshAudioCuePlayer.canWriteTrack(pending, true))

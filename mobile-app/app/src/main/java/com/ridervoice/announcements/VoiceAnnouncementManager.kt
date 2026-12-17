@@ -353,6 +353,7 @@ class VoiceAnnouncementManager(
 ) {
     private data class LastCue(val eventKey: String, val timeMs: Long)
     private val lastPlayed = ConcurrentHashMap<String, LastCue>()
+    private val connectionCues = ArrayDeque<Long>()
 
     fun announceRiderPresence(connected: Boolean, riderId: String?, displayName: String?, isDeafened: Boolean): Boolean {
         val event = if (connected) {
@@ -377,6 +378,17 @@ class VoiceAnnouncementManager(
         }
 
         val now = clock()
+        if (event == AnnouncementEvent.ConnectionLost || event == AnnouncementEvent.ConnectionRestored) {
+            // A flapping data connection can alternate loss and restore indefinitely.
+            // Reserve speech for one pair per window. Actual mode switches and SOS remain independent.
+            synchronized(connectionCues) {
+                while (connectionCues.isNotEmpty() && now - connectionCues.first() >= 30_000L) connectionCues.removeFirst()
+                if (connectionCues.size >= 2) return false
+                val previous = lastPlayed["${event.eventKey}:${event.subjectKey()}"]
+                if (previous != null && now - previous.timeMs < event.cooldownMs) return false
+                connectionCues.addLast(now)
+            }
+        }
         // Only suppress a repeated transition. A real leave and rejoin can happen within eight seconds.
         val group = when (event) {
             is AnnouncementEvent.RiderJoined, is AnnouncementEvent.RiderDisconnected -> "presence"
@@ -443,6 +455,7 @@ class VoiceAnnouncementManager(
     }
 
     fun clearCooldowns() {
+        synchronized(connectionCues) { connectionCues.clear() }
         lastPlayed.clear()
     }
 }

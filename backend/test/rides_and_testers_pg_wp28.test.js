@@ -50,6 +50,14 @@ describe('WP-28: Rides & Testers real PostgreSQL integration', { timeout: 120000
         delete require.cache[require.resolve('../src/routes/testerRoutes')]
 
         prisma = require('../src/db')
+        // Simulate a deployment with the old schema in this isolated, empty test database.
+        const { ensureRecordStorage } = require('../src/services/schemaMigration')
+        await prisma.$executeRaw`ALTER TABLE "ExpenseGroup" RENAME TO "LegacyExpenseGroup"`
+        await prisma.$executeRaw`ALTER INDEX "ExpenseGroup_pkey" RENAME TO "LegacyExpenseGroup_pkey"`
+        assert.equal(await ensureRecordStorage(prisma), true)
+        assert.equal(await ensureRecordStorage(prisma), true)
+        const [table] = await prisma.$queryRaw`SELECT relrowsecurity FROM pg_class WHERE relname = 'ExpenseGroup'`
+        assert.equal(table.relrowsecurity, true)
         const rideRoutes = require('../src/routes/rideRoutes')
         testerRoutes = require('../src/routes/testerRoutes')
 
@@ -218,6 +226,40 @@ describe('WP-28: Rides & Testers real PostgreSQL integration', { timeout: 120000
         }
     })
 
+    it('publishes an equal bill to every linked account and no unlinked slots', async () => {
+        const actor = 'rider_wp28'
+        const id = require('crypto').randomUUID()
+        const friends = ['split-friend', 'second-friend']
+        await prisma.user.create({ data: { id: friends[1], handle: 'secondfriend' } })
+        await prisma.friendship.create({ data: { requesterId: actor, addresseeId: friends[1], status: 'ACCEPTED' } })
+        const bill = { type: 'bill', title: 'Lunch', amount: 500000, time: Date.now(),
+            payer: 0, mode: 'EQUAL', shares: { 0: 250000, 1: 250000 }, extras: {} }
+        const group = { id, name: 'Trip', riders: ['@owner', '@piyush', '@secondfriend', 'Guest'],
+            memberIds: ['', ...friends, ''], entries: [bill] }
+        const notifications = require('../src/services/notificationService')
+        const original = notifications.sendToUser
+        const events = []
+        notifications.sendToUser = async (uid, message) => events.push([uid, message.data.recipient])
+        try {
+            const response = await fetch(baseUrl + '/api/expenses/sync', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Rider-Id': actor },
+                body: JSON.stringify({ liveIds: [id], changes: [group], known: {}, remove: [] })
+            })
+            assert.equal(response.status, 200)
+            assert.deepEqual(events, friends.map(uid => [uid, uid]))
+            for (const [index, uid] of friends.entries()) {
+                const result = await fetch(baseUrl + '/api/expenses/shared', {
+                    headers: { 'Test-Owner': uid, 'X-Rider-Id': uid }
+                })
+                const [view] = (await result.json()).shared
+                assert.equal(view.viewer, index + 1)
+                assert.deepEqual(view.entries, [bill])
+            }
+        } finally {
+            notifications.sendToUser = original
+        }
+    })
+
     it('backs up a private route, preserves it through metadata sync and restricts playback to its rider', async () => {
         const data = { clientRideId: 'private-route', startTime: '2026-12-12T06:00:00Z', endTime: '2026-12-12T07:00:00Z' }
         const headers = { 'Content-Type': 'application/json' }
@@ -230,7 +272,11 @@ describe('WP-28: Rides & Testers real PostgreSQL integration', { timeout: 120000
         })
         assert.equal((await put(points.slice().reverse())).status, 400)
         assert.equal((await put(points, { 'Test-Owner': 'other' })).status, 404)
+        assert.equal((await put([])).status, 400)
+        assert.equal((await put([points[0]])).status, 204)
+        assert.deepEqual(await (await fetch(url)).json(), { points: [points[0]] })
         assert.equal((await put(points)).status, 204)
+        assert.equal((await put([points[0]])).status, 409)
         assert.equal((await upload()).status, 201)
         assert.equal((await fetch(url, { headers: { 'Test-Owner': 'other' } })).status, 404)
         assert.deepEqual(await (await fetch(url)).json(), { points })

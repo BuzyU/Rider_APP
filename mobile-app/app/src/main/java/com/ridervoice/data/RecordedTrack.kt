@@ -9,11 +9,11 @@ internal object RecordedTrack {
     const val LIMIT = 12_000
 
     fun encode(points: List<RawWaypointEntity>): JsonObject {
-        require(points.size >= 2)
+        require(points.isNotEmpty())
         val count = minOf(points.size, LIMIT)
         val track = JsonArray()
         repeat(count) { i ->
-            val point = points[(i.toLong() * points.lastIndex / (count - 1)).toInt()]
+            val point = points[(i.toLong() * points.lastIndex / (count - 1).coerceAtLeast(1)).toInt()]
             track.add(JsonArray().apply {
                 add(point.timestamp)
                 add(point.lat)
@@ -27,7 +27,7 @@ internal object RecordedTrack {
 
     fun decode(id: String, body: JsonObject): List<RawWaypointEntity> {
         val points = body.getAsJsonArray("points")
-        require(points.size() in 2..LIMIT)
+        require(points.size() in 1..LIMIT)
         var previous = 0L
         return points.map {
             val p = it.asJsonArray

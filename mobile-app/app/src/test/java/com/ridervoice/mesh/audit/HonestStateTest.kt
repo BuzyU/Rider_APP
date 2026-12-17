@@ -88,6 +88,21 @@ class HonestStateTest {
     }
 
     @Test
+    fun failedReadCanRetryAfterReleaseButNotAfterAnExplicitStop() = runBlocking {
+        val source = FakeDeadAudioRecordSource()
+        val capture = OfflineAudioCapture(gateAllowed = { true }, audioRecordFactory = { source }, onPcmFrame = {})
+        val failure = kotlinx.coroutines.CompletableDeferred<Long>()
+        capture.onReadFailure = { failure.complete(it) }
+        capture.setMicEnabled(true)
+        capture.start()
+        val generation = withTimeout(2000) { failure.await() }
+        assertTrue(source.stopped)
+        assertTrue(capture.canRetryRead(generation))
+        capture.stop()
+        assertFalse(capture.canRetryRead(generation))
+    }
+
+    @Test
     fun captureLoopDoesNotSpinOnNegativeReadAndReportsHardwareBusy() = runBlocking {
         val hardwareBusyCalled = AtomicBoolean(false)
         val deadSource = FakeDeadAudioRecordSource()

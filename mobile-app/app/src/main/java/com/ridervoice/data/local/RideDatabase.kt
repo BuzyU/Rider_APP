@@ -33,6 +33,17 @@ interface RideDao {
     @Query("SELECT * FROM raw_waypoints WHERE sessionId = :sessionId ORDER BY timestamp ASC")
     suspend fun getWaypointsForSession(sessionId: String): List<RawWaypointEntity>
 
+    @Transaction
+    suspend fun restoreLongerTrack(sessionId: String, points: List<RawWaypointEntity>): List<RawWaypointEntity> {
+        require(points.isNotEmpty() && points.all { it.sessionId == sessionId })
+        check(getSessionById(sessionId)?.endTime != null)
+        val local = getWaypointsForSession(sessionId)
+        if (local.size >= points.size) return local
+        if (local.isNotEmpty()) deleteWaypointsForSession(sessionId)
+        insertWaypoints(points)
+        return points
+    }
+
     @Query("SELECT * FROM convoy_events WHERE sessionId = :sessionId ORDER BY timestamp ASC")
     suspend fun getEventsForSession(sessionId: String): List<ConvoyEventEntity>
 

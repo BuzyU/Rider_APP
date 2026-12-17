@@ -25,6 +25,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun ExpensesCard(onClick: () -> Unit) {
@@ -60,9 +64,18 @@ internal fun ExpensesScreen(onBack: () -> Unit, onReplay: (String) -> Unit, mode
                 } else CircularProgressIndicator()
             }
         } else {
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(lifecycle, model) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (true) {
+                        model.catchUp()
+                        delay(30_000L)
+                    }
+                }
+            }
             ExpensesContent(trips, model.displayName, model.friends.keys.toList(), model.saving || model.syncing, onBack,
                 model.ride, onReplay, model.syncing, model.syncMessage, model::sync,
-                model.shared, model.friends, model.sharedFailed, model::refreshShared, model::save)
+                model.shared, model.friends, model.sharedFailed, model::refreshShared, model.pending, model::syncPending, model::save)
         }
         if (model.saveFailed) {
             AlertDialog(onDismissRequest = model::dismissError,
@@ -92,6 +105,8 @@ internal fun ExpensesContent(
     friends: Map<String, String> = emptyMap(),
     sharedFailed: Boolean = false,
     refreshShared: () -> Unit = {},
+    pending: Set<String> = emptySet(),
+    retry: () -> Unit = {},
     save: (List<Trip>, () -> Unit) -> Unit
 ) {
     val linked = ride?.let { session -> trips.firstOrNull { it.rideId == session.id } }
@@ -149,8 +164,13 @@ internal fun ExpensesContent(
             }
         }
         if (saving || syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (page == Page.GROUP && trip?.live == true && syncMessage == R.string.split_sync_error) {
-            Text(stringResource(syncMessage), Modifier.padding(horizontal = 18.dp), color = Brick)
+        if (page == Page.GROUP && trip?.id in pending && !saving && !syncing) {
+            TextButton(onClick = retry, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text(stringResource(when (syncMessage) {
+                    R.string.split_relink, R.string.split_check_group -> syncMessage
+                    else -> R.string.split_retry
+                }), color = Brick)
+            }
         }
         if (sharedFailed && (page == Page.GROUPS || trip?.sharedWithMe == true)) {
             TextButton(onClick = refreshShared, enabled = !syncing) { Text(stringResource(R.string.split_unavailable), color = Brick) }
@@ -159,7 +179,7 @@ internal fun ExpensesContent(
             page == Page.ROSTER -> RosterForm(trip, displayName, suggestions, saving,
                 if (creatingForRide) ride?.roomName else null, friends, ::persist)
             page == Page.BILL && trip != null -> BillForm(trip, edit, saving, ::persist)
-            page == Page.GROUP && trip != null -> TripDetails(trip, saving, ::persist, { id ->
+            page == Page.GROUP && trip != null -> TripDetails(trip, saving, trip.id in pending, ::persist, { id ->
                 if (id == ride?.id) onBack() else onReplay(id)
             }) { index ->
                 edit = index
@@ -203,7 +223,7 @@ internal fun ExpensesContent(
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Heading(group.name)
                                 if (group.sharedWithMe) Hint(stringResource(R.string.split_from, group.sender.orEmpty()))
-                                else if (group.live) Hint(stringResource(R.string.split_live))
+                                else if (group.live) Hint(stringResource(if (group.id in pending) R.string.split_pending else R.string.split_live))
                                 Hint(pluralStringResource(R.plurals.split_details, group.riders.size,
                                     group.riders.size, rupees(group.total)))
                                 if (group.entries.isNotEmpty()) MyBalance(group)

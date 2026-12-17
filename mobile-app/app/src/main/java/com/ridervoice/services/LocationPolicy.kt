@@ -28,8 +28,16 @@ object LocationPolicy {
         return maxOf(speedTier, thermalTier, batteryTier)
     }
 
-    fun priority(speedKmh: Float, thermal: ThermalLevel): Int {
-        return if (thermal >= ThermalLevel.HOT || speedKmh < 15f) {
+    fun acceptsFix(ageMs: Long, accuracy: Float, elapsedMs: Long?, distance: Float, previousAccuracy: Float): Boolean {
+        if (ageMs !in 0..30_000L || accuracy !in 0f..50f) return false
+        if (elapsedMs == null) return true
+        // Allow uncertainty on both readings and reacquisition after a signal gap.
+        return elapsedMs > 0 && (elapsedMs >= 30_000 ||
+            distance <= previousAccuracy + accuracy + elapsedMs * 0.1f)
+    }
+
+    fun priority(speedKmh: Float, thermal: ThermalLevel, conservePower: Boolean = false): Int {
+        return if (thermal >= ThermalLevel.HOT || (conservePower && speedKmh < 15f)) {
             Priority.PRIORITY_BALANCED_POWER_ACCURACY
         } else {
             Priority.PRIORITY_HIGH_ACCURACY

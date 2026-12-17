@@ -73,6 +73,11 @@ class OfflineAudioCapture(
     private val audioRecordFactory: (() -> AudioRecordSource?)? = null,
     private val onPcmFrame: (ByteArray) -> Unit
 ) {
+    // Fired only after a failed read releases the recorder. Explicit stops invalidate this generation.
+    internal var onReadFailure: ((Long) -> Unit)? = null
+    internal fun canRetryRead(generation: Long) =
+        generation == sessionGeneration && micEnabled && !_isCapturing.value
+
     private val _isCapturing = MutableStateFlow(false)
     val isCapturing: StateFlow<Boolean> = _isCapturing.asStateFlow()
 
@@ -215,6 +220,7 @@ class OfflineAudioCapture(
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val frameBuf = ByteArray(MeshConfig.BYTES_PER_FRAME)
             var emptyReadCount = 0
+            var readFailed = false
             try {
                 while (isActive && micEnabled && gateAllowed() && canClaimAudio()) {
                     var offset = 0
@@ -229,11 +235,9 @@ class OfflineAudioCapture(
                         if (read == 0) {
                             if (++emptyReadCount >= MAX_EMPTY_READS) {
                                 overrunCount.incrementAndGet()
-                                onCaptureError("AudioRecord.read returned 0 x$MAX_EMPTY_READS - backing off and retrying")
-                                onHardwareBusy()
-                                emptyReadCount = 0
-                                delay(50L)
-                                continue
+                                onCaptureError("AudioRecord.read returned 0 x$MAX_EMPTY_READS")
+                                failed = true
+                                break
                             }
                             delay(10L)                      // keep `offset`: the partial frame is NOT discarded
                             continue
@@ -242,6 +246,7 @@ class OfflineAudioCapture(
                         offset += read
                     }
                     if (failed) {
+                        readFailed = true
                         onHardwareBusy()
                         break
                     }
@@ -270,18 +275,22 @@ class OfflineAudioCapture(
             } catch (e: java.io.IOException) {
                 com.ridervoice.mesh.MeshLog.w("OfflineAudioCapture", "IOException: ${e.javaClass.simpleName}")
                 onCaptureError("IOException: ${e.message}")
+                readFailed = true
                 onHardwareBusy()
             } catch (e: IllegalStateException) {
                 com.ridervoice.mesh.MeshLog.w("OfflineAudioCapture", "IllegalStateException: ${e.javaClass.simpleName}")
                 onCaptureError("IllegalStateException: ${e.message}")
+                readFailed = true
                 onHardwareBusy()
             } catch (e: SecurityException) {
                 com.ridervoice.mesh.MeshLog.w("OfflineAudioCapture", "SecurityException: ${e.javaClass.simpleName}")
                 onCaptureError("SecurityException: ${e.message}")
+                readFailed = true
                 onHardwareBusy()
             } finally {
                 previousPriority?.let { p -> runCatching { android.os.Process.setThreadPriority(p) } }
                 releaseInternal(recSource, myGen)
+                if (readFailed && isActive && canRetryRead(myGen)) onReadFailure?.invoke(myGen)
             }
         }
         ownedDedicatedExec?.let { exec ->

@@ -157,6 +157,7 @@
     <string name="update_install_ready_desc">RiderVoice v%1$s डाउनलोड और सत्यापित हो चुका है।</string>
     <string name="update_action_install_now">अपडेट इंस्टॉल करें</string>
     <string name="update_failed_title">अपडेट विफल रहा</string>
+    <string name="update_signer_mismatch">साइनिंग सर्टिफ़िकेट मेल नहीं खाता, इसलिए अपडेट रोक दिया गया है। अपना डेटा बचाने के लिए RiderVoice को अनइंस्टॉल न करें। अपडेट के निर्देश आधिकारिक रिलीज़ नोट्स में देखें।</string>
 
     <!-- Route Planner -->
     <string name="route_dest_placeholder">गंतव्य / पर्वतीय दर्रा</string>

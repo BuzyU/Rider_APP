@@ -13,6 +13,74 @@ import java.io.File
 class UpdateManagerIntegrityTest {
 
     @Test
+    fun standardUpdateUsesOnlyTheTaggedApkAndItsMatchingChecksum() {
+        val context = mockk<Context>(relaxed = true)
+        every { context.applicationContext } returns mockk<Application>(relaxed = true)
+        val manager = UpdateManager(context)
+        val apk = "Rider_APP-v0.0.3.39.apk"
+        val hash = "a".repeat(64)
+        val unrelated = "b".repeat(64)
+        fun asset(name: String) = GitHubAsset(name, 123, "https://github.com/BuzyU/Rider_APP/$name")
+        val release = GitHubRelease("v0.0.3.39", null, "Migration digest $unrelated", null,
+            listOf(asset("migration.apk"), asset("migration.apk.sha256"), asset("migration.zip"),
+                asset(apk), asset("$apk.sha256")))
+        var checksumText = "$hash  $apk\n"
+        manager.httpClient = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            assertEquals("$apk.sha256", chain.request().url.pathSegments.last())
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("OK").body(okhttp3.ResponseBody.create(null, checksumText)).build()
+        }.build()
+        val info = requireNotNull(manager.parseReleaseToInfo(release))
+        assertEquals(apk, info.apkFileName)
+        assertEquals(hash, info.sha256Checksum)
+        checksumText = "$unrelated  migration.apk"
+        assertEquals(null, manager.parseReleaseToInfo(release)?.sha256Checksum)
+        val fallback = release.copy(body = "Migration digest $unrelated\nSHA-256: $hash")
+        assertEquals(hash, manager.parseReleaseToInfo(fallback)?.sha256Checksum)
+        assertEquals(null, manager.parseReleaseToInfo(release.copy(assets = release.assets.take(3))))
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun mismatchedOrExtraSignersBlockInstallationWithoutRetry() {
+        val context = mockk<Context>(relaxed = true)
+        val pm = mockk<android.content.pm.PackageManager>()
+        every { context.applicationContext } returns mockk<Application>(relaxed = true)
+        every { context.packageName } returns "com.ridervoice"
+        every { context.packageManager } returns pm
+        every { context.getString(com.ridervoice.R.string.update_signer_mismatch) } returns "Signing key mismatch"
+        val installed = mockk<android.content.pm.Signature>()
+        val other = mockk<android.content.pm.Signature>()
+        val current = android.content.pm.PackageInfo().apply { signatures = arrayOf(installed) }
+        val archive = android.content.pm.PackageInfo().apply {
+            packageName = "com.ridervoice"
+            versionName = "9.9.9"
+            versionCode = 999999
+        }
+        every { pm.getPackageInfo("com.ridervoice", any<Int>()) } returns current
+        every { pm.getPackageArchiveInfo(any(), any<Int>()) } returns archive
+        val manager = UpdateManager(context)
+        val file = File.createTempFile("rv-signer", ".apk")
+        try {
+            archive.signatures = arrayOf(installed)
+            assertEquals(null, manager.verifyArchiveSecurity(file))
+            archive.signatures = arrayOf(installed, other)
+            assertEquals("Signing key mismatch", manager.verifyArchiveSecurity(file))
+            archive.signatures = arrayOf(other)
+            file.writeText("test")
+            val info = AppReleaseInfo("9.9.9", "v9.9.9", file.name, "https://github.com/test.apk",
+                file.length(), "", "", UpdateManager.sha256Hex(file.readBytes()))
+            manager.verifyAndPrepareInstall(file, info)
+            val state = manager.uiState.value as UpdateUiState.Error
+            assertEquals("Signing key mismatch", state.message)
+            assertFalse(state.canRetry)
+            assertFalse(file.exists())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun verifyAndPrepareInstall_failsClosed_whenChecksumMissing() {
         val mockContext = mockk<Context>(relaxed = true)
         val mockApp = mockk<Application>(relaxed = true)

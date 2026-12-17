@@ -63,22 +63,19 @@ versionCode = (MAJOR * 10_000_000) + (MINOR * 100_000) + (PATCH * 1_000) + BUILD
 
 ---
 
-## 4. `MAPS_API_KEY` Rotation & Restriction Runbook (Required Immediately)
+## 4. Google Maps key configuration and rotation
 
-Because a legacy Google Maps key previously existed in git history before commit `494d04e`, rotate and lock it down now:
+Each release uses one Android key. The APK contains this key, so restrict it in Google Cloud. Reserve keys stay in GitHub Actions secrets until an operator explicitly selects a replacement.
 
 1. Open **Google Cloud Console → APIs & Services → Credentials → Create Credentials → API key**.
-2. Under **Application restrictions**, select **Android apps** and add:
-   - Package name: `com.ridervoice`
-   - **Debug keystore SHA-1** and **Release keystore SHA-1** (`keytool -list -v -keystore <path>`).
-3. Under **API restrictions**, choose **Restrict key** and allow ONLY:
+2. Under **Application restrictions**, select **Android apps**. Use package `com.ridervoice` and production SHA-1 `DB:30:78:C7:B5:3D:38:AE:9F:9E:76:35:03:C1:FD:8E:4D:E9:EF:EC`. Use a separate development key for debug builds.
+3. Enable the following services in the project and allow them under **API restrictions**.
    - **Maps SDK for Android**
-   - **Directions API**
-   - **Places API**
-4. Save the new key to:
-   - Local developer machine: `mobile-app/local.properties` → `MAPS_API_KEY=<new_key>` (git-ignored).
-   - GitHub Actions: **Repository Settings → Secrets and variables → Actions → New repository secret** named `MAPS_API_KEY` (`.github/workflows/release.yml` automatically passes `MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}` into `assembleRelease`).
-5. **Revoke / delete** the old exposed key in Google Cloud Console.
+   - **Routes API**
+   - **Places API (New)**
+   - **Geocoding API**
+4. Set the production value in the GitHub Actions repository secret `MAPS_API_KEY`. The release workflow checks that the signed manifest contains exactly this value. For local builds use the ignored `mobile-app/local.properties` file.
+5. Before retiring an old key, verify the new release on a phone. Check map tiles, suggestions, reverse geocoding and a route with a meetup stop. Plan for devices still running older builds.
 
 ---
 

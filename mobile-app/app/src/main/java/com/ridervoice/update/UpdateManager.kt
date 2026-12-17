@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.google.gson.Gson
 import com.ridervoice.BuildConfig
+import com.ridervoice.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -405,23 +406,27 @@ class UpdateManager @Inject constructor(
         }
     }
 
-    private fun parseReleaseToInfo(release: GitHubRelease): AppReleaseInfo? {
-        val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) } ?: return null
+    private fun readApkChecksum(text: String?, apkName: String): String? {
+        val parts = text?.trim()?.split(Regex("\\s+"), limit = 2) ?: return null
+        if (parts.size > 1 && parts[1].removePrefix("*") != apkName) return null
+        return parts[0].takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun parseReleaseToInfo(release: GitHubRelease): AppReleaseInfo? {
+        // Migration downloads are for manual use only. Never let asset order pick the update.
+        val releaseVersion = release.tagName.removePrefix("v").removePrefix("V")
+        if (!isValidVersionName(releaseVersion)) return null
+        val apkAsset = release.assets.singleOrNull { it.name == "Rider_APP-v$releaseVersion.apk" } ?: return null
 
         var sha256Checksum: String? = null
-        val shaAsset = release.assets.firstOrNull {
-            it.name.endsWith(".sha256", ignoreCase = true) || it.name.contains("checksum", ignoreCase = true)
-        }
+        val shaAsset = release.assets.singleOrNull { it.name == "${apkAsset.name}.sha256" }
 
         if (shaAsset != null) {
             try {
                 val shaReq = Request.Builder().url(shaAsset.downloadUrl).build()
                 httpClient.newCall(shaReq).execute().use { shaResp ->
-                    val shaContent = shaResp.body?.string()?.trim()
-                    if (!shaContent.isNullOrBlank()) {
-                        val match = Regex("[a-fA-F0-9]{64}").find(shaContent)
-                        sha256Checksum = match?.value
-                    }
+                    if (shaResp.isSuccessful) sha256Checksum = readApkChecksum(shaResp.body?.string(), apkAsset.name)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to download sha256 asset: ${e.message}")
@@ -429,11 +434,10 @@ class UpdateManager @Inject constructor(
         }
 
         if (sha256Checksum == null && !release.body.isNullOrBlank()) {
-            val match = Regex("[a-fA-F0-9]{64}").find(release.body)
-            sha256Checksum = match?.value
+            sha256Checksum = Regex("(?im)^SHA-256:[ \\t]*([a-f0-9]{64})[ \\t]*$")
+                .find(release.body)?.groupValues?.get(1)
         }
 
-        val releaseVersion = release.tagName.removePrefix("v").removePrefix("V")
         return AppReleaseInfo(
             versionName = releaseVersion,
             tagName = release.tagName,
@@ -477,11 +481,7 @@ class UpdateManager @Inject constructor(
             val shaReq = Request.Builder().url(shaDownloadUrl).build()
             httpClient.newCall(shaReq).execute().use { shaResp ->
                 if (shaResp.isSuccessful) {
-                    val content = shaResp.body?.string()?.trim()
-                    if (!content.isNullOrBlank()) {
-                        val match = Regex("[a-fA-F0-9]{64}").find(content)
-                        sha256Checksum = match?.value
-                    }
+                    sha256Checksum = readApkChecksum(shaResp.body?.string(), apkFileName)
                 }
             }
         } catch (e: Exception) {
@@ -743,7 +743,7 @@ class UpdateManager @Inject constructor(
             val securityError = verifyArchiveSecurity(tempFile)
             if (securityError != null) {
                 tempFile.delete()
-                _uiState.value = UpdateUiState.Error(securityError)
+                _uiState.value = UpdateUiState.Error(securityError, canRetry = false)
                 return
             }
 
@@ -842,25 +842,18 @@ class UpdateManager @Inject constructor(
                 return "Security violation: APK archive has no verifiable signing certificates. Update rejected."
             }
 
-            val expectedPin = BuildConfig.EXPECTED_SIGNER_SHA256.replace(":", "").trim()
-            if (expectedPin.isNotEmpty()) {
-                val pinMatches = archiveSignatures.any { sig ->
-                    sha256Hex(sig.toByteArray()).equals(expectedPin, ignoreCase = true)
-                }
-                if (!pinMatches) {
-                    return "Security violation: APK signing certificate does not match pinned release signer. Update rejected."
-                }
-            }
-
             if (currentSignatures == null || currentSignatures.isEmpty()) {
                 return "Security violation: Unable to verify installed app signing certificate. Update rejected."
             }
 
-            val signatureMatches = currentSignatures.any { cur ->
-                archiveSignatures.any { arc -> cur == arc }
+            // Both normal releases and the completed migration have one current production signer.
+            val archiveSigner = archiveSignatures.singleOrNull()
+            if (archiveSigner == null || currentSignatures.singleOrNull() != archiveSigner) {
+                return context.getString(R.string.update_signer_mismatch)
             }
-            if (!signatureMatches) {
-                return "Security violation: APK signing certificate mismatch. Update rejected to protect against tampering."
+            val expectedPin = BuildConfig.EXPECTED_SIGNER_SHA256.replace(":", "").trim()
+            if (expectedPin.isNotEmpty() && !sha256Hex(archiveSigner.toByteArray()).equals(expectedPin, ignoreCase = true)) {
+                return context.getString(R.string.update_signer_mismatch)
             }
         } catch (certEx: Throwable) {
             Log.e(TAG, "Signing certificate verification failed closed: ${certEx.message}")

@@ -165,22 +165,8 @@ jobs:
           fi
           echo "Decoding production keystore from repository secrets..."
           echo "$KEYSTORE_BASE64" | base64 --decode > mobile-app/app/release.keystore
-          KEYSTORE_SHA256="$(keytool -list -v -keystore mobile-app/app/release.keystore -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" | awk '/SHA256:/ {gsub(":", "", $2); print tolower($2); exit}')"
-          if [[ ! "$KEYSTORE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::Failed to extract valid SHA-256 signing certificate fingerprint from production keystore."
-            exit 1
-          fi
-          if [ -n "$SECRET_EXPECTED_SIGNER_SHA256" ]; then
-            NORM_SECRET="$(echo "$SECRET_EXPECTED_SIGNER_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
-            if [ "$KEYSTORE_SHA256" != "$NORM_SECRET" ]; then
-              echo "::error::Production keystore SHA-256 fingerprint does not match EXPECTED_SIGNER_SHA256 secret."
-              exit 1
-            fi
-            RESOLVED_SIGNER_SHA256="$NORM_SECRET"
-          else
-            echo "EXPECTED_SIGNER_SHA256 secret not set separately; pinning to decoded production keystore SHA-256 certificate."
-            RESOLVED_SIGNER_SHA256="$KEYSTORE_SHA256"
-          fi
+          KEYSTORE_SHA256="$(keytool -exportcert -keystore mobile-app/app/release.keystore -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)"
+          RESOLVED_SIGNER_SHA256="$(bash .github/scripts/check-release-signer.sh "$KEYSTORE_SHA256")"
           echo "KEYSTORE_FILE=release.keystore" >> $GITHUB_ENV
           echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
           echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
@@ -198,6 +184,10 @@ jobs:
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
+          if [[ ! "$MAPS_API_KEY" =~ ^AIza[A-Za-z0-9_-]{35}$ ]]; then
+            echo "::error::Set a valid MAPS_API_KEY repository secret before publishing."
+            exit 1
+          fi
           MESH_FLAG="true"
           if [ "${{ inputs.enableOfflineMeshInRelease || github.event.inputs.enableOfflineMeshInRelease }}" = "false" ]; then
             MESH_FLAG="false"
@@ -212,6 +202,23 @@ jobs:
             -PenableOfflineMeshInRelease="$MESH_FLAG" \
             -PexpectedSignerSha256="${{ env.EXPECTED_SIGNER_SHA256 }}" \
             --stacktrace
+
+      - name: Verify Google Maps configuration in the signed manifest
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          tools = pathlib.Path(os.environ["ANDROID_HOME"]) / "build-tools"
+          aapt = sorted(tools.glob("*/aapt2"))[-1]
+          apk = "mobile-app/app/build/outputs/apk/release/app-release.apk"
+          xml = subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
+          key = os.environ["MAPS_API_KEY"]
+          entries = xml.split("com.google.android.geo.API_KEY", 1)
+          if len(entries) != 2 or '"' + key + '"' not in entries[1].split("E:", 1)[0]:
+              raise SystemExit("Google Maps key missing or incorrect in the release APK")
+          print("Verified the configured Android Maps key")
+          PY
 
       - name: Verify Release APK Offline Mesh Flags (WP-153)
         run: |

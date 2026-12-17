@@ -37,6 +37,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
         run: |
           INSECURE_NORM="$(echo "${ALLOW_INSECURE_RELEASE_BUILD:-false}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
           if [ "$INSECURE_NORM" != "false" ] && [ "$INSECURE_NORM" != "0" ] && [ -n "$INSECURE_NORM" ]; then
@@ -56,6 +57,9 @@ jobs:
 
           echo "Decoding production keystore from repository secrets..."
           echo "$KEYSTORE_BASE64" | base64 --decode > mobile-app/app/release.keystore
+          KEYSTORE_SHA256="$(keytool -exportcert -keystore mobile-app/app/release.keystore -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)"
+          RESOLVED_SIGNER_SHA256="$(bash .github/scripts/check-release-signer.sh "$KEYSTORE_SHA256")"
+          echo "EXPECTED_SIGNER_SHA256=$RESOLVED_SIGNER_SHA256" >> "$GITHUB_ENV"
           echo "KEYSTORE_FILE=release.keystore" >> $GITHUB_ENV
           echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
           echo "KEY_ALIAS=$KEY_ALIAS" >> $GITHUB_ENV
@@ -76,7 +80,6 @@ jobs:
 
       - name: Verify Production APK Signer Certificate Fingerprint
         env:
-          EXPECTED_SIGNER_SHA256: ${{ secrets.EXPECTED_SIGNER_SHA256 }}
           ALLOW_INSECURE_RELEASE_BUILD: "false"
         run: |
           APK_SOURCE="mobile-app/app/build/outputs/apk/release/app-release.apk"

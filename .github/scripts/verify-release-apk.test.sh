@@ -144,6 +144,15 @@ run_test() {
 
 echo "=== TASK E COMPREHENSIVE SIGNING & ARTIFACT VERIFICATION TESTS ==="
 
+PIN_CHECK="$SCRIPT_DIR/check-release-signer.sh"
+PRODUCTION_SHA="aecd65c2207ca278da8998a9b1f8d8056b4b1879caa5f1714751f11a8f054cf6"
+run_test "Production certificate accepted without optional secret" 0 \
+  env -u SECRET_EXPECTED_SIGNER_SHA256 bash "$PIN_CHECK" "$PRODUCTION_SHA"
+run_test "Changing both keystore and secret cannot silently change the signer" 1 \
+  env SECRET_EXPECTED_SIGNER_SHA256="$WRONG_SHA" bash "$PIN_CHECK" "$WRONG_SHA"
+run_test "Conflicting secret rejected" 1 \
+  env SECRET_EXPECTED_SIGNER_SHA256="$WRONG_SHA" bash "$PIN_CHECK" "$PRODUCTION_SHA"
+
 # 1. Missing expected signer fingerprint
 run_test "1. Missing expected signer fingerprint" 1 \
   env -u EXPECTED_SIGNER_SHA256 APKSIGNER_BIN="$MOCK_APKSIGNER" MOCK_MODE="valid_release" \

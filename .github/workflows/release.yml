@@ -184,6 +184,10 @@ jobs:
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
+          if [[ ! "$MAPS_API_KEY" =~ ^AIza[A-Za-z0-9_-]{35}$ ]]; then
+            echo "::error::Set a valid MAPS_API_KEY repository secret before publishing."
+            exit 1
+          fi
           MESH_FLAG="true"
           if [ "${{ inputs.enableOfflineMeshInRelease || github.event.inputs.enableOfflineMeshInRelease }}" = "false" ]; then
             MESH_FLAG="false"
@@ -198,6 +202,23 @@ jobs:
             -PenableOfflineMeshInRelease="$MESH_FLAG" \
             -PexpectedSignerSha256="${{ env.EXPECTED_SIGNER_SHA256 }}" \
             --stacktrace
+
+      - name: Verify Google Maps configuration in the signed manifest
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          tools = pathlib.Path(os.environ["ANDROID_HOME"]) / "build-tools"
+          aapt = sorted(tools.glob("*/aapt2"))[-1]
+          apk = "mobile-app/app/build/outputs/apk/release/app-release.apk"
+          xml = subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
+          key = os.environ["MAPS_API_KEY"]
+          entries = xml.split("com.google.android.geo.API_KEY", 1)
+          if len(entries) != 2 or '"' + key + '"' not in entries[1].split("E:", 1)[0]:
+              raise SystemExit("Google Maps key missing or incorrect in the release APK")
+          print("Verified the configured Android Maps key")
+          PY
 
       - name: Verify Release APK Offline Mesh Flags (WP-153)
         run: |

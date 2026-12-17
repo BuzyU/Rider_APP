@@ -1,3 +1,25 @@
+## RiderVoice v0.0.3.40 Release Notes
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.40` |
+| **Version Code** | `3040` |
+| **Release Tag** | `v0.0.3.40` |
+| **Download APK** | `Rider_APP-v0.0.3.40.apk` |
+
+### Maps and navigation
+
+- Driving routes now use Google Routes API. Routes with a meetup stop include directions for both legs.
+- Place search uses the new Google Places service. When Google denies a lookup, the app can still use device search and the existing fallback on submit.
+- The release process checks that the signed Android app includes its Google Maps configuration.
+
+### How to update
+
+- On v0.0.3.37 or newer, install the regular APK. You can also use the in-app updater.
+- If you still have the original v0.0.3.36 on Android 13 or newer, keep it installed. Extract the [one-time upgrade ZIP](https://github.com/BuzyU/Rider_APP/releases/download/v0.0.3.39/RiderVoice-Upgrade-v36-to-v38.zip), install the included v0.0.3.38 update and then update to v0.0.3.40.
+
+---
+
 ## RiderVoice v0.0.3.39 Release Notes
 
 | Attribute | Value |

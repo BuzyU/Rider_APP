@@ -12,8 +12,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -73,11 +75,13 @@ class GooglePlacesRouteService internal constructor(
     }
 
     private val apiKey: String? by lazy { injectedApiKey ?: readManifestMapsApiKey(context) }
+    // Custom credential headers must never follow a redirect to another host.
+    private val googleClient by lazy { httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build() }
     private val androidCertSha1: String? by lazy { readAppSigningSha1Hex(context) }
     private val nominatimLock = Any()
     private var lastNominatimCallMs: Long = Long.MIN_VALUE / 2
 
-    private fun googleRestRequest(url: String): Request {
+    private fun googleRestRequest(url: String, key: String? = null, fields: String? = null, payload: JSONObject? = null): Request {
         val builder = Request.Builder()
             .url(url)
             .header("X-Android-Package", context.packageName)
@@ -85,8 +89,13 @@ class GooglePlacesRouteService internal constructor(
         androidCertSha1?.let { sha1 ->
             builder.header("X-Android-Cert", sha1)
         }
+        if (key != null) builder.header("X-Goog-Api-Key", key)
+        if (fields != null) builder.header("X-Goog-FieldMask", fields)
+        if (payload != null) builder.post(payload.toString().toRequestBody("application/json".toMediaType()))
         return builder.build()
     }
+
+    private fun latLng(lat: Double, lng: Double) = JSONObject().put("latitude", lat).put("longitude", lng)
 
     private fun nominatimRequest(url: String): Request {
         return Request.Builder()
@@ -109,15 +118,17 @@ class GooglePlacesRouteService internal constructor(
         val key = apiKey
         if (!key.isNullOrBlank()) {
             try {
-                val encodedInput = URLEncoder.encode(trimmed, "UTF-8")
-                val biasParam = if (biasLat != null && biasLng != null) {
-                    "&location=$biasLat,$biasLng&radius=50000"
-                } else {
-                    ""
+                val payload = JSONObject().put("input", trimmed)
+                if (biasLat != null && biasLng != null) {
+                    val circle = JSONObject().put("center", latLng(biasLat, biasLng)).put("radius", 50000.0)
+                    payload.put("locationBias", JSONObject().put("circle", circle))
                 }
-                val url =
-                    "https://maps.googleapis.com/maps/api/place/autocomplete/json?input=$encodedInput$biasParam&key=$key"
-                httpClient.newCall(googleRestRequest(url)).execute().use { resp ->
+                val request = googleRestRequest(
+                    "https://places.googleapis.com/v1/places:autocomplete", key,
+                    "suggestions.placePrediction.placeId,suggestions.placePrediction.text,suggestions.placePrediction.structuredFormat",
+                    payload
+                )
+                googleClient.newCall(request).execute().use { resp ->
                     val body = resp.body?.string()
                     if (resp.isSuccessful && !body.isNullOrBlank()) {
                         val parsed = parseAutocompleteResponse(body)
@@ -125,7 +136,7 @@ class GooglePlacesRouteService internal constructor(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Places autocomplete failed, falling back: ${e.message}")
+                Log.w(TAG, "Places autocomplete failed, falling back: ${e.javaClass.simpleName}")
             }
         }
 
@@ -167,9 +178,10 @@ class GooglePlacesRouteService internal constructor(
         ) {
             try {
                 val encodedPlaceId = URLEncoder.encode(suggestion.placeId, "UTF-8")
-                val url =
-                    "https://maps.googleapis.com/maps/api/place/details/json?place_id=$encodedPlaceId&fields=name,formatted_address,geometry&key=$key"
-                httpClient.newCall(googleRestRequest(url)).execute().use { resp ->
+                val request = googleRestRequest(
+                    "https://places.googleapis.com/v1/places/$encodedPlaceId", key, "location,formattedAddress"
+                )
+                googleClient.newCall(request).execute().use { resp ->
                     val body = resp.body?.string()
                     if (resp.isSuccessful && !body.isNullOrBlank()) {
                         val parsed = parsePlaceDetailsResponse(body, fallbackName = suggestion.fullText)
@@ -177,7 +189,7 @@ class GooglePlacesRouteService internal constructor(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Place details failed, falling back to geocodeName: ${e.message}")
+                Log.w(TAG, "Place details failed, falling back to geocodeName: ${e.javaClass.simpleName}")
             }
         }
 
@@ -193,7 +205,7 @@ class GooglePlacesRouteService internal constructor(
             try {
                 val encoded = URLEncoder.encode(trimmed, "UTF-8")
                 val url = "https://maps.googleapis.com/maps/api/geocode/json?address=$encoded&key=$key"
-                httpClient.newCall(googleRestRequest(url)).execute().use { resp ->
+                googleClient.newCall(googleRestRequest(url)).execute().use { resp ->
                     val body = resp.body?.string()
                     if (resp.isSuccessful && !body.isNullOrBlank()) {
                         val parsed = parseGeocodeResponse(body, fallbackName = trimmed)
@@ -201,7 +213,7 @@ class GooglePlacesRouteService internal constructor(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Geocoding REST failed, trying Android Geocoder: ${e.message}")
+                Log.w(TAG, "Geocoding REST failed, trying Android Geocoder: ${e.javaClass.simpleName}")
             }
         }
 
@@ -227,7 +239,7 @@ class GooglePlacesRouteService internal constructor(
         if (!key.isNullOrBlank()) {
             try {
                 val url = "https://maps.googleapis.com/maps/api/geocode/json?latlng=$lat,$lng&key=$key"
-                httpClient.newCall(googleRestRequest(url)).execute().use { resp ->
+                googleClient.newCall(googleRestRequest(url)).execute().use { resp ->
                     val body = resp.body?.string()
                     if (resp.isSuccessful && !body.isNullOrBlank()) {
                         val parsed = parseReverseGeocodeResponse(body)
@@ -235,7 +247,7 @@ class GooglePlacesRouteService internal constructor(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "REST reverse geocode failed: ${e.message}")
+                Log.w(TAG, "REST reverse geocode failed: ${e.javaClass.simpleName}")
             }
         }
         return@withContext String.format(Locale.US, "%.4f, %.4f", lat, lng)
@@ -255,10 +267,23 @@ class GooglePlacesRouteService internal constructor(
         val key = apiKey
         if (!key.isNullOrBlank()) {
             try {
-                val waypointParam = if (useWaypoint) "&waypoints=$waypointLat,$waypointLng" else ""
-                val url =
-                    "https://maps.googleapis.com/maps/api/directions/json?origin=$originLat,$originLng&destination=$destLat,$destLng$waypointParam&mode=driving&key=$key"
-                httpClient.newCall(googleRestRequest(url)).execute().use { resp ->
+                fun waypoint(lat: Double, lng: Double) =
+                    JSONObject().put("location", JSONObject().put("latLng", latLng(lat, lng)))
+                val payload = JSONObject()
+                    .put("origin", waypoint(originLat, originLng))
+                    .put("destination", waypoint(destLat, destLng))
+                    .put("travelMode", "DRIVE")
+                if (useWaypoint && waypointLat != null && waypointLng != null) {
+                    payload.put("intermediates", JSONArray().put(waypoint(waypointLat, waypointLng)))
+                }
+                val request = googleRestRequest(
+                    "https://routes.googleapis.com/directions/v2:computeRoutes", key,
+                    "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline," +
+                        "routes.legs.steps.distanceMeters,routes.legs.steps.endLocation.latLng," +
+                        "routes.legs.steps.navigationInstruction.instructions",
+                    payload
+                )
+                googleClient.newCall(request).execute().use { resp ->
                     val body = resp.body?.string()
                     if (resp.isSuccessful && !body.isNullOrBlank()) {
                         val parsed = parseDirectionsResponse(body)
@@ -266,10 +291,10 @@ class GooglePlacesRouteService internal constructor(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Google Directions API failed, falling back to OSRM: ${e.message}")
+                Log.w(TAG, "Google Routes failed, falling back to OSRM: ${e.javaClass.simpleName}")
             }
         }
-        // Fallback: public OSRM driving router so real road polylines render even when Google Web Directions returns REQUEST_DENIED
+        // Keep the road route available when Google Routes is unavailable.
         return@withContext fetchOsrmDirections(
             originLat = originLat,
             originLng = originLng,
@@ -580,18 +605,22 @@ class GooglePlacesRouteService internal constructor(
         fun parseAutocompleteResponse(json: String): List<PlaceSuggestion> {
             return try {
                 val root = JSONObject(json)
-                if (root.optString("status") != "OK") return emptyList()
-                val predictions = root.optJSONArray("predictions") ?: return emptyList()
+                if (root.optString("status", "OK") != "OK") return emptyList()
+                val predictions = root.optJSONArray("suggestions") ?: root.optJSONArray("predictions") ?: return emptyList()
                 buildList {
                     for (i in 0 until predictions.length()) {
-                        val item = predictions.optJSONObject(i) ?: continue
-                        val placeId = item.optString("place_id")
-                        val description = item.optString("description")
+                        val suggestion = predictions.optJSONObject(i) ?: continue
+                        val item = suggestion.optJSONObject("placePrediction") ?: suggestion
+                        val placeId = item.optString("placeId", item.optString("place_id"))
+                        val description = item.optJSONObject("text")?.optString("text") ?: item.optString("description")
                         if (placeId.isBlank() || description.isBlank()) continue
+                        val structured = item.optJSONObject("structuredFormat")
                         val formatting = item.optJSONObject("structured_formatting")
-                        val mainText = formatting?.optString("main_text")?.takeIf { it.isNotBlank() }
+                        val mainText = structured?.optJSONObject("mainText")?.optString("text")?.takeIf { it.isNotBlank() }
+                            ?: formatting?.optString("main_text")?.takeIf { it.isNotBlank() }
                             ?: description.substringBefore(',').trim()
-                        val secondaryText = formatting?.optString("secondary_text")?.takeIf { it.isNotBlank() }
+                        val secondaryText = structured?.optJSONObject("secondaryText")?.optString("text")?.takeIf { it.isNotBlank() }
+                            ?: formatting?.optString("secondary_text")?.takeIf { it.isNotBlank() }
                             ?: description.substringAfter(',', "").trim()
                         add(
                             PlaceSuggestion(
@@ -612,6 +641,12 @@ class GooglePlacesRouteService internal constructor(
         fun parsePlaceDetailsResponse(json: String, fallbackName: String): ResolvedPlace? {
             return try {
                 val root = JSONObject(json)
+                root.optJSONObject("location")?.let { location ->
+                    val lat = location.optDouble("latitude", Double.NaN)
+                    val lng = location.optDouble("longitude", Double.NaN)
+                    if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+                    return ResolvedPlace(fallbackName.ifBlank { root.optString("formattedAddress") }, lat, lng)
+                }
                 if (root.optString("status") != "OK") return null
                 val result = root.optJSONObject("result") ?: return null
                 val loc = result.optJSONObject("geometry")?.optJSONObject("location") ?: return null
@@ -660,8 +695,9 @@ class GooglePlacesRouteService internal constructor(
         fun parseDirectionsResponse(json: String): ComputedDirections? {
             return try {
                 val root = JSONObject(json)
-                if (root.optString("status") != "OK") return null
+                if (root.optString("status", "OK") != "OK") return null
                 val route = root.optJSONArray("routes")?.optJSONObject(0) ?: return null
+                if (route.has("polyline")) return parseComputedRoute(route)
                 val poly = route.optJSONObject("overview_polyline")?.optString("points").orEmpty()
                 if (poly.isBlank()) return null
                 val legs = route.optJSONArray("legs")
@@ -704,6 +740,31 @@ class GooglePlacesRouteService internal constructor(
             } catch (_: Exception) {
                 null
             }
+        }
+
+        private fun parseComputedRoute(route: JSONObject): ComputedDirections? {
+            val polyline = route.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
+            val seconds = route.optString("duration").removeSuffix("s").toDoubleOrNull() ?: return null
+            val meters = route.optInt("distanceMeters", -1)
+            if (polyline.isBlank() || !seconds.isFinite() || seconds < 0 || meters < 0) return null
+            val steps = mutableListOf<RouteStep>()
+            val legs = route.optJSONArray("legs")
+            for (i in 0 until (legs?.length() ?: 0)) {
+                val items = legs?.optJSONObject(i)?.optJSONArray("steps") ?: continue
+                for (j in 0 until items.length()) {
+                    val item = items.optJSONObject(j) ?: continue
+                    val instruction = item.optJSONObject("navigationInstruction")?.optString("instructions").orEmpty()
+                    val end = item.optJSONObject("endLocation")?.optJSONObject("latLng") ?: continue
+                    val lat = end.optDouble("latitude", Double.NaN)
+                    val lng = end.optDouble("longitude", Double.NaN)
+                    if (instruction.isBlank() || lat !in -90.0..90.0 || lng !in -180.0..180.0) continue
+                    steps.add(RouteStep(instruction, item.optInt("distanceMeters", 0), lat, lng))
+                }
+            }
+            return ComputedDirections(
+                polyline, meters, kotlin.math.ceil(seconds / 60).toInt().coerceAtLeast(1),
+                steps.firstOrNull()?.instruction, steps
+            )
         }
 
         /** Decodes a Google Maps encoded polyline string into LatLng points. */

@@ -1,11 +1,11 @@
-## RiderVoice v0.0.3.42 Release Notes
+## RiderVoice v0.0.3.43 Release Notes
 
 | Attribute | Value |
 | :--- | :--- |
-| **Version Name** | `0.0.3.42` |
-| **Version Code** | `3042` |
-| **Release Tag** | `v0.0.3.42` |
-| **Download APK** | `Rider_APP-v0.0.3.42.apk` |
+| **Version Name** | `0.0.3.43` |
+| **Version Code** | `3043` |
+| **Release Tag** | `v0.0.3.43` |
+| **Download APK** | `Rider_APP-v0.0.3.43.apk` |
 
 ### Split sync and notifications
 
@@ -23,6 +23,7 @@
 
 - The app checks for a stable voice connection before switching back online, reduces repeated announcements and retries interrupted handoffs.
 - Offline voice can recover from microphone read failures while the microphone is enabled.
+- Bluetooth route changes resume after speech or push-to-talk ends, even if the headset changes during a call.
 
 ## RiderVoice v0.0.3.41 Release Notes
 

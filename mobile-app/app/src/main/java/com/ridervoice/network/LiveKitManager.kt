@@ -890,6 +890,8 @@ class LiveKitManager @Inject constructor(
         }
 
         if (newOptions == lastOptions) {
+            // A transient headset route may disappear before the rider finishes speaking.
+            pendingRouteDevice = null
             currentTrack.enabled = voiceGateOpen && !userMuted && !_deafened.value
             _isMicEnabled.value = currentTrack.enabled
             return
@@ -918,15 +920,18 @@ class LiveKitManager @Inject constructor(
         if (pendingRouteDevice == null || pendingRouteRepublishJob?.isActive == true) return
         pendingRouteRepublishJob = scope.launch {
             while (isActive) {
-                val targetDevice = pendingRouteDevice ?: break
+                if (pendingRouteDevice == null) break
                 val remaining = 3000L - (System.currentTimeMillis() - lastPublishTime)
                 if (remaining > 0L) {
                     delay(remaining)
                     continue
                 }
                 if (isPttPressed || voiceGateOpen) {
-                    txGateBusy.value = true
-                    txGateBusy.first { !it }
+                    // Only VOX and PTT writers own the gate. Writing true here can overwrite a
+                    // simultaneous close and strand the headset change until the next utterance.
+                    withTimeoutOrNull(500L) {
+                        txGateBusy.first { !it && !isPttPressed && !voiceGateOpen }
+                    }
                     continue
                 }
                 val finalDevice = pendingRouteDevice ?: break

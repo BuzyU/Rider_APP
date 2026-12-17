@@ -1,4 +1,4 @@
-name: One-time Android 13+ migration from 3036 to 3038
+name: Test one-time Android 13 migration from 3036 to 3038
 on:
   push:
     branches: [ota-migration-v36-to-v38]
@@ -6,112 +6,23 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  sign:
-    if: github.repository == 'BuzyU/Rider_APP' && github.ref == 'refs/heads/ota-migration-v36-to-v38'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      OLD_CERT: 5135015f0c926a50b4605c1ac65250a87c63509aee92daa46a2d2ea0cf377f46
-      RELEASE_CERT: aecd65c2207ca278da8998a9b1f8d8056b4b1879caa5f1714751f11a8f054cf6
-      FILE: RiderVoice-3036-to-3038-Android13plus.apk
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: e833fc8dc5089892d83dbf6f5d8be81906de6d1f
-          persist-credentials: false
-          sparse-checkout: mobile-app/app/signing
-      - name: Verify exact published APK and historical certificate
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o original.apk https://github.com/BuzyU/Rider_APP/releases/download/v0.0.3.38/Rider_APP-v0.0.3.38.apk
-          echo 'd47d6fb8cea32ce9dd3fc74c3f4d5f528e32961beda98ca1888cc4e4115e466b  original.apk' | sha256sum -c -
-          echo 'd6b1b9d7647e76f1f7ec1f781364175f89d4caa515851204863efaa8e069705e  mobile-app/app/signing/debug-fallback.keystore' | sha256sum -c -
-          apksigner verify --print-certs original.apk > original.certs
-          grep -Fx "Signer #1 certificate SHA-256 digest: $RELEASE_CERT" original.certs
-          aapt2 dump badging original.apk > original.manifest
-          grep -F "package: name='com.ridervoice' versionCode='3038' versionName='0.0.3.38'" original.manifest
-
-      - name: Sign only the verified 3038 payload with production key and Android rotation proof
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          umask 077
-          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
-          key="$(mktemp "$RUNNER_TEMP/migration.XXXXXXXX")"
-          trap 'shred -u "$key"' EXIT
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$key"
-          unset KEYSTORE_BASE64
-          fingerprint="$(keytool -exportcert -keystore "$key" -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)"
-          test "$fingerprint" = "$RELEASE_CERT"
-          production=(--ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD)
-          # The legacy key signs only the handoff. No legacy rollback, shared UID, permissions or auth.
-          apksigner rotate --out migration.lineage \
-            --old-signer --ks mobile-app/app/signing/debug-fallback.keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
-            --set-installed-data true --set-rollback false --set-shared-uid false --set-permission false --set-auth false \
-            --new-signer "${production[@]}"
-          apksigner sign --min-sdk-version 28 --rotation-min-sdk-version 28 \
-            --v1-signing-enabled false --v2-signing-enabled false --v3-signing-enabled true --v4-signing-enabled false \
-            --lineage migration.lineage "${production[@]}" --out "$FILE" original.apk
-
-      - name: Verify signer, proof, capabilities and unchanged APK contents
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
-          apksigner verify --min-sdk-version 33 --verbose --print-certs "$FILE" > signed.certs
-          grep -Fx 'Number of signers: 1' signed.certs
-          grep -Fx "Signer #1 certificate SHA-256 digest: $RELEASE_CERT" signed.certs
-          grep -Fx 'Verified using v3 scheme (APK Signature Scheme v3): true' signed.certs
-          apksigner lineage --in "$FILE" --print-certs > history.txt
-          grep -Fx "Signer #1 in lineage certificate SHA-256 digest: $OLD_CERT" history.txt
-          grep -Fx "Signer #2 in lineage certificate SHA-256 digest: $RELEASE_CERT" history.txt
-          test "$(grep -c 'in lineage certificate SHA-256 digest:' history.txt)" = 2
-          sed '/Signer #2 in lineage/,$d' history.txt > legacy.txt
-          grep -Fx 'Has installed data capability: true' legacy.txt
-          test "$(grep -c 'capability *: false' legacy.txt)" = 4
-          python3 - <<'PY'
-          import os, zipfile
-          with zipfile.ZipFile('original.apk') as src, zipfile.ZipFile(os.environ['FILE']) as dst:
-              assert sorted(src.namelist()) == sorted(dst.namelist())
-              assert len(dst.namelist()) == len(set(dst.namelist()))
-              for name in src.namelist():
-                  assert src.read(name) == dst.read(name), name
-          PY
-          sha256sum "$FILE" | tee "$FILE.sha256" >> "$GITHUB_STEP_SUMMARY"
-          cat "$FILE.sha256"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: RiderVoice-3036-to-3038-Android13plus
-          path: |
-            RiderVoice-3036-to-3038-Android13plus.apk
-            RiderVoice-3036-to-3038-Android13plus.apk.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
   verify-upgrade:
-    needs: sign
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           name: RiderVoice-3036-to-3038-Android13plus
+          github-token: ${{ github.token }}
+          run-id: 50033022336
       - name: Test update on a fresh Android 13 virtual phone without uninstalling
         shell: bash
         run: |
           set -euo pipefail
-          sha256sum -c RiderVoice-3036-to-3038-Android13plus.apk.sha256
+          echo '8e3d3305861f16ec77dbdc39e6a6641d6d92b16332983a4a478f673e24047e9a  RiderVoice-3036-to-3038-Android13plus.apk' | sha256sum -c -
           for version in 36 38; do
             curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$version.apk" "https://github.com/BuzyU/Rider_APP/releases/download/v0.0.3.$version/Rider_APP-v0.0.3.$version.apk"
           done
@@ -120,7 +31,13 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo chown "$(id -u)" /dev/kvm
           sdkmanager --install "emulator" "system-images;android-33;google_apis;x86_64" > sdk.log || { tail sdk.log; exit 1; }
-          echo no | avdmanager create avd -n ota33 -k "system-images;android-33;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n ota33 -p "$ANDROID_AVD_HOME/ota33.avd" -k "system-images;android-33;google_apis;x86_64" -d pixel_6
+          test -s "$ANDROID_AVD_HOME/ota33.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-33\n' "$ANDROID_AVD_HOME/ota33.avd" > "$ANDROID_AVD_HOME/ota33.ini"
+          emulator -list-avds
+          adb start-server
           emulator -avd ota33 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -cores 2 > emulator.log 2>&1 &
           trap 'adb emu kill || true' EXIT
           timeout 180 adb wait-for-device || { tail -50 emulator.log; exit 1; }
@@ -128,6 +45,7 @@ jobs:
             if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
             sleep 2
           done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 || { tail -60 emulator.log; exit 1; }
           adb shell getprop ro.product.cpu.abilist
           adb shell getprop ro.build.version.sdk
           pkg=com.ridervoice

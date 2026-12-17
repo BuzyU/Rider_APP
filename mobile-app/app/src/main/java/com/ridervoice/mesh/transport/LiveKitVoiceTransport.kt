@@ -37,6 +37,7 @@ class LiveKitManagerPort(
         get() = (voxRunningCheck?.invoke() ?: (m.connectionState.value == ConnectionState.CONNECTED)) && !voxStoppedByUs
 
     override val connectionState: StateFlow<ConnectionState> get() = m.connectionState
+    override val isTransmitting: Boolean get() = m.isMicEnabled.value
     override val activeSpeaker: StateFlow<String?> get() = m.activeSpeaker
     override val participants: StateFlow<List<Participant>> get() = m.participants
     override val isUserMuted: StateFlow<Boolean> get() = m.isUserMuted
@@ -77,7 +78,7 @@ class LiveKitVoiceTransport(
     private val gateAllowed: () -> Boolean = { OfflineMeshGate.isOfflineAllowed() },
     private val settingsFlow: StateFlow<MeshSettingsSnapshot>? = null,
     dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
-    private val openMicPreferred: () -> Boolean = { false }
+    private val openMicPreferred: (() -> Boolean)? = null
 ) : VoiceTransport {
 
     constructor(
@@ -90,7 +91,7 @@ class LiveKitVoiceTransport(
         gateAllowed: () -> Boolean = { OfflineMeshGate.isOfflineAllowed() },
         settingsFlow: StateFlow<MeshSettingsSnapshot>? = OfflineMeshGate.settingsFlow,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
-        openMicPreferred: () -> Boolean = { false }
+        openMicPreferred: (() -> Boolean)? = null
     ) : this(
         LiveKitManagerPort(liveKitManager, voxStopper, voxRestarter, voxRunningCheck),
         audioOwnershipArbiter,
@@ -139,10 +140,14 @@ class LiveKitVoiceTransport(
     @Volatile var pausedByCoordinator: Boolean = false
         private set
 
-    fun hadMicWantedBeforeLoss(): Boolean =
-        _micState.value == MicState.ON ||
+    fun hadMicWantedBeforeLoss(): Boolean {
+        // Unmuted is the normal idle state for push-to-talk. It is not a request to start
+        // a continuous transmission when a phone loses connectivity.
+        if (openMicPreferred?.invoke() == false) return liveKitPort.isTransmitting
+        return _micState.value == MicState.ON ||
             explicitUserMicEnabled == true ||
             (micToggleWasOnWhileConnected && !liveKitPort.isUserMuted.value && explicitUserMicEnabled != false)
+    }
 
     fun hadUserMutedBeforeLoss(): Boolean =
         if (pausedByCoordinator) {
@@ -165,10 +170,7 @@ class LiveKitVoiceTransport(
     }
 
     fun hadVoxActiveBeforeLoss(): Boolean =
-        isVoxRunning ||
-            savedVoxRunningBeforePause ||
-            voxWasActiveWhileConnected ||
-            (openMicPreferred() && !liveKitPort.isUserMuted.value && explicitUserMicEnabled != false)
+        openMicPreferred?.invoke() ?: (isVoxRunning || savedVoxRunningBeforePause || voxWasActiveWhileConnected)
 
     init {
         if (settingsFlow != null) {
@@ -333,7 +335,7 @@ class LiveKitVoiceTransport(
         // Order: record state -> stopVox -> setDeafened(true) -> setUserMuted(true)
         savedUserMutedBeforePause = explicitUserMicEnabled?.let { !it } ?: liveKitPort.isUserMuted.value
         savedDeafenedBeforePause = liveKitPort.deafened.value
-        savedVoxRunningBeforePause = liveKitPort.isVoxRunning
+        savedVoxRunningBeforePause = hadVoxActiveBeforeLoss()
         explicitMicOverrideWhilePaused = null
         pausedByCoordinator = true
         _micState.value = MicState.MUTED
@@ -423,7 +425,7 @@ class LiveKitVoiceTransport(
             if (!pausedByCoordinator) {
                 savedUserMutedBeforePause = explicitUserMicEnabled?.let { !it } ?: liveKitPort.isUserMuted.value
                 savedDeafenedBeforePause = liveKitPort.deafened.value
-                savedVoxRunningBeforePause = liveKitPort.isVoxRunning
+                savedVoxRunningBeforePause = hadVoxActiveBeforeLoss()
             }
             pausedByCoordinator = true
             liveKitPort.setSilentProbeMode(true)

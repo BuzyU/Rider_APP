@@ -12,6 +12,7 @@ interface LiveKitPort {
     val isUserMuted: StateFlow<Boolean> get() = MutableStateFlow(false)
     val deafened: StateFlow<Boolean> get() = MutableStateFlow(false)
     val isVoxRunning: Boolean get() = false
+    val isTransmitting: Boolean get() = false
 
     suspend fun connect(url: String, roomId: String, tokenProvider: suspend () -> String, expectedLkRoomName: String?)
     fun disconnect()

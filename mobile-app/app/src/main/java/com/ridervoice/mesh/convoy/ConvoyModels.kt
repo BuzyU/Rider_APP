@@ -55,7 +55,7 @@ class ConvoyMembershipSnapshot private constructor(
         other is ConvoyMembershipSnapshot &&
             sessionId == other.sessionId &&
             members == other.members &&
-            rosterHash.contentEquals(other.rosterHash)
+            rosterHash.contentEquals(other.rosterHash) && rosterHash8.contentEquals(other.rosterHash8)
 
     override fun hashCode(): Int = 31 * sessionId.hashCode() + rosterHash.contentHashCode()
 

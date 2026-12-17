@@ -1,3 +1,22 @@
+## RiderVoice v0.0.3.44 Release Notes
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.44` |
+| **Version Code** | `3044` |
+| **Release Tag** | `v0.0.3.44` |
+| **Download APK** | `Rider_APP-v0.0.3.44.apk` |
+
+### Group intercom
+
+- Phones refresh the ride roster after late joins and relay switch decisions before audio changes. Offline groups support up to six riders.
+- The intercom carries your voice activation and mute choices through a switch. Speaker alerts are less likely to open the mic.
+
+### Voice and maps
+
+- Newer alerts replace outdated ones in the speech queue. Test the selected voice in Settings and install Hindi or Marathi voice data for offline use. English or a chime is used if a voice is missing.
+- The map filters delayed GPS packets, sudden impossible jumps and small movements while stopped. Repeated packets no longer refresh an old position.
+
 ## RiderVoice v0.0.3.43 Release Notes
 
 | Attribute | Value |

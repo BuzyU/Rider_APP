@@ -80,6 +80,25 @@ class DualEngineHandoffWp15Test {
     }
 
     @Test
+    fun handoffUsesCurrentVoxPreferenceAndIdlePttNeverOpensTheMic() = runBlocking {
+        var enabled = true
+        val port = FakeLkPort()
+        val transport = LiveKitVoiceTransport(port, AudioOwnershipArbiter(),
+            dispatcher = Dispatchers.Unconfined, openMicPreferred = { enabled })
+        try {
+            port.setUserMuted(true)
+            port.disconnect()
+            assertTrue(transport.hadVoxActiveBeforeLoss())
+            port.setUserMuted(false)
+            enabled = false
+            assertFalse(transport.hadVoxActiveBeforeLoss())
+            assertFalse(transport.hadMicWantedBeforeLoss())
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
     fun secondFallbackWhilePaused_preservesUserDeafenedFalse() = runBlocking {
         val arbiter = AudioOwnershipArbiter()
         val lkPort = FakeLkPort()

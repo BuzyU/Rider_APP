@@ -59,12 +59,21 @@ class LocationService @Inject constructor(
             if (!_isTracking.value) return
             val previous = _currentLocation.value
             val now = android.os.SystemClock.elapsedRealtimeNanos()
-            val loc = result.locations.asReversed().firstOrNull { fix ->
+            val candidate = result.locations.asReversed().firstOrNull { fix ->
                 fix.hasAccuracy() && fix.latitude in -90.0..90.0 && fix.longitude in -180.0..180.0 &&
                     LocationPolicy.acceptsFix((now - fix.elapsedRealtimeNanos) / 1_000_000, fix.accuracy,
                         previous?.let { (fix.elapsedRealtimeNanos - it.elapsedRealtimeNanos) / 1_000_000 },
                         previous?.distanceTo(fix) ?: 0f, previous?.accuracy ?: 0f)
             } ?: return
+            // Keep the latest fix time and accuracy while suppressing stationary GPS jitter.
+            val loc = if (previous != null && previous.hasSpeed() && candidate.hasSpeed() &&
+                previous.speed < 0.7f && candidate.speed < 0.7f &&
+                previous.distanceTo(candidate) <= minOf(12f, maxOf(previous.accuracy, candidate.accuracy))) {
+                Location(candidate).apply {
+                    latitude = previous.latitude
+                    longitude = previous.longitude
+                }
+            } else candidate
             com.ridervoice.diagnostics.PowerProbe.recordGpsFix()
             _currentLocation.value = loc
             maybeUpdateInterval(loc)

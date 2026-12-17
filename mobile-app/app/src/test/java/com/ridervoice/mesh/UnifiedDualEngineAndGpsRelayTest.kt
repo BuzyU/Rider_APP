@@ -113,6 +113,27 @@ class UnifiedDualEngineAndGpsRelayTest {
     }
 
     @Test
+    fun staleDuplicatesAndJumpsDoNotReplaceOrExtendPeerPositions() {
+        var now = 500_000L
+        val bridge = MeshPositionBridge(clock = { now })
+        val fix = PositionFix("peer", 500, 19_080_000, 72_880_000, 30)
+        bridge.recordRemotePosition(fix)
+        now += 2_000
+        bridge.recordRemotePosition(fix.copy(timestampSec = 499))
+        bridge.recordRemotePosition(fix.copy(timestampSec = 501, latE6 = 20_080_000))
+        bridge.recordRemotePosition(fix.copy(timestampSec = 502, accuracyDecimeters = 600))
+        bridge.recordRemotePosition(fix.copy(timestampSec = 900))
+        assertEquals(fix, bridge.snapshotPositions(null)["peer"])
+        now += 27_000
+        bridge.recordRemotePosition(fix)
+        now += 2_000
+        assertTrue(bridge.snapshotPositions(null).isEmpty())
+        val fresh = fix.copy(timestampSec = 531, latE6 = 19_100_000)
+        bridge.recordRemotePosition(fresh)
+        assertEquals(fresh, bridge.snapshotPositions(null)["peer"])
+    }
+
+    @Test
     fun meshPositionBridge_feedsPushedLocalGpsAndPublishesRemoteLocationsFlow() {
         var now = 500_000L
         val bridge = MeshPositionBridge(clock = { now })

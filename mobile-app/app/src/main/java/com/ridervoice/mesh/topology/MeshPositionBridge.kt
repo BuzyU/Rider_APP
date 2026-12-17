@@ -9,6 +9,7 @@ import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import com.ridervoice.mesh.MeshConfig
 import com.ridervoice.models.RiderLocation
+import com.ridervoice.services.LocationPolicy
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,7 +94,8 @@ class MeshPositionBridge(
 
     fun updateLocalLocation(location: Location) {
         val now = clock()
-        if (location.time > 0L && (now - location.time) > maxAgeMs) return
+        if (location.time !in (now - maxAgeMs)..(now + 5_000L) ||
+            location.latitude !in -90.0..90.0 || location.longitude !in -180.0..180.0) return
         val accDeci = if (location.hasAccuracy()) {
             (location.accuracy * 10f).roundToInt().coerceIn(0, PositionFix.UNKNOWN_ACCURACY_DECIMETERS - 1)
         } else {
@@ -104,7 +106,7 @@ class MeshPositionBridge(
         val headingDeci = if (location.hasBearing()) {
             (((location.bearing % 360f) + 360f) % 360f * 10f).roundToInt().coerceIn(0, 3600)
         } else 0
-        val fixTimeMs = location.time.takeIf { it > 0L } ?: now
+        val fixTimeMs = location.time
         val tsSec = (fixTimeMs / 1000L).toInt()
         val fix = PositionFix(
             memberId = "",
@@ -118,25 +120,24 @@ class MeshPositionBridge(
         pushedLocalFix = fix to fixTimeMs
     }
 
+    @Synchronized
     fun seedOnlineRemoteLocations(locations: Map<String, RiderLocation>) {
         if (locations.isEmpty()) return
         val now = clock()
         var updated = false
         for ((riderId, loc) in locations) {
             if (riderId.isBlank()) continue
-            if (loc.timestamp > 0L && (now - loc.timestamp) > maxAgeMs) continue
-            val existing = remotePositions[riderId]
-            if (existing != null && existing.second >= loc.timestamp) continue
+            if (!LocationPolicy.acceptsRemote(loc, _remoteLocations.value[riderId], now, maxAgeMs)) continue
             val fix = PositionFix(
                 memberId = riderId,
-                timestampSec = ((loc.timestamp.takeIf { it > 0L } ?: now) / 1000L).toInt(),
+                timestampSec = (loc.timestamp / 1000L).toInt(),
                 latE6 = (loc.lat * 1_000_000.0).roundToInt(),
                 lonE6 = (loc.lng * 1_000_000.0).roundToInt(),
                 accuracyDecimeters = 50,
                 speedCms = ((loc.speed ?: 0f) * 100f).roundToInt().coerceIn(0, 0xFFFF),
                 headingDeciDeg = ((((loc.heading ?: 0f) % 360f) + 360f) % 360f * 10f).roundToInt().coerceIn(0, 3600)
             )
-            remotePositions[riderId] = fix to (loc.timestamp.takeIf { it > 0L } ?: now)
+            remotePositions[riderId] = fix to loc.timestamp
             updated = true
         }
         if (updated) publishRemoteLocations(now)
@@ -160,16 +161,21 @@ class MeshPositionBridge(
                 lng = fix.lonDeg,
                 speed = fix.speedMps,
                 heading = fix.headingDeg,
-                timestamp = fix.timestampSec.toLong() * 1000L
+                timestamp = pair.second
             )
         }
         _remoteLocations.value = map
     }
 
+    @Synchronized
     fun recordRemotePosition(fix: PositionFix) {
         if (fix.memberId.isBlank()) return
         val now = clock()
-        remotePositions[fix.memberId] = fix to now
+        if (fix.accuracyDecimeters < 0 || !fix.isAccurate()) return
+        val sample = RiderLocation(fix.memberId, fix.latDeg, fix.lonDeg, fix.speedMps,
+            fix.headingDeg, fix.timestampSec.toLong() * 1000L)
+        if (!LocationPolicy.acceptsRemote(sample, _remoteLocations.value[fix.memberId], now, maxAgeMs)) return
+        remotePositions[fix.memberId] = fix to sample.timestamp
         publishRemoteLocations(now)
     }
 
@@ -189,6 +195,7 @@ class MeshPositionBridge(
         return MeshControlExtension.encodeRichPosition(fix)
     }
 
+    @Synchronized
     fun snapshotPositions(localMemberId: String?): Map<String, PositionFix> {
         val now = clock()
         publishRemoteLocations(now)
@@ -204,6 +211,7 @@ class MeshPositionBridge(
         return result
     }
 
+    @Synchronized
     fun clear() {
         remotePositions.clear()
         pushedLocalFix = null

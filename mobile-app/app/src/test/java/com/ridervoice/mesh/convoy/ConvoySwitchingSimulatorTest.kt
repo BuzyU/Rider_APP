@@ -394,6 +394,33 @@ class ConvoySwitchingSimulatorTest {
     }
 
     @Test
+    fun extendedChainsRecoverAfterLastRiderLosesTheNetwork() {
+        for (count in 5..6) {
+            val ids = (1..count).map { "n$it" }
+            val snap = ConvoyMembershipSnapshot.create(UUID.randomUUID(), ids.map { ConvoyMember(it, MemberRole.MESH_PARTICIPANT) })
+            val net = VirtualConvoyNetwork(seed = count.toLong())
+            val nodes = ids.mapIndexed { idx, id ->
+                SimNode(id, snap, { net.nowMs }, incarnation = 800L + idx).also { net.nodes[id] = it }
+            }
+            net.connectChain(ids)
+            net.runMs(8000)
+            val last = nodes.last()
+            last.netLost = true
+            last.totalLossConfirmed = true
+            last.lkReadiness = LiveKitReadiness.FAILED
+            last.recoveryStable = false
+            net.runMs(10000)
+            assertTrue("offline chain of $count", nodes.all { it.actualOwner == "OFFLINE_MESH" })
+            last.netLost = false
+            last.totalLossConfirmed = false
+            last.lkReadiness = LiveKitReadiness.READY
+            last.recoveryStable = true
+            net.runMs(45000)
+            assertTrue("online chain of $count", nodes.all { it.actualOwner == "LIVEKIT" })
+        }
+    }
+
+    @Test
     fun fourNodeChain_multiHopReadinessPropagation_convergesAcrossRelays() {
         val sid = UUID.randomUUID()
         val ids = listOf("n1", "n2", "n3", "n4")

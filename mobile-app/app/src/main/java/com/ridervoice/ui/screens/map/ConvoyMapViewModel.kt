@@ -16,6 +16,7 @@ import com.ridervoice.engine.OfflineRoomEnginePort
 import com.ridervoice.models.ConvoyRoute
 import com.ridervoice.models.Participant
 import com.ridervoice.models.RiderLocation
+import com.ridervoice.services.LocationPolicy
 import com.ridervoice.navigation.GeoPoint
 import com.ridervoice.navigation.GooglePlacesRouteService
 import com.ridervoice.navigation.RouteLegSnapshot
@@ -409,13 +410,9 @@ class ConvoyMapViewModel private constructor(
                 val now = nowMsProvider()
                 latest.mapNotNull { (id, fix) ->
                     val previous = last[id]
-                    val selected = when {
-                        fix.lat !in -90.0..90.0 || fix.lng !in -180.0..180.0 -> previous
-                        previous != null && fix.timestamp < previous.timestamp &&
-                            previous.timestamp in (now - RECENT_LOCATION_THRESHOLD_MS)..now -> previous
-                        fix.timestamp > now + RECENT_LOCATION_THRESHOLD_MS -> fix.copy(timestamp = now)
-                        else -> fix
-                    }
+                    val selected = if (LocationPolicy.acceptsRemote(fix, previous, now, RECENT_LOCATION_THRESHOLD_MS)) {
+                        fix
+                    } else previous?.takeIf { it.timestamp in (now - RECENT_LOCATION_THRESHOLD_MS)..(now + 5_000L) }
                     selected?.let { id to it }
                 }.toMap()
             },

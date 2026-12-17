@@ -89,6 +89,29 @@ class LiveKitRouteRepublishContractTest {
     }
 
     @Test
+    fun deferredRouteRechecksBothInputsEvenIfTheGateSignalIsStale() {
+        val manager = LiveKitManager(mockk<Context>(relaxed = true), mockk<AudioDeviceRouter>(relaxed = true),
+            mockk<VoxEngine>(relaxed = true), mockk<ApiService>(relaxed = true),
+            mockk<ActiveRideRepository>(relaxed = true), AppEvents())
+        setField(manager, "localAudioTrack", mockk<LocalAudioTrack>(relaxed = true))
+        setField(manager, "lastPublishTime", System.currentTimeMillis() - 5000L)
+        manager.onPttPressed(true)
+        manager.onVoiceGate(true)
+        manager.applyRouteOptions(AudioDevice.BluetoothSco("Headset"))
+        manager.onVoiceGate(false)
+        // A closed voice gate alone must never interrupt a push-to-talk transmission.
+        Thread.sleep(650L)
+        assertEquals(0L, RvLog.routeRepublishCount.get())
+        // Reproduce the lost wakeup with the inputs closed but the notification still busy.
+        setField(manager, "isPttPressed", false)
+        val deadline = System.currentTimeMillis() + 3000L
+        while (RvLog.routeRepublishCount.get() == 0L && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20L)
+        }
+        assertEquals(1L, RvLog.routeRepublishCount.get())
+    }
+
+    @Test
     fun routeChangeWithin3sCooldown_isNotSilentlyDropped() {
         val context = mockk<Context>(relaxed = true)
         val audioDeviceRouter = mockk<AudioDeviceRouter>(relaxed = true)

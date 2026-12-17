@@ -173,6 +173,7 @@ class ExpensesViewModel @Inject constructor(
                     check(response.isSuccessful && auth.currentUser?.uid == uid)
                     val result = batch.merge(requireNotNull(response.body()).toString(),
                         context.getString(R.string.split_copy))
+                    if (liveOnly) check(result.known.keys.all { it in batch.livePending })
                     val merged = if (liveOnly) ledger.acceptBatch(result) else result
                     requireNotNull(store).writeLedger(merged)
                     merged

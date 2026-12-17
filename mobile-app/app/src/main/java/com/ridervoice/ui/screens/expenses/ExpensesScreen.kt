@@ -62,7 +62,7 @@ internal fun ExpensesScreen(onBack: () -> Unit, onReplay: (String) -> Unit, mode
         } else {
             ExpensesContent(trips, model.displayName, model.friends.keys.toList(), model.saving || model.syncing, onBack,
                 model.ride, onReplay, model.syncing, model.syncMessage, model::sync,
-                model.shared, model.friends, model.sharedFailed, model::save)
+                model.shared, model.friends, model.sharedFailed, model::refreshShared, model::save)
         }
         if (model.saveFailed) {
             AlertDialog(onDismissRequest = model::dismissError,
@@ -91,6 +91,7 @@ internal fun ExpensesContent(
     shared: List<Trip> = emptyList(),
     friends: Map<String, String> = emptyMap(),
     sharedFailed: Boolean = false,
+    refreshShared: () -> Unit = {},
     save: (List<Trip>, () -> Unit) -> Unit
 ) {
     val linked = ride?.let { session -> trips.firstOrNull { it.rideId == session.id } }
@@ -149,10 +150,10 @@ internal fun ExpensesContent(
         }
         if (saving || syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (page == Page.GROUP && trip?.live == true && syncMessage == R.string.split_sync_error) {
-            TextButton(onClick = sync, enabled = !syncing) { Text(stringResource(syncMessage), color = Brick) }
+            Text(stringResource(syncMessage), Modifier.padding(horizontal = 18.dp), color = Brick)
         }
         if (sharedFailed && (page == Page.GROUPS || trip?.sharedWithMe == true)) {
-            TextButton(onClick = sync, enabled = !syncing) { Text(stringResource(R.string.split_unavailable), color = Brick) }
+            TextButton(onClick = refreshShared, enabled = !syncing) { Text(stringResource(R.string.split_unavailable), color = Brick) }
         }
         when {
             page == Page.ROSTER -> RosterForm(trip, displayName, suggestions, saving,

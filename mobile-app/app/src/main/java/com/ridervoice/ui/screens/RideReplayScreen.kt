@@ -42,7 +42,6 @@ import com.ridervoice.ui.components.UiLoadState
 import com.ridervoice.ui.theme.*
 import kotlinx.coroutines.delay
 import java.util.Date
-import java.util.Locale
 import kotlin.math.*
 import com.ridervoice.ui.theme.RvDateFormat
 import com.ridervoice.ui.theme.rememberAppLocale
@@ -474,7 +473,9 @@ fun RideReplayScreen(
                     UiLoadState.Empty(
                         title = if (waypoints.size == 1) stringResource(R.string.replay_gps_points_badge, 1)
                             else stringResource(R.string.replay_no_gps_title),
-                        body = waypoints.singleOrNull()?.let { String.format(Locale.US, "%.5f, %.5f", it.lat, it.lng) }
+                        body = waypoints.singleOrNull()?.let {
+                            "${RvDateFormat.formatDecimal(it.lat, 5, appLocale)}, ${RvDateFormat.formatDecimal(it.lng, 5, appLocale)}"
+                        }
                             ?: stringResource(R.string.replay_no_gps_desc),
                         icon = RvIcons.Route
                     )

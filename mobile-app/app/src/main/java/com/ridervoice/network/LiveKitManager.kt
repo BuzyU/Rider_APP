@@ -219,6 +219,7 @@ class LiveKitManager @Inject constructor(
 
     fun promoteFromSilentProbeToAudio() {
         silentProbeMode = false
+        reconcilePresence()
         if (_connectionState.value != ConnectionState.CONNECTED) return
         val sessionId = currentSessionId
         promoteJob?.cancel()
@@ -379,6 +380,7 @@ class LiveKitManager @Inject constructor(
         reconnectJob?.cancel()
         val sessionId = sessionCounter.incrementAndGet()
         currentSessionId = sessionId
+        riderPresence.reset()
         currentRoomId = roomId
         this.expectedLkRoomName = expectedLkRoomName?.takeIf { it.isNotBlank() }
             ?: activeRideRepository.state.value?.takeIf { it.roomId == roomId }?.lkRoomName?.takeIf { it.isNotBlank() }
@@ -555,7 +557,9 @@ class LiveKitManager @Inject constructor(
                 return
             }
             room = newRoom
-            eventsJob = scope.launch { newRoom.events.collect { event -> handleEvent(event) } }
+            eventsJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                newRoom.events.collect { event -> handleEvent(event) }
+            }
 
             roomIdentityVerified = false
             // Connect with autoSubscribe = false (Prompt 4.D)
@@ -619,6 +623,7 @@ class LiveKitManager @Inject constructor(
             _connectionState.value = ConnectionState.CONNECTED
             reconnectAttempts = 0
             updateParticipantList()
+            reconcilePresence()
             if (!silentProbeMode) {
                 voiceAnnouncementManager?.warmUpCommonPhrases()
                 if (!announcedRideStarted) {
@@ -996,11 +1001,21 @@ class LiveKitManager @Inject constructor(
         }
     }
 
-    private fun announceRemoteRider(connected: Boolean, identity: String?, name: String?) {
+    private val riderPresence = RiderPresence()
+
+    @Synchronized
+    private fun reconcilePresence(joinedId: String? = null, name: String? = null, leftId: String? = null) {
         if (silentProbeMode || !roomIdentityVerified || _connectionState.value != ConnectionState.CONNECTED) return
-        voiceAnnouncementManager?.announceRiderPresence(
-            connected, identity?.let { "$currentSessionId:$it" }, name, _deafened.value
-        )
+        val remotes = room?.remoteParticipants?.values ?: return
+        val snapshot = remotes.mapNotNull { p -> p.identity?.value?.let { it to p.name } }.toMap().toMutableMap()
+        // SDK event delivery can race updates to remoteParticipants.
+        if (joinedId != null) snapshot[joinedId] = name ?: snapshot[joinedId]
+        if (leftId != null) snapshot.remove(leftId)
+        for (change in riderPresence.update(snapshot)) {
+            voiceAnnouncementManager?.announceRiderPresence(
+                change.connected, "$currentSessionId:${change.id}", change.name, _deafened.value
+            )
+        }
     }
 
     @VisibleForTesting
@@ -1018,7 +1033,7 @@ class LiveKitManager @Inject constructor(
                         ensureRemoteAudioTracksEnabled()
                     }
                 }
-                announceRemoteRider(true, event.participant.identity?.value, event.participant.name)
+                reconcilePresence(event.participant.identity?.value, event.participant.name)
             }
             is RoomEvent.ParticipantDisconnected -> {
                 updateParticipantList()
@@ -1030,7 +1045,7 @@ class LiveKitManager @Inject constructor(
                 if (disconnectedId != null) {
                     _remoteLocations.update { it - disconnectedId }
                 }
-                announceRemoteRider(false, disconnectedId, event.participant.name)
+                reconcilePresence(leftId = disconnectedId)
             }
             is RoomEvent.TrackSubscribed -> {
                 (event.track as? RemoteAudioTrack)?.let { remoteTrack ->
@@ -1043,6 +1058,7 @@ class LiveKitManager @Inject constructor(
                     }
                 }
                 updateParticipantList()
+                reconcilePresence()
             }
             is RoomEvent.TrackPublished -> {
                 val state = _connectionState.value
@@ -1070,6 +1086,8 @@ class LiveKitManager @Inject constructor(
             }
             is RoomEvent.Reconnected -> {
                 _connectionState.value = ConnectionState.CONNECTED
+                updateParticipantList()
+                reconcilePresence()
                 reconnectAttempts = 0
                 com.ridervoice.utils.RvLog.lk("state=CONNECTED room=$currentRoomId")
                 if (!silentProbeMode) {

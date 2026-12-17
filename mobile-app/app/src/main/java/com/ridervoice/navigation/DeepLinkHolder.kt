@@ -59,7 +59,7 @@ object DeepLinkHolder {
     fun isAllowedNavRoute(route: String?): Boolean {
         val clean = route?.trim() ?: return false
         if (clean.isEmpty() || clean.length > 256) return false
-        if (clean == Routes.INVITES_INBOX) return true
+        if (clean == Routes.INVITES_INBOX || clean == Routes.expensesPath()) return true
         val match = ALLOWED_LOBBY_ROUTE_REGEX.matchEntire(clean) ?: return false
         val pathSegment = match.groupValues[1]
         return isSafeLobbyPathSegment(pathSegment)

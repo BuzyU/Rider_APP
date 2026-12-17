@@ -51,7 +51,9 @@ internal class TripStore(directory: File, uid: String) {
 
 internal fun encodeTrips(trips: List<Trip>): String = JSONArray(trips.map { trip ->
     JSONObject().apply {
+        require(!trip.sharedWithMe)
         put("id", trip.id)
+        if (trip.live) put("memberIds", JSONArray(trip.memberIds))
         trip.rideId?.let { put("rideId", it) }
         put("name", trip.name)
         put("riders", JSONArray(trip.riders))
@@ -79,12 +81,15 @@ internal fun encodeTrips(trips: List<Trip>): String = JSONArray(trips.map { trip
     }
 }).toString()
 
-internal fun decodeTrips(json: String): List<Trip> = JSONArray(json).mapObjects { trip ->
+internal fun decodeTrips(json: String, shared: Boolean = false): List<Trip> = JSONArray(json).mapObjects { trip ->
     val riders = trip.getJSONArray("riders")
     Trip(
         name = trip.getString("name"),
         id = trip.getString("id"),
-        rideId = trip.optString("rideId").takeIf { it.isNotBlank() },
+        rideId = trip.optString("rideId").takeIf { !shared && it.isNotBlank() },
+        viewer = if (shared) trip.getInt("viewer").also { require(it > 0) } else 0,
+        sender = if (shared) trip.getString("sender") else null,
+        memberIds = trip.optJSONArray("memberIds")?.let { ids -> List(ids.length()) { ids.getString(it) } }.orEmpty(),
         riders = List(riders.length()) { riders.getString(it) },
         entries = trip.getJSONArray("entries").mapObjects { entry ->
             val amount = entry.getLong("amount")

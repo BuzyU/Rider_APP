@@ -1,10 +1,18 @@
 <resources>
     <string name="split_title">Split expenses</string>
     <string name="split_subtitle">Fuel, meals and other ride costs</string>
-    <string name="split_local">Changes stay on this device until you sync with your account.</string>
+    <string name="split_notification">%1$s updated a split. Tap to see your balance.</string>
+    <string name="split_from">Shared by %1$s · View only</string>
+    <string name="split_live">Shared with linked riders</string>
+    <string name="split_share_hint">Select a squad handle to share this group and its full expense history. Typed names stay unlinked.</string>
+    <string name="split_unlink">Stop sharing</string>
+    <string name="split_link">Link rider</string>
+    <string name="split_choose">Choose a handle for %1$s</string>
+    <string name="split_unavailable">Shared groups unavailable. Tap to retry.</string>
+    <string name="split_local">Private groups stay on this phone until you sync. Shared groups update automatically.</string>
     <string name="split_groups">Ride groups</string>
     <string name="split_sync">Sync my groups</string>
-    <string name="split_synced">Changes saved to your account. Share a summary to send the totals to other riders.</string>
+    <string name="split_synced">Groups synced to your account.</string>
     <string name="split_sync_error">Sync failed. Your groups are still on this device. Try again when connected.</string>
     <string name="split_copy">Local copy</string>
     <string name="split_conflict">A group changed elsewhere. Both versions are here. Check the local copy before syncing again.</string>

@@ -64,7 +64,8 @@ class JoinRoomViewModel @Inject constructor(
                     activeRideRepository.enterLobby(
                         roomId = body.roomId ?: body.roomName,
                         name = body.roomName,
-                        isHost = false
+                        isHost = false,
+                        joinCode = clean.takeIf { kind == "CODE" }
                     )
                     activeRideRepository.applyTokenPayload(
                         TokenPayload(

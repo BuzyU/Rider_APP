@@ -13,6 +13,28 @@ import org.junit.Test
 import java.util.Locale
 
 class VoiceAnnouncementManagerTest {
+    @Test
+    fun staticSpeechTracksCanReceiveTheirFirstWrite() {
+        val pending = android.media.AudioTrack.STATE_NO_STATIC_DATA
+        assertTrue(AndroidMeshAudioCuePlayer.canWriteTrack(pending, true))
+        assertFalse(AndroidMeshAudioCuePlayer.canWriteTrack(pending, false))
+        assertFalse(AndroidMeshAudioCuePlayer.canWriteTrack(android.media.AudioTrack.STATE_UNINITIALIZED, true))
+        assertTrue(AndroidMeshAudioCuePlayer.canWriteTrack(android.media.AudioTrack.STATE_INITIALIZED, false))
+    }
+
+
+    @Test
+    fun presenceKeepsNamesAcrossBlankUpdatesAndDetectsReconnectChanges() {
+        val presence = com.ridervoice.network.RiderPresence()
+        assertEquals("Piyush", presence.update(mapOf("u" to "Piyush")).single().name)
+        assertTrue(presence.update(mapOf("u" to "")).isEmpty())
+        val left = presence.update(emptyMap()).single()
+        assertFalse(left.connected)
+        assertEquals("Piyush", left.name)
+        assertTrue(presence.update(mapOf("u" to "Piyush")).single().connected)
+        presence.reset()
+        assertTrue(presence.update(emptyMap()).isEmpty())
+    }
 
     private data class PlayedCall(
         val priority: Int,

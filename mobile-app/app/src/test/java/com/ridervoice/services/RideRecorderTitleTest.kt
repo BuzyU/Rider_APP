@@ -40,7 +40,8 @@ class RideRecorderTitleTest {
             flow.value = sessions.values.toList()
         }
 
-        override suspend fun insertWaypoint(waypoint: RawWaypointEntity) {}
+        val fixes = mutableListOf<RawWaypointEntity>()
+        override suspend fun insertWaypoint(waypoint: RawWaypointEntity) { fixes.add(waypoint) }
         override suspend fun insertWaypoints(waypoints: List<RawWaypointEntity>) {}
         override suspend fun insertEvent(event: ConvoyEventEntity) {}
         override suspend fun getSessionById(sessionId: String): RideSessionEntity? = sessions[sessionId]
@@ -57,6 +58,35 @@ class RideRecorderTitleTest {
             flow.value = sessions.values.toList()
         }
         override suspend fun pruneOldSyncedSessions(cutoffTimestamp: Long): Int = 0
+    }
+
+    @Test
+    fun fastRejoinPreservesShortRideAndSeparatesGpsFixes() = runTest {
+        val dao = InMemoryRideDao()
+        val flow = MutableStateFlow<Location?>(null)
+        val service = mockk<LocationService>()
+        every { service.currentLocation } returns flow
+        fun point(lat: Double) = mockk<Location>(relaxed = true) {
+            every { latitude } returns lat
+            every { longitude } returns 73.8
+        }
+        val recorder = RideRecorder(dao, service, StandardTestDispatcher(testScheduler))
+        recorder.startRecording("A")
+        flow.value = point(18.50)
+        advanceUntilIdle()
+        assertEquals(1, dao.fixes.size)
+        flow.value = point(18.50008)
+        advanceUntilIdle()
+        recorder.stopRecording()
+        recorder.startRecording("B")
+        flow.value = point(18.60)
+        advanceUntilIdle()
+        recorder.stopRecording()
+        advanceUntilIdle()
+        val first = dao.sessions.values.first { it.roomName == "A" }
+        assertEquals(2, dao.fixes.count { it.sessionId == first.id })
+        assertEquals(1, dao.fixes.count { it.sessionId == recorder.lastSummary.value?.sessionId })
+        assertEquals("B", recorder.lastSummary.value?.roomName)
     }
 
     private val testRoomUuid = "9fb15f96-ba3e-4e30-ac23-5a1234567890"

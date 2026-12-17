@@ -725,7 +725,8 @@ class OfflineMeshVoiceTransport(
             val left = mutableListOf<Pair<String, String>>()
             synchronized(peerAnnounceLock) {
                 if (!peerPresenceSeeded) {
-                    // Seed initial active peers without flooding join announcements on session entry
+                    // The first snapshot can already contain the peer who just joined.
+                    currentOnline.forEach { (id, name) -> joined.add(id to name) }
                     announcedConnectedPeers.clear()
                     announcedConnectedPeers.putAll(currentOnline)
                     peerPresenceSeeded = true

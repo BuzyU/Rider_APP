@@ -57,6 +57,7 @@ class LocationService @Inject constructor(
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
+            if (!_isTracking.value) return
             val loc = result.lastLocation ?: return
             com.ridervoice.diagnostics.PowerProbe.recordGpsFix()
             _currentLocation.value = loc
@@ -89,6 +90,7 @@ class LocationService @Inject constructor(
 
     fun stopTracking() {
         _isTracking.value = false
+        _currentLocation.value = null
         stationaryStartTime = 0L
         fusedClient.removeLocationUpdates(locationCallback)
         handlerThread?.quitSafely()

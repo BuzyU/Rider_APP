@@ -248,6 +248,7 @@ open class VoiceForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             "ACTION_STOP_SERVICE" -> {
+                activeRideRepository.clear(ActiveRideRepository.ClearReason.LEFT)
                 liveKitManager.disconnect()
                 stopSelf()
                 return START_NOT_STICKY
@@ -296,6 +297,10 @@ open class VoiceForegroundService : Service() {
             }
         } else if (intent.action != "ACTION_STOP_SERVICE") {
             updateForegroundServiceTypeIfRunning()
+            // Permission can be granted after the LIVE state was emitted.
+            if (activeRideRepository.state.value?.phase == ActiveRideRepository.Phase.LIVE) {
+                locationService.startTracking()
+            }
         }
 
         return START_REDELIVER_INTENT

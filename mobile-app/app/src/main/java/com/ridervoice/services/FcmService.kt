@@ -27,6 +27,7 @@ import javax.inject.Inject
 class FcmService : FirebaseMessagingService() {
 
     @Inject lateinit var apiService: ApiService
+    @Inject lateinit var splitUpdates: com.ridervoice.expenses.SplitUpdates
     @Inject lateinit var activeRideRepository: com.ridervoice.state.ActiveRideRepository
     @Inject lateinit var squadSyncBus: com.ridervoice.data.repository.SquadSyncBus
     @Inject lateinit var inviteEventBus: com.ridervoice.invites.InviteEventBus
@@ -83,6 +84,7 @@ class FcmService : FirebaseMessagingService() {
         val type = data["type"] ?: return
 
         when (type) {
+            "SPLIT_UPDATED" -> splitUpdates.receive(data["recipient"], data["changeId"], data["actor"])
             "RIDE_INVITE" -> handleRideInvite(data)
             "INVITE_ACCEPTED" -> handleInviteAccepted(data)
             "CONVOY_ENDED" -> handleConvoyEnded(data)

@@ -137,6 +137,28 @@ describe('WP-04: joinAsMember real PostgreSQL integration', { timeout: 120000 },
         assert.ok(body.token, 'Expected LiveKit token in response')
     })
 
+    it('rejoins a voluntary departure without a code but never restores a removed rider or outsider', async () => {
+        const roomId = '22222222-2222-4222-8222-222222222222'
+        const rejoin = () => fetch(baseUrl + '/api/lobby/join', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'REJOIN', value: roomId })
+        })
+        currentUser = { uid: 'rider_accepted', name: 'Accepted Rider' }
+        const where = { roomId, inviteeId: currentUser.uid }
+        const left = await fetch(baseUrl + '/api/lobby/' + roomId + '/leave', { method: 'POST' })
+        assert.equal(left.status, 200)
+        assert.equal((await prisma.rideInvite.findFirst({ where })).status, 'LEFT')
+        const response = await rejoin()
+        assert.equal(response.status, 200)
+        assert.ok((await response.json()).token)
+        assert.equal((await prisma.rideInvite.findFirst({ where })).status, 'ACCEPTED')
+        await prisma.rideInvite.updateMany({ where, data: { status: 'REMOVED' } })
+        assert.equal((await rejoin()).status, 403)
+        assert.equal((await prisma.rideInvite.findFirst({ where })).status, 'REMOVED')
+        currentUser = { uid: 'rider_outsider', name: 'Outsider' }
+        assert.equal((await rejoin()).status, 403)
+    })
+
     it('non-member receives 403 NOT_A_MEMBER on POST /api/lobby/join kind=MEMBER', async () => {
         currentUser = { uid: 'rider_outsider', name: 'Outsider', email: 'outsider@test.com' }
         const res = await fetch(`${baseUrl}/api/lobby/join`, {

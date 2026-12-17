@@ -65,6 +65,8 @@ class InviteStreamClient private constructor(
         inviteEventBus: InviteEventBus
     ) : this(okHttpClient, inviteEventBus, null)
 
+    @Inject lateinit var splitUpdates: com.ridervoice.expenses.SplitUpdates
+
     private var lazyAnnouncementManager: dagger.Lazy<com.ridervoice.announcements.VoiceAnnouncementManager>? = null
     private var lazyLiveKitManager: dagger.Lazy<com.ridervoice.network.LiveKitManager>? = null
     private var lazyOfflinePort: dagger.Lazy<com.ridervoice.engine.OfflineRoomEnginePort>? = null
@@ -336,6 +338,12 @@ class InviteStreamClient private constructor(
     }
 
     internal fun dispatchSseFrame(eventName: String?, jsonData: String) {
+        if (eventName == "SPLIT_UPDATED") {
+            val data = runCatching { JSONObject(jsonData) }.getOrNull() ?: return
+            if (::splitUpdates.isInitialized) splitUpdates.receive(
+                data.optString("recipient"), data.optString("changeId"), data.optString("actor"))
+            return
+        }
         val parsed = parseSseEvent(eventName, jsonData) ?: return
         inviteEventBus.emit(parsed)
         if (parsed is InviteLiveEvent.InviteCreated) {

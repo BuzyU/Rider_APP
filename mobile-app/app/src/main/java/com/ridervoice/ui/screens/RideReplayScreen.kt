@@ -42,7 +42,6 @@ import com.ridervoice.ui.components.UiLoadState
 import com.ridervoice.ui.theme.*
 import kotlinx.coroutines.delay
 import java.util.Date
-import java.util.Locale
 import kotlin.math.*
 import com.ridervoice.ui.theme.RvDateFormat
 import com.ridervoice.ui.theme.rememberAppLocale
@@ -472,8 +471,12 @@ fun RideReplayScreen(
                     UiLoadState.Content(waypoints)
                 } else {
                     UiLoadState.Empty(
-                        title = stringResource(R.string.replay_no_gps_title),
-                        body = stringResource(R.string.replay_no_gps_desc),
+                        title = if (waypoints.size == 1) stringResource(R.string.replay_gps_points_badge, 1)
+                            else stringResource(R.string.replay_no_gps_title),
+                        body = waypoints.singleOrNull()?.let {
+                            "${RvDateFormat.formatDecimal(it.lat, 5, appLocale)}, ${RvDateFormat.formatDecimal(it.lng, 5, appLocale)}"
+                        }
+                            ?: stringResource(R.string.replay_no_gps_desc),
                         icon = RvIcons.Route
                     )
                 }
@@ -535,8 +538,10 @@ fun RideReplayScreen(
                                 val minLng = waypoints.minOf { it.lng }
                                 val maxLng = waypoints.maxOf { it.lng }
 
-                                val latSpan = (maxLat - minLat).coerceAtLeast(0.0005)
-                                val lngSpan = (maxLng - minLng).coerceAtLeast(0.0005)
+                                val latSpan = maxLat - minLat
+                                val lngSpan = maxLng - minLng
+                                val aspect = cos(Math.toRadians((maxLat + minLat) / 2)).coerceAtLeast(0.01)
+                                val scale = 0.84 * min(w / max(lngSpan * aspect, 1e-8), h / max(latSpan, 1e-8))
 
                                 val fullPath = Path()
                                 val activePath = Path()
@@ -545,8 +550,8 @@ fun RideReplayScreen(
                                 var activePt = Offset.Zero
 
                                 waypoints.forEachIndexed { index, wpt ->
-                                    val x = ((wpt.lng - minLng) / lngSpan * w).toFloat()
-                                    val y = (h - (wpt.lat - minLat) / latSpan * h).toFloat()
+                                    val x = (w / 2 + (wpt.lng - minLng - lngSpan / 2) * aspect * scale).toFloat()
+                                    val y = (h / 2 - (wpt.lat - minLat - latSpan / 2) * scale).toFloat()
                                     val pt = Offset(x, y)
                                     if (index == 0) {
                                         startPt = pt

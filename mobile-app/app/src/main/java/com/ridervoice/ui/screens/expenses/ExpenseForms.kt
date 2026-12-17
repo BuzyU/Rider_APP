@@ -28,29 +28,61 @@ import kotlin.math.abs
 @Composable
 internal fun RosterForm(
     trip: Trip?, displayName: String, suggestions: List<String>, saving: Boolean,
-    rideName: String?, save: (Trip) -> Unit
+    rideName: String?, friends: Map<String, String> = emptyMap(), save: (Trip) -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf(trip?.name ?: rideName.orEmpty().take(60)) }
     var me by rememberSaveable { mutableStateOf(trip?.riders?.first() ?: displayName.take(40)) }
+    var editedMe by rememberSaveable { mutableStateOf(false) }
     var others by rememberSaveable { mutableStateOf(trip?.riders?.drop(1).orEmpty()) }
+    var links by rememberSaveable { mutableStateOf(trip?.memberIds?.drop(1)?.takeIf { it.isNotEmpty() }
+        ?: List(others.size) { "" }) }
+    var linking by rememberSaveable { mutableIntStateOf(-1) }
     var draft by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(displayName) {
+        if (trip == null && !editedMe && displayName.startsWith("@")) me = displayName.take(40)
+    }
     val pending = draft.trim()
     val roster = listOf(me.trim()) + others + listOfNotNull(pending.takeIf { it.isNotEmpty() })
     val unique = roster.distinctBy { it.lowercase() }.size == roster.size
-    fun add(value: String) {
-        others = others + value
+    fun add(value: String, uid: String = "") {
+        if (linking >= 0 && uid.isNotEmpty()) {
+            others = others.mapIndexed { i, old -> if (i == linking) value else old }
+            links = links.mapIndexed { i, old -> if (i == linking) uid else old }
+        } else {
+            others = others + value
+            links = links + uid
+        }
+        linking = -1
         draft = ""
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Field(name, stringResource(R.string.split_group)) { name = it.take(60) }
-        Field(me, stringResource(R.string.split_your_name)) { me = it.take(40) }
+        Field(me, stringResource(R.string.split_your_name)) {
+            editedMe = true
+            me = it.take(40)
+        }
         Heading(stringResource(R.string.split_riders))
+        Hint(stringResource(R.string.split_share_hint))
         others.forEachIndexed { index, rider ->
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(rider, Modifier.weight(1f))
+                if (links[index].isNotBlank()) {
+                    TextButton(onClick = {
+                        links = links.mapIndexed { i, id -> if (i == index) "" else id }
+                        linking = -1
+                    }) { Text(stringResource(R.string.split_unlink)) }
+                } else if (friends.isNotEmpty()) {
+                    TextButton(onClick = { linking = if (linking == index) -1 else index }) {
+                        Text(stringResource(if (linking == index) R.string.action_cancel else R.string.split_link))
+                    }
+                }
                 if (index + 1 >= (trip?.riders?.size ?: 1)) {
-                    IconButton(onClick = { others = others.filterIndexed { i, _ -> i != index } }) {
+                    IconButton(onClick = {
+                        others = others.filterIndexed { i, _ -> i != index }
+                        links = links.filterIndexed { i, _ -> i != index }
+                        linking = -1
+                    }) {
                         Icon(RvIcons.Close, stringResource(R.string.split_remove, rider))
                     }
                 }
@@ -63,18 +95,23 @@ internal fun RosterForm(
             }
         }
         if (!unique) Text(stringResource(R.string.split_unique), color = Brick)
-        if (pending.isEmpty() && suggestions.isNotEmpty()) {
+        if (linking >= 0) Heading(stringResource(R.string.split_choose, others[linking]))
+        if (suggestions.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 suggestions.map { it.trim().take(40) }.distinct().filter { candidate ->
-                    candidate.isNotBlank() && roster.none { it.equals(candidate, ignoreCase = true) }
+                    candidate.isNotBlank() && candidate.contains(pending, ignoreCase = true) &&
+                        friends[candidate] !in links && !candidate.equals(me.trim(), true) &&
+                        others.withIndex().none { (i, name) -> i != linking && name.equals(candidate, true) }
                 }.forEach { candidate ->
-                    OutlinedButton(onClick = { add(candidate) }) { Text(candidate) }
+                    OutlinedButton(onClick = { add(candidate, friends[candidate].orEmpty()) }) { Text(candidate) }
                 }
             }
         }
         Action(if (trip == null) R.string.split_create else R.string.action_save,
-            !saving && unique && me.isNotBlank() && name.isNotBlank() && roster.size >= 2) {
-            save(trip?.copy(name = name.trim(), riders = roster) ?: Trip(name.trim(), roster))
+            !saving && linking < 0 && unique && me.isNotBlank() && name.isNotBlank() && roster.size in 2..100) {
+            val ids = if (links.any { it.isNotBlank() }) List(roster.size) { links.getOrNull(it - 1).orEmpty() } else emptyList()
+            save(trip?.copy(name = name.trim(), riders = roster, memberIds = ids)
+                ?: Trip(name.trim(), roster, memberIds = ids))
         }
     }
 }

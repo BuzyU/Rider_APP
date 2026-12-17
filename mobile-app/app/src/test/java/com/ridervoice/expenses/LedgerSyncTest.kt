@@ -16,6 +16,23 @@ class LedgerSyncTest {
         JSONObject().put("versions", JSONObject(versions))
             .put("incoming", JSONArray(encodeTrips(trips.toList()))).toString()
 
+    @Test fun automaticSyncIncludesOnlyLinkedGroupsAndRetainsPrivateEdits() {
+        val shared = Trip("Pune", listOf("@ana", "@sam"), memberIds = listOf("", "uid-sam"))
+        val ledger = decodeLedger(Ledger().edit(listOf(trip, shared)).encode())
+        val batch = ledger.liveBatch()
+        assertEquals(listOf(shared), batch.trips)
+        val body = JSONObject(batch.request(true))
+        assertEquals(1, body.getJSONArray("changes").length())
+        assertEquals("uid-sam", body.getJSONArray("changes").getJSONObject(0).getJSONArray("memberIds").getString(1))
+        assertFalse(body.toString().contains(trip.id))
+        val accepted = ledger.acceptBatch(batch.merge(response(mapOf(shared.id to "rev")), "Copy"))
+        assertEquals(setOf(trip.id), accepted.dirty)
+        assertTrue(accepted.livePending.isEmpty())
+        val removed = decodeLedger(accepted.edit(listOf(trip)).encode())
+        assertEquals(shared.id, JSONObject(removed.liveBatch().request(true)).getJSONArray("remove").getString(0))
+        assertEquals(setOf(shared.id), accepted.edit(listOf(trip, shared.copy(memberIds = emptyList()))).livePending)
+    }
+
     @Test fun importsLocalGroupsThenSendsOnlyChanges() {
         val legacy = decodeLedger(encodeTrips(listOf(trip)))
         assertEquals(setOf(trip.id), legacy.dirty)

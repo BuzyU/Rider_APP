@@ -60,8 +60,9 @@ internal fun ExpensesScreen(onBack: () -> Unit, onReplay: (String) -> Unit, mode
                 } else CircularProgressIndicator()
             }
         } else {
-            ExpensesContent(trips, model.displayName, model.suggestions, model.saving, onBack,
-                model.ride, onReplay, model.syncing, model.syncMessage, model::sync, model::save)
+            ExpensesContent(trips, model.displayName, model.friends.keys.toList(), model.saving || model.syncing, onBack,
+                model.ride, onReplay, model.syncing, model.syncMessage, model::sync,
+                model.shared, model.friends, model.sharedFailed, model::refreshShared, model::save)
         }
         if (model.saveFailed) {
             AlertDialog(onDismissRequest = model::dismissError,
@@ -87,6 +88,10 @@ internal fun ExpensesContent(
     syncing: Boolean = false,
     syncMessage: Int = R.string.split_local,
     sync: () -> Unit = {},
+    shared: List<Trip> = emptyList(),
+    friends: Map<String, String> = emptyMap(),
+    sharedFailed: Boolean = false,
+    refreshShared: () -> Unit = {},
     save: (List<Trip>, () -> Unit) -> Unit
 ) {
     val linked = ride?.let { session -> trips.firstOrNull { it.rideId == session.id } }
@@ -98,7 +103,13 @@ internal fun ExpensesContent(
     }) }
     var creatingForRide by rememberSaveable { mutableStateOf(ride != null && linked == null) }
     var edit by rememberSaveable { mutableIntStateOf(-1) }
-    val trip = trips.find { it.id == active }
+    val trip = (shared + trips).find { it.id == active }
+    LaunchedEffect(trip, page) {
+        if (page == Page.GROUP && trip == null) {
+            active = null
+            page = Page.GROUPS
+        }
+    }
     fun open(next: Trip?) {
         active = next?.id
         creatingForRide = false
@@ -111,7 +122,7 @@ internal fun ExpensesContent(
         save(listOfNotNull(saved) + others) { open(saved) }
     }
     fun back() {
-        if (saving) return
+        if (saving && !syncing) return
         when (page) {
             Page.GROUPS -> onBack()
             Page.GROUP -> open(null)
@@ -130,7 +141,7 @@ internal fun ExpensesContent(
             IconButton(onClick = ::back) { Icon(RvIcons.Back, stringResource(R.string.cd_back)) }
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (page == Page.GROUP && trip != null) {
+            if (page == Page.GROUP && trip != null && !trip.sharedWithMe) {
                 IconButton(onClick = { page = Page.ROSTER }, enabled = !saving) {
                     Icon(RvIcons.Group, stringResource(R.string.split_riders))
                 }
@@ -138,9 +149,15 @@ internal fun ExpensesContent(
             }
         }
         if (saving || syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (page == Page.GROUP && trip?.live == true && syncMessage == R.string.split_sync_error) {
+            Text(stringResource(syncMessage), Modifier.padding(horizontal = 18.dp), color = Brick)
+        }
+        if (sharedFailed && (page == Page.GROUPS || trip?.sharedWithMe == true)) {
+            TextButton(onClick = refreshShared, enabled = !syncing) { Text(stringResource(R.string.split_unavailable), color = Brick) }
+        }
         when {
             page == Page.ROSTER -> RosterForm(trip, displayName, suggestions, saving,
-                if (creatingForRide) ride?.roomName else null, ::persist)
+                if (creatingForRide) ride?.roomName else null, friends, ::persist)
             page == Page.BILL && trip != null -> BillForm(trip, edit, saving, ::persist)
             page == Page.GROUP && trip != null -> TripDetails(trip, saving, ::persist, { id ->
                 if (id == ride?.id) onBack() else onReplay(id)
@@ -174,7 +191,7 @@ internal fun ExpensesContent(
                         }
                     }
                 }
-                items(trips, key = { it.id }) { group ->
+                items(shared + trips, key = { it.id }) { group ->
                     Panel {
                         Row(Modifier.fillMaxWidth().clickable(enabled = !syncing, role = Role.Button) { open(group) }
                             .padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -185,6 +202,8 @@ internal fun ExpensesContent(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Heading(group.name)
+                                if (group.sharedWithMe) Hint(stringResource(R.string.split_from, group.sender.orEmpty()))
+                                else if (group.live) Hint(stringResource(R.string.split_live))
                                 Hint(pluralStringResource(R.plurals.split_details, group.riders.size,
                                     group.riders.size, rupees(group.total)))
                                 if (group.entries.isNotEmpty()) MyBalance(group)

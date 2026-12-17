@@ -346,7 +346,14 @@ class ActiveRideRepository @Inject constructor(
         prefs?.saveBoolean("recent_convoy_is_host", false)
     }
 
+    @Volatile private var pendingLeave: kotlinx.coroutines.Job? = null
+
+    internal fun trackDeparture(job: kotlinx.coroutines.Job) {
+        pendingLeave = job
+    }
+
     suspend fun prepareRejoinRecentConvoy(): Result<RecentConvoy> {
+        pendingLeave?.join()
         val current = _state.value
         if (current != null && current.phase != Phase.ENDING) {
             return Result.success(
@@ -373,12 +380,28 @@ class ActiveRideRepository @Inject constructor(
                 }
                 code == 403 -> {
                     val joinCode = recent.joinCode?.takeIf { it.isNotBlank() }
-                    if (joinCode != null) {
-                        val joinRes = api.joinLobbyUnified(
-                            com.ridervoice.models.LobbyJoinRequest(kind = "CODE", value = joinCode)
-                        )
+                    if (recent.phase == Phase.LIVE || joinCode != null) {
+                        val request = if (recent.phase == Phase.LIVE) {
+                            com.ridervoice.models.LobbyJoinRequest(kind = "REJOIN", value = targetRef)
+                        } else {
+                            com.ridervoice.models.LobbyJoinRequest(kind = "CODE", value = requireNotNull(joinCode))
+                        }
+                        var joinRes = api.joinLobbyUnified(request)
+                        if (joinRes.code() == 400 && request.kind == "REJOIN" && joinCode != null) {
+                            joinRes = api.joinLobbyUnified(com.ridervoice.models.LobbyJoinRequest(kind = "CODE", value = joinCode))
+                        }
+                        if (joinRes.code() == 410) {
+                            clearRecentConvoy()
+                            return Result.failure(IllegalStateException("This convoy has ended"))
+                        }
+                        if (joinRes.code() == 403) {
+                            val reason = joinRes.errorBody()?.string().orEmpty()
+                            if (reason.contains("REMOVED_BY_HOST")) clearRecentConvoy()
+                            return Result.failure(IllegalStateException("You need a new invitation from the host"))
+                        }
                         val joinBody = joinRes.body()
-                        if (joinRes.isSuccessful && joinBody != null) {
+                        if (joinRes.isSuccessful && joinBody != null &&
+                            (joinBody.roomId == null || joinBody.roomId == recent.roomId)) {
                             enterLobby(
                                 roomId = joinBody.roomId ?: recent.roomId,
                                 name = joinBody.roomName,
@@ -476,6 +499,8 @@ class ActiveRideRepository @Inject constructor(
                 }
                 else -> Result.failure(IllegalStateException("Unable to reach convoy (HTTP $code)"))
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             enterLobby(
                 roomId = recent.roomId,

@@ -21,6 +21,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
+import com.ridervoice.network.ApiService
+import com.ridervoice.invites.InviteEventBus
+import com.ridervoice.invites.InviteLiveEvent
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -28,6 +32,9 @@ import javax.inject.Inject
 class ExpensesViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val squad: SquadRepository,
+    private val api: ApiService,
+    private val updates: SplitUpdates,
+    private val events: InviteEventBus,
     retrofit: Retrofit,
     private val rideDao: RideDao,
     private val state: SavedStateHandle
@@ -53,11 +60,67 @@ class ExpensesViewModel @Inject constructor(
     var syncMessage by mutableIntStateOf(R.string.split_local)
         private set
 
-    val displayName get() = auth.currentUser?.displayName.orEmpty()
-    val suggestions get() = squad.snapshot.value.takeIf { it.userId == owner }?.friends
-        ?.map { it.displayName?.takeIf(String::isNotBlank) ?: it.handle }.orEmpty()
+    internal var shared by mutableStateOf(emptyList<Trip>())
+        private set
+    var sharedFailed by mutableStateOf(false)
+        private set
+    var displayName by mutableStateOf(auth.currentUser?.displayName.orEmpty())
+        private set
+    var friends by mutableStateOf(emptyMap<String, String>())
+        private set
+    private var sharedRefresh: kotlinx.coroutines.Job? = null
 
-    init { load() }
+    init {
+        load()
+        viewModelScope.launch {
+            updates.updates.collectLatest { if (it == owner) refreshShared() }
+        }
+        viewModelScope.launch {
+            events.events.collectLatest {
+                if (it == InviteLiveEvent.ForceRefresh) {
+                    refreshShared()
+                    syncPending()
+                }
+            }
+        }
+    }
+
+    fun refreshShared() {
+        val uid = owner ?: return
+        sharedRefresh?.cancel()
+        sharedRefresh = viewModelScope.launch {
+            try {
+                val response = records.sharedExpenses(uid)
+                check(response.isSuccessful && auth.currentUser?.uid == uid)
+                val json = requireNotNull(response.body()).getAsJsonArray("shared")
+                val refreshed = withContext(Dispatchers.Default) { decodeTrips(json.toString(), shared = true) }
+                check(auth.currentUser?.uid == uid)
+                shared = refreshed
+                sharedFailed = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                sharedFailed = true
+            }
+        }
+    }
+
+    private fun loadHandles(uid: String) {
+        viewModelScope.launch {
+            val profile = runCatching { api.getMyProfile().body() }.getOrNull()
+            if (auth.currentUser?.uid == uid && !profile?.handle.isNullOrBlank()) {
+                displayName = "@" + profile?.handle.orEmpty().removePrefix("@")
+            }
+        }
+        viewModelScope.launch {
+            val list = squad.getFriends(uid).getOrNull()
+                ?: squad.snapshot.value.takeIf { it.userId == uid }?.friends.orEmpty()
+            if (auth.currentUser?.uid == uid) {
+                friends = list.filter { it.handle.isNotBlank() && it.id.isNotBlank() && it.id != uid }
+                    .associate { "@" + it.handle.removePrefix("@") to it.id }
+            }
+        }
+    }
 
     fun load() {
         loadingFailed = false
@@ -74,6 +137,9 @@ class ExpensesViewModel @Inject constructor(
                 ride = state.get<String>("rideId")?.let { rideDao.getSessionById(it) }
                 ledger = data
                 trips = data.trips
+                loadHandles(uid)
+                refreshShared()
+                syncPending()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -85,6 +151,16 @@ class ExpensesViewModel @Inject constructor(
     fun dismissError() { saveFailed = false }
 
     fun sync() {
+        owner?.let { loadHandles(it) }
+        refreshShared()
+        syncGroups(liveOnly = false)
+    }
+
+    private fun syncPending() {
+        if (ledger.livePending.isNotEmpty()) syncGroups(liveOnly = true)
+    }
+
+    private fun syncGroups(liveOnly: Boolean) {
         val uid = owner ?: return
         if (syncing || saving || trips == null) return
         syncing = true
@@ -92,16 +168,23 @@ class ExpensesViewModel @Inject constructor(
             try {
                 check(uid == auth.currentUser?.uid)
                 val updated = withContext(Dispatchers.IO) {
-                    val response = records.syncExpenses(uid, JsonParser.parseString(ledger.request()).asJsonObject)
+                    val batch = if (liveOnly) ledger.liveBatch() else ledger
+                    val response = records.syncExpenses(uid, JsonParser.parseString(batch.request(liveOnly)).asJsonObject)
                     check(response.isSuccessful && auth.currentUser?.uid == uid)
-                    val merged = ledger.merge(requireNotNull(response.body()).toString(),
+                    val result = batch.merge(requireNotNull(response.body()).toString(),
                         context.getString(R.string.split_copy))
+                    if (liveOnly) check(result.known.keys.all { it in batch.livePending })
+                    val merged = if (liveOnly) ledger.acceptBatch(result) else result
                     requireNotNull(store).writeLedger(merged)
                     merged
                 }
                 ledger = updated
                 trips = updated.trips
-                syncMessage = if (updated.dirty.isEmpty()) R.string.split_synced else R.string.split_conflict
+                syncMessage = when {
+                    updated.dirty.isEmpty() -> R.string.split_synced
+                    liveOnly -> R.string.split_local
+                    else -> R.string.split_conflict
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -132,6 +215,7 @@ class ExpensesViewModel @Inject constructor(
                 saving = false
             }
             onSaved()
+            syncPending()
         }
     }
 }

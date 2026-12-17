@@ -11,8 +11,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
@@ -53,20 +54,16 @@ class RideRecorder internal constructor(
 
     private val recorderScope = CoroutineScope(ioDispatcher + SupervisorJob())
 
-    private var recordingJob: Job? = null
-
-    private var currentSessionId: String? = null
-    private var currentRoomKey: String? = null
-    private var currentDisplayRoomName: String? = null
-
-    private var lastLat = 0.0
-    private var lastLng = 0.0
-    private var totalDistanceMeters = 0f
-
-    private val waypointBuffer = java.util.Collections.synchronizedList(mutableListOf<RawWaypointEntity>())
-    private var lastFlushTime = System.currentTimeMillis()
-    private val BUFFER_SIZE_LIMIT = 20
-    private val FLUSH_INTERVAL_MS = 10_000L
+    // Each recording owns its GPS state until the final write, even during a fast rejoin.
+    private class Recording(val session: RideSessionEntity, val roomKey: String) {
+        @Volatile var name = session.roomName
+        var last: RawWaypointEntity? = null
+        var pending: RawWaypointEntity? = null
+        var distance = 0f
+        lateinit var job: Job
+    }
+    private var active: Recording? = null
+    private var finalizer: Job? = null
 
     private val _lastSummary = MutableStateFlow<RideSummary?>(null)
     val lastSummary: StateFlow<RideSummary?> = _lastSummary
@@ -93,158 +90,96 @@ class RideRecorder internal constructor(
         return trimmedRaw.ifBlank { "Ride" }
     }
 
+    @Synchronized
     fun startRecording(roomName: String) {
         val resolvedName = resolveDisplayRoomName(roomName)
-        if (recordingJob != null && currentRoomKey == roomName) {
-            val existingSid = currentSessionId
-            val previousName = currentDisplayRoomName
-            if (existingSid != null && resolvedName != previousName && !isUuidLike(resolvedName)) {
-                currentDisplayRoomName = resolvedName
-                recorderScope.launch {
-                    val existing = rideDao.getSessionById(existingSid) ?: return@launch
-                    if (existing.roomName.isBlank() || isUuidLike(existing.roomName)) {
-                        rideDao.updateSession(existing.copy(roomName = resolvedName))
-                    }
-                }
+        active?.let { existing ->
+            if (existing.roomKey == roomName) {
+                if (!isUuidLike(resolvedName)) existing.name = resolvedName
+                return
             }
-            Log.d(TAG, "Continuing existing ride session $currentSessionId across transport transition for room=$resolvedName")
-            return
-        }
-        if (recordingJob != null && currentRoomKey != roomName) {
             stopRecording()
         }
-
-        val sessionId = UUID.randomUUID().toString()
-        currentSessionId = sessionId
-        currentRoomKey = roomName
-        currentDisplayRoomName = resolvedName
-        lastLat = 0.0
-        lastLng = 0.0
-        totalDistanceMeters = 0f
-        synchronized(waypointBuffer) { waypointBuffer.clear() }
-        lastFlushTime = System.currentTimeMillis()
-
-        recorderScope.launch {
-            val session = RideSessionEntity(
-                id        = sessionId,
-                roomName  = resolvedName,
-                startTime = System.currentTimeMillis()
-            )
-            rideDao.insertSession(session)
-            Log.i(TAG, "✅ Ride recording started: $sessionId ($resolvedName)")
-        }
-
-        recordingJob = locationService.currentLocation
-            .onEach { loc ->
-                val sid = currentSessionId ?: return@onEach
-                if (loc == null) return@onEach
-
-                val isFirstPoint = (lastLat == 0.0 && lastLng == 0.0)
-                val dist = if (isFirstPoint) 0.0 else haversineMeters(lastLat, lastLng, loc.latitude, loc.longitude)
-
-                if (isFirstPoint || dist >= MIN_DISTANCE_METERS) {
-                    lastLat = loc.latitude
-                    lastLng = loc.longitude
-                    if (!isFirstPoint) {
-                        totalDistanceMeters += dist.toFloat().coerceAtMost(1_000f)
-                    }
-
-                    queueWaypoint(
-                        RawWaypointEntity(
-                            sessionId = sid,
-                            lat       = loc.latitude,
-                            lng       = loc.longitude,
-                            speedMps  = loc.speed,
-                            heading   = loc.bearing,
-                            timestamp = System.currentTimeMillis()
-                        )
-                    )
-
-                    if (loc.speed > HIGH_SPEED_MPS) {
-                        rideDao.insertEvent(
-                            ConvoyEventEntity(
-                                sessionId = sid,
-                                eventType = "HIGH_SPEED_ZONE",
-                                lat       = loc.latitude,
-                                lng       = loc.longitude,
-                                timestamp = System.currentTimeMillis()
-                            )
-                        )
+        val session = RideSessionEntity(
+            id = UUID.randomUUID().toString(), roomName = resolvedName, startTime = System.currentTimeMillis()
+        )
+        _lastSummary.value = null
+        val recording = Recording(session, roomName)
+        active = recording
+        recording.job = recorderScope.launch {
+            withContext(NonCancellable) { rideDao.insertSession(session) }
+            locationService.currentLocation.collect { loc ->
+                if (loc == null || loc.latitude !in -90.0..90.0 || loc.longitude !in -180.0..180.0) return@collect
+                val point = RawWaypointEntity(sessionId = session.id, lat = loc.latitude, lng = loc.longitude,
+                    speedMps = loc.speed.coerceAtLeast(0f), heading = loc.bearing, timestamp = System.currentTimeMillis())
+                val previous = recording.last
+                val distance = previous?.let { haversineMeters(it.lat, it.lng, point.lat, point.lng) } ?: 0.0
+                if (previous != null && distance < MIN_DISTANCE_METERS) {
+                    recording.pending = point
+                    return@collect
+                }
+                // Persist the first fix immediately and never cancel a Room write halfway through.
+                withContext(NonCancellable) {
+                    recordPoint(recording, point, distance)
+                    if (point.speedMps > HIGH_SPEED_MPS) {
+                        rideDao.insertEvent(ConvoyEventEntity(sessionId = session.id, eventType = "HIGH_SPEED_ZONE",
+                            lat = point.lat, lng = point.lng, timestamp = point.timestamp))
                     }
                 }
             }
-            .launchIn(recorderScope)
-    }
-
-    private suspend fun queueWaypoint(waypoint: RawWaypointEntity) {
-        waypointBuffer.add(waypoint)
-        val now = System.currentTimeMillis()
-        if (waypointBuffer.size >= BUFFER_SIZE_LIMIT || (now - lastFlushTime) >= FLUSH_INTERVAL_MS) {
-            flushWaypoints()
         }
     }
 
-    private suspend fun flushWaypoints() {
-        if (waypointBuffer.isEmpty()) return
-        val toFlush: List<RawWaypointEntity>
-        synchronized(waypointBuffer) {
-            if (waypointBuffer.isEmpty()) return
-            toFlush = ArrayList(waypointBuffer)
-            waypointBuffer.clear()
-        }
-        try {
-            rideDao.insertWaypoints(toFlush)
-            lastFlushTime = System.currentTimeMillis()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to flush waypoint batch: ${e.message}")
-        }
+    private suspend fun recordPoint(recording: Recording, point: RawWaypointEntity, meters: Double) {
+        rideDao.insertWaypoint(point)
+        recording.distance += meters.toFloat().coerceAtMost(1_000f)
+        recording.last = point
+        recording.pending = null
     }
 
+    @Synchronized
     fun stopRecording() {
-        recordingJob?.cancel()
-        recordingJob = null
-
-        val sid = currentSessionId ?: return
-        val rawKey = currentRoomKey
-        currentSessionId = null
-        currentRoomKey = null
-        currentDisplayRoomName = null
+        val recording = active ?: return
+        active = null
+        val endTime = System.currentTimeMillis()
+        recording.job.cancel()
+        val previous = finalizer
         _isFinalizing.value = true
-
-        recorderScope.launch {
+        finalizer = recorderScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                flushWaypoints()
-
-                val existing = rideDao.getSessionById(sid) ?: return@launch
-                val endTime = System.currentTimeMillis()
-                val finalRoomName = if (existing.roomName.isBlank() || isUuidLike(existing.roomName)) {
-                    resolveDisplayRoomName(rawKey ?: existing.roomName)
-                } else {
-                    existing.roomName
+                previous?.join()
+                recording.job.join()
+                val sid = recording.session.id
+                val saved = rideDao.getSessionById(sid)
+                val existing = saved ?: recording.session
+                val last = recording.last
+                val pending = recording.pending
+                if (last != null && pending != null) {
+                    val distance = haversineMeters(last.lat, last.lng, pending.lat, pending.lng)
+                    if (distance >= 3.0) recordPoint(recording, pending, distance)
                 }
-                rideDao.updateSession(
-                    existing.copy(
-                        roomName             = finalRoomName,
-                        endTime              = endTime,
-                        totalDistanceMeters  = totalDistanceMeters,
-                        isSynced             = false
-                    )
-                )
-
-                val maxSpeedMps = rideDao.getMaxSpeed(sid) ?: 0f
-                _lastSummary.value = RideSummary(
-                    sessionId       = sid,
-                    durationMinutes = (((endTime - existing.startTime) / 60000L).toInt()).coerceAtLeast(0),
-                    distanceKm      = totalDistanceMeters / 1000f,
-                    topSpeedKmh     = maxSpeedMps * 3.6f,
-                    roomName        = finalRoomName
-                )
-
-                Log.i(TAG, "Ride recording stopped: $sid ($finalRoomName, ${totalDistanceMeters / 1000f} km)")
+                val updated = existing.copy(roomName = recording.name, endTime = endTime,
+                    totalDistanceMeters = recording.distance, isSynced = false)
+                if (saved == null) rideDao.insertSession(updated)
+                else rideDao.updateSession(updated)
+                val speed = rideDao.getMaxSpeed(sid) ?: 0f
+                synchronized(this@RideRecorder) {
+                    if (finalizer === coroutineContext[Job] && active == null) {
+                        _lastSummary.value = RideSummary(sid,
+                            ((endTime - existing.startTime) / 60000L).toInt().coerceAtLeast(0),
+                            recording.distance / 1000f, speed * 3.6f, updated.roomName)
+                    }
+                }
             } finally {
-                _isFinalizing.value = false
+                synchronized(this@RideRecorder) {
+                    if (finalizer === coroutineContext[Job]) {
+                        finalizer = null
+                        _isFinalizing.value = false
+                    }
+                }
             }
         }
+        finalizer?.start()
     }
 
     fun saveSessionTitle(
@@ -295,7 +230,7 @@ class RideRecorder internal constructor(
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to update ride session title: ${e.message}")
             } finally {
-                _lastSummary.value = null
+                _lastSummary.compareAndSet(summary, null)
             }
         }
     }

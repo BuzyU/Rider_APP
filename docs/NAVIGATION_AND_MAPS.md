@@ -2,7 +2,7 @@
 
 > Verified against commit `f2a169e` (2026-12-02).
 
-RiderVoice uses **Google Maps Compose + Google Places and Directions REST** exclusively (`maps-compose:2.15.0`, `play-services-maps:18.2.0`, `play-services-location:21.1.0`). Legacy Mapbox and `RoutePlannerScreen` have been completely removed (`ce2c18a`, `2a13e75`).
+RiderVoice uses Google Maps Compose for the map, Routes API for driving directions, Places API (New) for place search and Geocoding API for address lookups.
 
 ---
 
@@ -11,7 +11,7 @@ RiderVoice uses **Google Maps Compose + Google Places and Directions REST** excl
 | File | Responsibility |
 |---|---|
 | `mobile-app/app/src/main/java/com/ridervoice/navigation/RouteLegStateMachine.kt` | Pure-Kotlin (zero Android dependency) two-leg progression, arrival, overshoot, off-route, GPS-loss, and offline approximate bearing/distance engine. |
-| `mobile-app/app/src/main/java/com/ridervoice/navigation/GooglePlacesRouteService.kt` | Place autocomplete, geocoding, and multi-step `RouteStep` parsing for Google Directions REST with Geocoder / Nominatim / OSRM fallbacks. |
+| `mobile-app/app/src/main/java/com/ridervoice/navigation/GooglePlacesRouteService.kt` | Place autocomplete, geocoding and Routes API driving instructions with Android Geocoder, Nominatim and OSRM fallbacks. |
 | `mobile-app/app/src/main/java/com/ridervoice/ui/screens/map/ConvoyMapViewModel.kt` | Holds shared convoy route, live rider markers, drives `RouteLegStateMachine` from GPS updates and a 3 s monotonic GPS-loss ticker, requests throttled reroutes when online, and triggers navigation & GPS voice announcements. |
 | `mobile-app/app/src/main/java/com/ridervoice/ui/screens/map/ConvoyLiveMapOverlay.kt` | Renders Google Maps Compose UI: Leg 1 dashed amber polyline, Leg 2 convoy polyline, rider markers, and localized (`en`/`hi`/`mr`) leg & GPS-lost badges. |
 
@@ -74,5 +74,5 @@ When cellular data is unavailable (Directions API unreachable):
 ## 5. Google Maps API Key Setup, Restrictions & Cost Notes
 
 - **Configuration:** `mobile-app/app/build.gradle` reads `MAPS_API_KEY` from `mobile-app/local.properties` or the `MAPS_API_KEY` environment variable and injects it into `AndroidManifest.xml` (`com.google.android.geo.API_KEY`). No fallback key is committed in git (removed in commit `494d04e`).
-- **Required Restrictions (Google Cloud Console):** Restrict the Android key by **package name** (`com.ridervoice`) + **debug/release SHA-1 fingerprints**, and restrict APIs to **Maps SDK for Android**, **Directions API**, and **Places API**. See the key-rotation runbook in [`docs/OPERATIONS.md`](OPERATIONS.md).
+- Restrict each Android key to `com.ridervoice` and the signing certificate for that build. Enable Maps SDK for Android, Routes API, Places API (New) and Geocoding API in the associated project. Follow the [key rotation guide](OPERATIONS.md).
 - **API Cost Guardrails:** Directions calls are triggered only at route setup and throttled by `DEFAULT_REROUTE_COOLDOWN_MS = 20 s` when off-route online. When `MAPS_API_KEY` is absent or quota-limited, `GooglePlacesRouteService` falls back to Android Geocoder / Nominatim / OSRM (`unverified` under sustained production load; do not rely on public OSRM/Nominatim endpoints for high-volume commercial traffic).

@@ -43,7 +43,7 @@ class RideRecorder internal constructor(
 
     companion object {
         private const val TAG = "RideRecorder"
-        private const val MIN_DISTANCE_METERS = 20.0
+        private const val MIN_DISTANCE_METERS = 6.0
         private const val HIGH_SPEED_MPS = 36.1f
         private val UUID_REGEX = Regex(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -59,6 +59,7 @@ class RideRecorder internal constructor(
         @Volatile var name = session.roomName
         var last: RawWaypointEntity? = null
         var pending: RawWaypointEntity? = null
+        var pendingThreshold = 3.0
         var distance = 0f
         lateinit var job: Job
     }
@@ -110,11 +111,16 @@ class RideRecorder internal constructor(
             withContext(NonCancellable) { rideDao.insertSession(session) }
             locationService.currentLocation.collect { loc ->
                 if (loc == null || loc.latitude !in -90.0..90.0 || loc.longitude !in -180.0..180.0) return@collect
+                val now = System.currentTimeMillis()
+                val time = loc.time.takeIf { it in (now - 30_000)..now } ?: now
+                if (time < (recording.last?.timestamp ?: 0L)) return@collect
                 val point = RawWaypointEntity(sessionId = session.id, lat = loc.latitude, lng = loc.longitude,
-                    speedMps = loc.speed.coerceAtLeast(0f), heading = loc.bearing, timestamp = System.currentTimeMillis())
+                    speedMps = loc.speed.coerceAtLeast(0f), heading = loc.bearing, timestamp = time)
                 val previous = recording.last
                 val distance = previous?.let { haversineMeters(it.lat, it.lng, point.lat, point.lng) } ?: 0.0
-                if (previous != null && distance < MIN_DISTANCE_METERS) {
+                val uncertainty = loc.accuracy.toDouble() * if (point.speedMps < 1f) 1.5 else 0.75
+                if (previous != null && distance < maxOf(MIN_DISTANCE_METERS, uncertainty)) {
+                    recording.pendingThreshold = maxOf(3.0, uncertainty)
                     recording.pending = point
                     return@collect
                 }
@@ -156,7 +162,7 @@ class RideRecorder internal constructor(
                 val pending = recording.pending
                 if (last != null && pending != null) {
                     val distance = haversineMeters(last.lat, last.lng, pending.lat, pending.lng)
-                    if (distance >= 3.0) recordPoint(recording, pending, distance)
+                    if (distance >= recording.pendingThreshold) recordPoint(recording, pending, distance)
                 }
                 val updated = existing.copy(roomName = recording.name, endTime = endTime,
                     totalDistanceMeters = recording.distance, isSynced = false)

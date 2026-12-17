@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -404,7 +405,20 @@ class ConvoyMapViewModel private constructor(
     private val liveFeed = combine(
         combine(
             unifiedParticipants,
-            unifiedRemoteLocations,
+            unifiedRemoteLocations.runningFold(emptyMap<String, RiderLocation>()) { last, latest ->
+                val now = nowMsProvider()
+                latest.mapNotNull { (id, fix) ->
+                    val previous = last[id]
+                    val selected = when {
+                        fix.lat !in -90.0..90.0 || fix.lng !in -180.0..180.0 -> previous
+                        previous != null && fix.timestamp < previous.timestamp &&
+                            previous.timestamp in (now - RECENT_LOCATION_THRESHOLD_MS)..now -> previous
+                        fix.timestamp > now + RECENT_LOCATION_THRESHOLD_MS -> fix.copy(timestamp = now)
+                        else -> fix
+                    }
+                    selected?.let { id to it }
+                }.toMap()
+            },
             locationService.currentLocation
         ) { participants, remoteLocations, selfLocation ->
             Triple(participants, remoteLocations, selfLocation)
@@ -514,6 +528,7 @@ class ConvoyMapViewModel private constructor(
             viewModelScope.launch {
                 while (true) {
                     kotlinx.coroutines.delay(3_000L)
+                    freshnessTick.value = nowMsProvider() / 10_000
                     tickGpsWatchdog()
                 }
             }
@@ -536,7 +551,8 @@ class ConvoyMapViewModel private constructor(
         }
     }
 
-    val uiState: StateFlow<ConvoyMapUiState> = combine(liveFeed, controls, legUiBundle) { feed, control, bundle ->
+    private val freshnessTick = MutableStateFlow(0L)
+    val uiState: StateFlow<ConvoyMapUiState> = combine(liveFeed, controls, legUiBundle, freshnessTick) { feed, control, bundle, _ ->
         val mergedRoute = mergeRoutesWithLivePrecedence(
             resolved = feed.resolvedRoute,
             rideRoute = feed.ride?.route,
@@ -1096,7 +1112,7 @@ class ConvoyMapViewModel private constructor(
             val effectiveSelfLat = selfLat ?: selfRemoteFallback?.lat
             val effectiveSelfLng = selfLng ?: selfRemoteFallback?.lng
             val selfTimestamp = when {
-                selfLocation != null -> nowMs
+                selfLocation != null -> selfLocation.time.takeIf { it > 0L }?.coerceAtMost(nowMs) ?: nowMs
                 else -> selfRemoteFallback?.timestamp
             }
             itemsById[resolvedSelfId] = RiderMapItem(

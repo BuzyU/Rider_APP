@@ -22,7 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.Retrofit
 
-enum class TrackStatus { BUSY, SAVED, RESTORED, MISSING, FAILED }
+enum class TrackStatus { BUSY, SAVED, RESTORED, MISSING, LONGER, FAILED }
 
 data class RideStatsState(
     val totalDistance: String = "0.0",
@@ -118,10 +118,18 @@ class RideStatsViewModel @Inject constructor(
         viewModelScope.launch {
             val id = current.sessionId
             val result = try {
-                if (current.waypoints.size >= 2) {
+                if (current.waypoints.isNotEmpty() && current.trackStatus != TrackStatus.LONGER) {
                     val track = withContext(Dispatchers.Default) { RecordedTrack.encode(current.waypoints) }
-                    val response = api.backUpTrack(id, track)
-                    current.copy(trackStatus = if (response.isSuccessful) TrackStatus.SAVED else TrackStatus.FAILED)
+                    var response = api.backUpTrack(id, track)
+                    if (response.code() == 404 && !current.session.isSynced) {
+                        // The rider can tap Backup before the logbook has finished syncing the ride.
+                        if (syncMetadata(current.session)) response = api.backUpTrack(id, track)
+                    }
+                    current.copy(trackStatus = when {
+                        response.isSuccessful -> TrackStatus.SAVED
+                        response.code() == 409 -> TrackStatus.LONGER
+                        else -> TrackStatus.FAILED
+                    })
                 } else {
                     val response = api.track(id)
                     if (response.code() == 404) current.copy(trackStatus = TrackStatus.MISSING)
@@ -130,12 +138,7 @@ class RideStatsViewModel @Inject constructor(
                             RecordedTrack.decode(id, requireNotNull(response.body()))
                         }
                         val restored = restoreLock.withLock {
-                            check(rideDao.getSessionById(id)?.endTime != null)
-                            val local = rideDao.getWaypointsForSession(id)
-                            if (local.size >= 2) local else {
-                                rideDao.insertWaypoints(points)
-                                points
-                            }
+                            rideDao.restoreLongerTrack(id, points)
                         }
                         current.copy(waypoints = restored, trackStatus = TrackStatus.RESTORED)
                     }
@@ -190,26 +193,33 @@ class RideStatsViewModel @Inject constructor(
         syncRides()
     }
 
+    private val metadataLock = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun syncMetadata(session: com.ridervoice.data.local.entities.RideSessionEntity): Boolean =
+        metadataLock.withLock {
+            val end = session.endTime ?: return@withLock false
+            val latest = rideDao.getSessionById(session.id) ?: return@withLock false
+            if (latest.isSynced) return@withLock true
+            val request = com.ridervoice.models.SyncRideRequest(
+                roomName = session.roomName,
+                startTime = java.time.Instant.ofEpochMilli(session.startTime).toString(),
+                endTime = java.time.Instant.ofEpochMilli(end).toString(),
+                distanceKm = session.totalDistanceMeters / 1000f,
+                privacyState = session.privacyState,
+                clientRideId = session.id
+            )
+            if (!apiService.syncRide(request).isSuccessful) return@withLock false
+            rideDao.updateSession(latest.copy(isSynced = true))
+            true
+        }
+
     private fun syncRides() {
         viewModelScope.launch {
             try {
                 val unsynced = rideDao.getUnsyncedSessions()
                 for (session in unsynced) {
                     if (session.endTime == null) continue
-                    val startIso = java.time.Instant.ofEpochMilli(session.startTime).toString()
-                    val endIso = java.time.Instant.ofEpochMilli(session.endTime).toString()
-                    val syncReq = com.ridervoice.models.SyncRideRequest(
-                        roomName = session.roomName,
-                        startTime = startIso,
-                        endTime = endIso,
-                        distanceKm = session.totalDistanceMeters / 1000f,
-                        privacyState = session.privacyState,
-                        clientRideId = session.id
-                    )
-                    val syncRes = apiService.syncRide(syncReq)
-                    if (syncRes.isSuccessful) {
-                        rideDao.updateSession(session.copy(isSynced = true))
-                    }
+                    syncMetadata(session)
                 }
             } catch (_: Exception) {
             }

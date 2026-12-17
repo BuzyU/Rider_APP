@@ -388,6 +388,7 @@ object MeshModule {
     ): MeshStatusNotifier = MeshStatusNotifier(
         context = context,
         audioCuePlayer = audioCuePlayer,
+        announceTransitions = false,
         languageProvider = { securePreferences.getAppLanguage() }
     )
 

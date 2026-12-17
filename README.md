@@ -157,7 +157,7 @@ The Android unit test suite covers protocol codecs, cryptography, multi-hop mesh
 
 ## Current Status & Documentation Index
 
-- **App Version Name (default):** `0.0.3.41` (`versionCode 3041`, `mobile-app/app/build.gradle`)
+- **App Version Name (default):** `0.0.3.42` (`versionCode 3042`, `mobile-app/app/build.gradle`)
 - **Automated Verification:** `1252` Android unit tests passing, `225` backend tests passing, `42` web-app Vitest tests passing, `lintDebug` / `lintVitalRelease` green, `compileDebugAndroidTestKotlin` green, `verifyReleaseOfflineMeshFlags` green.
 - **Known Limits & Pending Device Tests:** See [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md).
 - **Full Documentation Index:** Start at [`docs/README.md`](docs/README.md).

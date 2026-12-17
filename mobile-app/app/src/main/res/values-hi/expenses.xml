@@ -79,4 +79,14 @@
     <string name="split_error">खर्च नहीं खुल सके। अपना खाता और डिवाइस का स्टोरेज जाँचें।</string>
     <string name="split_save_error">बदलाव सेव नहीं हुए। फिर कोशिश करें।</string>
     <string name="split_share_error">साझा करने के लिए कोई ऐप नहीं मिला।</string>
+    <string name="split_pending">फ़ोन पर सेव है · शेयर करना बाकी है</string>
+    <string name="split_retry">फ़ोन पर सेव है। शेयर करने के लिए फिर टैप करें।</string>
+    <string name="split_relink">ग्रुप में जुड़े राइडर जाँचें। फिर टैप करें।</string>
+    <string name="split_check_group">ग्रुप का विवरण और आकार जाँचें। फिर टैप करें।</string>
+    <string name="gps_one">एक GPS स्थान रिकॉर्ड हुआ</string>
+    <string name="gps_one_hint">एक स्थान से रास्ता या गति नहीं दिख सकती।</string>
+    <string name="gps_map">Google Maps पर देखें</string>
+    <string name="gps_hide">मैप छिपाएँ</string>
+    <string name="gps_backup_point">GPS स्थान का बैकअप लें</string>
+    <string name="gps_longer">लंबा रूट उपलब्ध है। इस फ़ोन पर रीस्टोर करें।</string>
 </resources>

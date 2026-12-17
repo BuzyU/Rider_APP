@@ -159,6 +159,9 @@ class VoiceSessionCoordinator(
      */
     suspend fun fallbackToMesh(requireValidRoute: Boolean = true): Boolean = switchMutex.withLock {
         val mesh = meshTransport as? MeshControl ?: return@withLock false
+        if (_activeKind.value == PeerTransportKind.OFFLINE_MESH &&
+            audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH &&
+            meshTransport.state.value == VoiceTransportState.CONNECTED) return@withLock true
         if (requireValidRoute && !mesh.hasValidRoute.value) return@withLock false
         val lk = liveKitTransport as? LiveKitVoiceTransport
         val priorMicWanted = lk?.hadMicWantedBeforeLoss() ?: (liveKitTransport.micState.value == MicState.ON)
@@ -176,6 +179,13 @@ class VoiceSessionCoordinator(
                 }
             }
             if (!audioOwnershipArbiter.handoffLiveKitToOfflineMesh { }) return@withLock false
+            // Apply intent before opening AudioRecord. A previous mesh session can retain a stale toggle.
+            mesh.micController?.apply {
+                setPttPressed(false)
+                setMicToggled(false)
+                setUserMuted(priorUserMuted || priorDeafened)
+                setVoxEnabled(priorVoxActive)
+            }
             val enableRes = runCatchingCancellable { mesh.enableAudio() }
                 .getOrElse { EnableAudioResult.Failure(EnableAudioResult.Failure.Code.UNEXPECTED, it.javaClass.simpleName) }
             val ok = enableRes is EnableAudioResult.Success
@@ -190,11 +200,11 @@ class VoiceSessionCoordinator(
                 }
             }
             runCatchingCancellable { meshTransport.setDeafened(priorDeafened) }
-            mesh.micController?.setUserMuted(priorUserMuted)
+            mesh.micController?.setUserMuted(priorUserMuted || priorDeafened)
             if (priorVoxActive) {
                 mesh.micController?.setVoxEnabled(true)
                 mesh.micController?.setMicToggled(false)
-            } else if (priorMicWanted) {
+            } else if (priorMicWanted && !priorUserMuted && !priorDeafened) {
                 runCatchingCancellable { meshTransport.setMicrophoneEnabled(true) }
             }
             committed = true

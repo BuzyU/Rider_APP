@@ -111,10 +111,13 @@ class MeshAutoSwitchManager(
         const val MAX_DECISION_QUEUE_SIZE = MeshConfig.MAX_DEVICES * 3
         const val MAX_OBSERVATION_QUEUE_SIZE = MeshConfig.MAX_DEVICES * 5
 
-        /**
-         * Derives effective health signals without letting transient REST /health blips override a
-         * healthy, connected LiveKit WebRTC session on a validated network.
-         */
+        internal suspend fun awaitStableOnline(state: StateFlow<VoiceTransportState>, stabilityMs: Long): Boolean {
+            if (state.value != VoiceTransportState.CONNECTED) return false
+            val dropped = withTimeoutOrNull(stabilityMs) { state.first { it != VoiceTransportState.CONNECTED } }
+            return dropped == null && state.value == VoiceTransportState.CONNECTED
+        }
+
+        // A transient health probe failure must not override a healthy connected voice room.
         internal fun computeEffectiveSignals(
             signals: LocalHealthSignals,
             probeFailedSinceMs: Long?,
@@ -444,7 +447,7 @@ class MeshAutoSwitchManager(
                 var validatedOnlineWithoutLkSinceMs: Long? = null
                 var probeFailedSinceMs: Long? = null
                 var probeFailedWithoutLkSinceMs: Long? = null
-                var offlineEnteredAtMs: Long? = null
+                var offlineEnteredAtMs: Long? = if (coordinator.audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH) clock.nowMs() else null
 
                 val rideSyncJob = scope.launch {
                     activeRideRepository.state.collect { updated ->
@@ -796,7 +799,11 @@ class MeshAutoSwitchManager(
                                             }
                                         }
                                     }
-                                    val ok = withTimeoutOrNull(MeshConfig.HANDOFF_TIMEOUT_MS) {
+                                    // A peer commit may arrive during a brief local reconnect. Keep mesh audio
+                                    // until this phone's signaling link holds continuously as well.
+                                    val linkReady = recoveryStable || awaitStableOnline(
+                                        coordinator.liveKitTransport.state, convoyConfig.recoveryStabilityMs)
+                                    val ok = linkReady && withTimeoutOrNull(MeshConfig.HANDOFF_TIMEOUT_MS) {
                                         coordinator.recoverToLiveKit()
                                     } == true
                                     executor.onHandoffFinished(cmd.decision.decisionId, ok, clock.nowMs())
@@ -898,8 +905,9 @@ class MeshAutoSwitchManager(
                 }
                 } finally {
                     rideSyncJob.cancel()
+                    convoyExecutor?.interruptHandoff(clock.nowMs())
+                    healthSignalsProvider.setFastProbeMode(false)
                 }
-                healthSignalsProvider.setFastProbeMode(false)
 
                 if (!OfflineMeshGate.isOfflineAllowed()) {
                     val wasOffOnline = stateMachine.state.value != AutoSwitchState.ONLINE

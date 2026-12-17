@@ -30,10 +30,10 @@ internal data class Ledger(
     fun liveBatch(): Ledger = Ledger(trips.filter { it.id in livePending },
         known.filterKeys { it in livePending }, dirty.intersect(livePending), livePending)
 
-    fun acceptBatch(batch: Ledger): Ledger {
-        val retained = trips.filterNot { it.id in livePending }
-        return Ledger(batch.trips + retained, (known - livePending) + batch.known,
-            (dirty - livePending) + batch.dirty)
+    fun acceptBatch(batch: Ledger, sent: Set<String> = livePending): Ledger {
+        val retained = trips.filterNot { it.id in sent }
+        return Ledger(batch.trips + retained, (known - sent) + batch.known,
+            (dirty - sent) + batch.dirty, livePending - sent)
     }
 
     fun request(liveOnly: Boolean = false): String = JSONObject()

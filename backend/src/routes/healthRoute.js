@@ -169,6 +169,7 @@ router.get(['/', '/health', '/api/health'], (req, res) => {
     res.json({
         status: !schemaStructuralOk ? 'degraded' : (hasWarnings ? 'warning' : 'ok'),
         capabilities: ['shared-expenses', 'live-ride-rejoin'],
+        recordStorageReady: require('../services/schemaMigration').isRecordStorageReady(),
         uptime: Math.floor(process.uptime()),
         timestamp: new Date().toISOString(),
         cache: cacheService.stats(),

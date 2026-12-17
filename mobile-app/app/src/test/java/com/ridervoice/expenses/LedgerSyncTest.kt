@@ -75,6 +75,10 @@ class LedgerSyncTest {
             RawWaypointEntity(sessionId = "test", lat = 19.0 + index * 0.00001, lng = 73.0,
                 speedMps = 20f, heading = 120f, timestamp = 1700000000000L + index)
         }
+        val single = RecordedTrack.decode("one", RecordedTrack.encode(points.take(1))).single()
+        assertEquals(points.first().timestamp, single.timestamp)
+        assertEquals(points.first().lat, single.lat, 0.0)
+        assertThrows(IllegalArgumentException::class.java) { RecordedTrack.encode(emptyList()) }
         val restored = RecordedTrack.decode("replay", RecordedTrack.encode(points))
         assertEquals(RecordedTrack.LIMIT, restored.size)
         assertEquals(points.first().timestamp, restored.first().timestamp)

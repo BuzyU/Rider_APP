@@ -892,12 +892,6 @@ class OfflineMeshVoiceTransport(
             gateAllowed = gateAllowed,
             canClaimAudio = { audioOwnershipArbiter.owner.value == AudioOwner.OFFLINE_MESH },
             hasMicPermission = hasMicPermission,
-            onHardwareBusy = {
-                _micState.value = MicState.HARDWARE_BUSY
-                // Stop AudioRecord cleanly without nulling audioCapture so the next PTT press
-                // or mic toggle can self-heal and restart capture.
-                audioCapture?.stop()
-            },
             dispatcher = dispatcher,
             audioRecordFactory = audioRecordFactory,
             onPcmFrame = { pcm ->
@@ -909,6 +903,23 @@ class OfflineMeshVoiceTransport(
                 }
             }
         )
+        val readFailures = ArrayDeque<Long>()
+        aCapture.onReadFailure = { generation ->
+            transportScope?.launch {
+                startMutex.withLock {
+                    if (audioCapture !== aCapture || !aCapture.canRetryRead(generation) || paused || !micWanted ||
+                        audioOwnershipArbiter.owner.value != AudioOwner.OFFLINE_MESH) return@withLock
+                    _micState.value = MicState.HARDWARE_BUSY
+                    // Avoid an infinite restart loop on devices that repeatedly lose AudioRecord.
+                    val now = clock()
+                    while (readFailures.isNotEmpty() && now - readFailures.first() >= 30_000L) readFailures.removeFirst()
+                    if (readFailures.size < 3) {
+                        readFailures.addLast(now)
+                        scheduleHardwareBusyCaptureRetryLocked(aCapture)
+                    }
+                }
+            }
+        }
         aCapture.setNoiseSuppressionEnabled(noiseCancellationEnabled)
         aCapture.setHardwareAecEnabled(_audioRoute.value != AudioRoute.BLUETOOTH)
         aCapture.onFrameWithTimestamp = { pcm, nanos ->

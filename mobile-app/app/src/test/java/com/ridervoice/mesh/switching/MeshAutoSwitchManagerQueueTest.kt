@@ -52,6 +52,20 @@ import org.junit.Test
 import java.util.UUID
 
 class MeshAutoSwitchManagerQueueTest {
+    @Test
+    fun unstableOnlineProbeKeepsMeshUntilContinuousConnection() = runTest {
+        val state = MutableStateFlow(com.ridervoice.mesh.transport.VoiceTransportState.CONNECTED)
+        val unstable = async { MeshAutoSwitchManager.awaitStableOnline(state, 4000) }
+        advanceTimeBy(2000)
+        state.value = com.ridervoice.mesh.transport.VoiceTransportState.RECONNECTING
+        assertFalse(unstable.await())
+        state.value = com.ridervoice.mesh.transport.VoiceTransportState.CONNECTED
+        val stable = async { MeshAutoSwitchManager.awaitStableOnline(state, 4000) }
+        advanceTimeBy(3999)
+        assertFalse(stable.isCompleted)
+        assertTrue(stable.await())
+    }
+
 
     private fun createManager(
         clockNow: () -> Long = { 10_000L },

@@ -75,7 +75,8 @@ router.get('/shared', async (req, res) => {
             return { id: ownerId + ':' + id, name, riders, entries, viewer: memberIds.indexOf(uid), sender: sender(owner) }
         })
         res.set('Cache-Control', 'no-store').json({ shared })
-    } catch {
+    } catch (error) {
+        console.warn('[Expenses] Shared read failed', error.code || 'unavailable')
         res.status(503).json({ error: 'Shared expenses unavailable' })
     }
 })
@@ -159,6 +160,7 @@ router.post('/sync', async (req, res) => {
     } catch (error) {
         if (error.code === 'NOT_FRIEND') return res.status(403).json({ error: 'Select a current squad member' })
         if (['P2002', 'P2034', 'P2025'].includes(error.code)) return res.sendStatus(409)
+        console.warn('[Expenses] Sync failed', error.code || 'unavailable')
         res.status(503).json({ error: 'Expense sync unavailable' })
     }
 })

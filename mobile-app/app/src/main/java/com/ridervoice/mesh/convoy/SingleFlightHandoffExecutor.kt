@@ -50,6 +50,10 @@ class SingleFlightHandoffExecutor(
         nextRetryAllowedAtMs = 0L
     }
 
+    fun interruptHandoff(nowMs: Long) {
+        inFlightDecision?.let { onHandoffFinished(it.decisionId, success = false, nowMs = nowMs) }
+    }
+
     fun isInFlight(): Boolean = inFlightDecision != null
     fun hasExhaustedRetries(): Boolean = consecutiveFailures >= maxConsecutiveFailures
     fun currentDesiredDecision(): TransportDecision? = desiredDecision

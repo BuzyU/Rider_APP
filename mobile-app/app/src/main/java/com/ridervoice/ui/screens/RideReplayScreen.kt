@@ -1,6 +1,16 @@
 package com.ridervoice.ui.screens
 
 import android.content.Intent
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.Polyline
+import com.google.maps.android.compose.rememberCameraPositionState
+import com.google.maps.android.compose.rememberMarkerState
+import com.ridervoice.ui.screens.map.isMapsApiKeyConfigured
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -49,6 +59,34 @@ import com.ridervoice.ui.screens.expenses.ExpensesCard
 import com.ridervoice.ui.viewmodels.TrackStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+
+@Composable
+private fun RecordedRouteMap(waypoints: List<RawWaypointEntity>, activeIndex: Int) {
+    val context = LocalContext.current
+    if (!remember(context) { isMapsApiKeyConfigured(context) }) return
+    var show by remember(waypoints) { mutableStateOf(false) }
+    TextButton(onClick = { show = !show }) {
+        Text(stringResource(if (show) R.string.gps_hide else R.string.gps_map))
+    }
+    if (!show) return
+    val path = remember(waypoints) { waypoints.map { LatLng(it.lat, it.lng) } }
+    val camera = rememberCameraPositionState { position = CameraPosition.fromLatLngZoom(path.first(), 16f) }
+    val marker = rememberMarkerState(position = path[activeIndex])
+    LaunchedEffect(activeIndex) { marker.position = path[activeIndex] }
+    val color = Pop
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(loaded, path) {
+        if (loaded && path.any { it != path.first() }) {
+            val bounds = LatLngBounds.builder().apply { path.forEach { include(it) } }.build()
+            camera.move(CameraUpdateFactory.newLatLngBounds(bounds, 70))
+        }
+    }
+    GoogleMap(modifier = Modifier.fillMaxWidth().height(260.dp).clip(RoundedCornerShape(24.dp)),
+        cameraPositionState = camera, onMapLoaded = { loaded = true }) {
+        if (path.size > 1) Polyline(points = path, color = color, width = 9f)
+        Marker(state = marker)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -438,15 +476,20 @@ fun RideReplayScreen(
 
             if (session?.endTime != null && onTrack != null) {
                 if (trackStatus != TrackStatus.SAVED && trackStatus != TrackStatus.RESTORED) {
-                    if (hasTrack) {
+                    val backup = waypoints.isNotEmpty() && trackStatus != TrackStatus.LONGER
+                    if (backup) {
                         Text(stringResource(R.string.split_privacy), color = InkSecondary,
                             style = MaterialTheme.typography.bodySmall)
                     }
                     OutlinedButton(onClick = onTrack, enabled = trackStatus != TrackStatus.BUSY,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Icon(if (hasTrack) RvIcons.CloudDone else RvIcons.Download, null, Modifier.size(20.dp))
+                        Icon(if (backup) RvIcons.CloudDone else RvIcons.Download, null, Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(if (hasTrack) R.string.split_backup else R.string.split_restore))
+                        Text(stringResource(when {
+                            !backup -> R.string.split_restore
+                            hasTrack -> R.string.split_backup
+                            else -> R.string.gps_backup_point
+                        }))
                     }
                 }
                 trackStatus?.let {
@@ -454,12 +497,15 @@ fun RideReplayScreen(
                         TrackStatus.BUSY -> R.string.split_transferring
                         TrackStatus.SAVED -> R.string.split_backed_up
                         TrackStatus.RESTORED -> R.string.split_restored
+                        TrackStatus.LONGER -> R.string.gps_longer
                         TrackStatus.MISSING -> R.string.split_missing
                         TrackStatus.FAILED -> R.string.split_track_error
                     }), color = if (it == TrackStatus.FAILED) Brick else InkSecondary,
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
+
+            if (waypoints.isNotEmpty()) RecordedRouteMap(waypoints, activeIndex)
 
             Surface(
                 color = PaperRaised,
@@ -471,10 +517,11 @@ fun RideReplayScreen(
                     UiLoadState.Content(waypoints)
                 } else {
                     UiLoadState.Empty(
-                        title = if (waypoints.size == 1) stringResource(R.string.replay_gps_points_badge, 1)
+                        title = if (waypoints.size == 1) stringResource(R.string.gps_one)
                             else stringResource(R.string.replay_no_gps_title),
                         body = waypoints.singleOrNull()?.let {
-                            "${RvDateFormat.formatDecimal(it.lat, 5, appLocale)}, ${RvDateFormat.formatDecimal(it.lng, 5, appLocale)}"
+                            stringResource(R.string.gps_one_hint) + "\n" +
+                                "${RvDateFormat.formatDecimal(it.lat, 5, appLocale)}, ${RvDateFormat.formatDecimal(it.lng, 5, appLocale)}"
                         }
                             ?: stringResource(R.string.replay_no_gps_desc),
                         icon = RvIcons.Route

@@ -37,7 +37,7 @@ internal fun MyBalance(trip: Trip) {
 
 @Composable
 internal fun TripDetails(
-    trip: Trip, saving: Boolean, save: (Trip?) -> Unit, onReplay: (String) -> Unit, edit: (Int) -> Unit
+    trip: Trip, saving: Boolean, pending: Boolean, save: (Trip?) -> Unit, onReplay: (String) -> Unit, edit: (Int) -> Unit
 ) {
     val locale = rememberAppLocale()
     var payment by remember { mutableStateOf<Transfer?>(null) }
@@ -51,7 +51,7 @@ internal fun TripDetails(
                 if (trip.entries.isEmpty()) Hint(stringResource(R.string.split_empty)) else MyBalance(trip)
                 if (trip.sharedWithMe) Hint(stringResource(R.string.split_from, trip.sender.orEmpty()))
                 else {
-                    if (trip.live) Hint(stringResource(R.string.split_live))
+                    if (trip.live) Hint(stringResource(if (pending) R.string.split_pending else R.string.split_live))
                     Action(R.string.split_expense, !saving) { edit(-1) }
                 }
                 Hint(trip.riders.joinToString(" · "))

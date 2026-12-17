@@ -173,6 +173,7 @@ class AndroidHapticPort(context: Context) : HapticPort {
 class MeshStatusNotifier(
     context: Context,
     private val audioCuePlayer: MeshAudioCuePlayer = NoOpMeshAudioCuePlayer,
+    private val announceTransitions: Boolean = true,
     private val notificationPort: StatusNotificationPort = AndroidStatusNotificationPort(context),
     private val hapticPort: HapticPort = AndroidHapticPort(context),
     private val languageProvider: () -> String = { "" },
@@ -253,7 +254,10 @@ class MeshStatusNotifier(
             MeshStatusEvent.STARTING_OFFLINE, MeshStatusEvent.STARTING_ONLINE -> Unit
         }
 
-        audioCuePlayer.playCue(event, body, fallbackEn, isDeafened)
+        // In a live ride the voice coordinator speaks once, after ownership has actually changed.
+        if (announceTransitions || event == MeshStatusEvent.WIFI_OFF || event == MeshStatusEvent.LINK_FAILED) {
+            audioCuePlayer.playCue(event, body, fallbackEn, isDeafened)
+        }
     }
 
     fun notifyWifiOffStatus(

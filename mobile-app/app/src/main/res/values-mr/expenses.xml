@@ -79,4 +79,14 @@
     <string name="split_error">खर्च उघडता आले नाहीत. खाते आणि डिव्हाइसवरील जागा तपासा.</string>
     <string name="split_save_error">बदल जतन झाले नाहीत. पुन्हा प्रयत्न करा.</string>
     <string name="split_share_error">पाठवण्यासाठी अ‍ॅप उपलब्ध नाही.</string>
+    <string name="split_pending">फोनवर सेव्ह केले · शेअर करणे बाकी</string>
+    <string name="split_retry">फोनवर सेव्ह केले. पुन्हा शेअर करण्यासाठी टॅप करा.</string>
+    <string name="split_relink">ग्रुपमध्ये जोडलेले रायडर तपासा. पुन्हा टॅप करा.</string>
+    <string name="split_check_group">ग्रुपचे तपशील आणि आकार तपासा. पुन्हा टॅप करा.</string>
+    <string name="gps_one">एक GPS स्थान नोंदवले</string>
+    <string name="gps_one_hint">एका स्थानावरून मार्ग किंवा वेग दाखवता येत नाही.</string>
+    <string name="gps_map">Google Maps वर पहा</string>
+    <string name="gps_hide">नकाशा लपवा</string>
+    <string name="gps_backup_point">GPS स्थानाचा बॅकअप घ्या</string>
+    <string name="gps_longer">मोठा मार्ग उपलब्ध आहे. या फोनवर रिस्टोअर करा.</string>
 </resources>

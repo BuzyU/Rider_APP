@@ -203,12 +203,12 @@ function ownedRide(req) {
     const id = req.params.id
     return {
         riderId: req.user.uid,
-        OR: [{ clientRideId: id }, { id, clientRideId: null }]
+        OR: [{ clientRideId: id }, { id }]
     }
 }
 
 function validTrack(points) {
-    return Array.isArray(points) && points.length >= 2 && points.length <= 12000 &&
+    return Array.isArray(points) && points.length >= 1 && points.length <= 12000 &&
         points.every((p, i) => Array.isArray(p) && p.length === 5 && p.every(Number.isFinite) &&
             Number.isSafeInteger(p[0]) && p[0] > 0 && (!i || points[i - 1][0] <= p[0]) &&
             Math.abs(p[1]) <= 90 && Math.abs(p[2]) <= 180 && p[3] >= 0 && p[3] <= 500 &&
@@ -219,11 +219,19 @@ router.put('/route/:id', async (req, res) => {
     const points = req.body?.points
     if (!validTrack(points)) return res.status(400).json({ error: 'Invalid track' })
     try {
+        const where = { ...ownedRide(req), endTime: { not: null } }
+        // A partial recording must never replace a longer private backup from another device.
+        const current = await prisma.rideSession.findFirst({ where, select: { id: true, routeJson: true } })
+        if (!current) return res.sendStatus(404)
+        if (current.routeJson) {
+            const existing = JSON.parse(current.routeJson)
+            if (validTrack(existing) && existing.length > points.length) return res.sendStatus(409)
+        }
         const updated = await prisma.rideSession.updateMany({
-            where: { ...ownedRide(req), endTime: { not: null } },
+            where: { ...where, id: current.id, routeJson: current.routeJson },
             data: { routeJson: JSON.stringify(points) }
         })
-        res.sendStatus(updated.count ? 204 : 404)
+        res.sendStatus(updated.count ? 204 : 409)
     } catch {
         res.sendStatus(503)
     }

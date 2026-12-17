@@ -11,7 +11,7 @@ import com.ridervoice.data.local.RideDao
 import com.ridervoice.data.local.entities.RideSessionEntity
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
-import com.google.gson.JsonParser
+import retrofit2.HttpException
 import com.ridervoice.R
 import com.ridervoice.data.repository.SquadRepository
 import com.ridervoice.network.privateRecords
@@ -40,7 +40,8 @@ class ExpensesViewModel @Inject constructor(
     private val state: SavedStateHandle
 ) : ViewModel() {
     private val records by lazy { retrofit.privateRecords() }
-    private var ledger = Ledger()
+    private var ledger by mutableStateOf(Ledger())
+    internal val pending get() = ledger.livePending
     private val auth = FirebaseAuth.getInstance()
     private var store: TripStore? = null
     private var owner: String? = null
@@ -83,6 +84,11 @@ class ExpensesViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun catchUp() {
+        if (sharedRefresh?.isActive != true) refreshShared()
+        if (syncMessage != R.string.split_relink && syncMessage != R.string.split_check_group) syncPending()
     }
 
     fun refreshShared() {
@@ -137,6 +143,7 @@ class ExpensesViewModel @Inject constructor(
                 ride = state.get<String>("rideId")?.let { rideDao.getSessionById(it) }
                 ledger = data
                 trips = data.trips
+                if (pending.isNotEmpty()) queueRetry(uid)
                 loadHandles(uid)
                 refreshShared()
                 syncPending()
@@ -156,7 +163,12 @@ class ExpensesViewModel @Inject constructor(
         syncGroups(liveOnly = false)
     }
 
-    private fun syncPending() {
+    private fun queueRetry(uid: String) {
+        // The durable ledger is still retried on resume if the OS cannot enqueue background work.
+        runCatching { ExpenseSync.schedule(context, uid) }
+    }
+
+    fun syncPending() {
         if (ledger.livePending.isNotEmpty()) syncGroups(liveOnly = true)
     }
 
@@ -168,15 +180,8 @@ class ExpensesViewModel @Inject constructor(
             try {
                 check(uid == auth.currentUser?.uid)
                 val updated = withContext(Dispatchers.IO) {
-                    val batch = if (liveOnly) ledger.liveBatch() else ledger
-                    val response = records.syncExpenses(uid, JsonParser.parseString(batch.request(liveOnly)).asJsonObject)
-                    check(response.isSuccessful && auth.currentUser?.uid == uid)
-                    val result = batch.merge(requireNotNull(response.body()).toString(),
-                        context.getString(R.string.split_copy))
-                    if (liveOnly) check(result.known.keys.all { it in batch.livePending })
-                    val merged = if (liveOnly) ledger.acceptBatch(result) else result
-                    requireNotNull(store).writeLedger(merged)
-                    merged
+                    ExpenseSync.send(requireNotNull(store), uid, records, context.getString(R.string.split_copy),
+                        liveOnly) { auth.currentUser?.uid }
                 }
                 ledger = updated
                 trips = updated.trips
@@ -187,8 +192,18 @@ class ExpensesViewModel @Inject constructor(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                syncMessage = R.string.split_sync_error
+            } catch (error: Exception) {
+                if (uid == auth.currentUser?.uid) {
+                    withContext(Dispatchers.IO) { runCatching { store?.readLedger() }.getOrNull() }?.let {
+                        ledger = it
+                        trips = it.trips
+                    }
+                }
+                syncMessage = when ((error as? HttpException)?.code()) {
+                    403 -> R.string.split_relink
+                    400, 413 -> R.string.split_check_group
+                    else -> R.string.split_sync_error
+                }
             } finally {
                 syncing = false
             }
@@ -201,8 +216,9 @@ class ExpensesViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 check(owner == auth.currentUser?.uid)
-                val updated = ledger.edit(next)
-                withContext(Dispatchers.IO) { requireNotNull(store).writeLedger(updated) }
+                val uid = requireNotNull(owner)
+                val updated = withContext(Dispatchers.IO) { ExpenseSync.save(requireNotNull(store), ledger, next) }
+                if (updated.livePending.isNotEmpty()) queueRetry(uid)
                 ledger = updated
                 syncMessage = R.string.split_local
                 trips = next

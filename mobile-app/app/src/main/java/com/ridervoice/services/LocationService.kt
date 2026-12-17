@@ -33,7 +33,6 @@ class LocationService @Inject constructor(
 ) {
     companion object {
         private const val TAG = "LocationService"
-        private const val MIN_DISTANCE_METERS = 2f
         private const val BATTERY_CACHE_TTL_MS = 60_000L
     }
 
@@ -58,7 +57,14 @@ class LocationService @Inject constructor(
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             if (!_isTracking.value) return
-            val loc = result.lastLocation ?: return
+            val previous = _currentLocation.value
+            val now = android.os.SystemClock.elapsedRealtimeNanos()
+            val loc = result.locations.asReversed().firstOrNull { fix ->
+                fix.hasAccuracy() && fix.latitude in -90.0..90.0 && fix.longitude in -180.0..180.0 &&
+                    LocationPolicy.acceptsFix((now - fix.elapsedRealtimeNanos) / 1_000_000, fix.accuracy,
+                        previous?.let { (fix.elapsedRealtimeNanos - it.elapsedRealtimeNanos) / 1_000_000 },
+                        previous?.distanceTo(fix) ?: 0f, previous?.accuracy ?: 0f)
+            } ?: return
             com.ridervoice.diagnostics.PowerProbe.recordGpsFix()
             _currentLocation.value = loc
             maybeUpdateInterval(loc)
@@ -135,7 +141,7 @@ class LocationService @Inject constructor(
         if (isNetworkDegraded && desiredInterval < 10_000L) {
             desiredInterval = 10_000L
         }
-        val desiredPriority = LocationPolicy.priority(speedKmh, thermal)
+        val desiredPriority = LocationPolicy.priority(speedKmh, thermal, !charging && batteryPct < 15)
 
         if (desiredInterval != currentIntervalMs || desiredPriority != currentPriority) {
             currentIntervalMs = desiredInterval
@@ -149,7 +155,8 @@ class LocationService @Inject constructor(
     private fun updateLocationRequest(priority: Int, intervalMs: Long) {
         fusedClient.removeLocationUpdates(locationCallback)
         val request = LocationRequest.Builder(priority, intervalMs)
-            .setMinUpdateDistanceMeters(MIN_DISTANCE_METERS)
+            .setMaxUpdateAgeMillis(0)
+            .setWaitForAccurateLocation(true)
             .build()
         val looper = handlerThread?.looper ?: Looper.getMainLooper()
         fusedClient.requestLocationUpdates(request, locationCallback, looper)

@@ -105,6 +105,8 @@ web-app/src/components/Compatibility.tsx
 web-app/src/components/HowItWorks.tsx
 web-app/src/components/WaitlistForm.tsx
 backend/src/routes/rideRoutes.js
+backend/src/routes/expenseRoutes.js
+backend/prisma/migrations/20261217_expense_groups/migration.sql
 backend/test/ride_routes_wp25.test.js
 mobile-app/app/src/main/java/com/ridervoice/diagnostics/data/DiagnosticsDatabase.kt
 mobile-app/app/src/main/java/com/ridervoice/diagnostics/di/DiagnosticsModule.kt

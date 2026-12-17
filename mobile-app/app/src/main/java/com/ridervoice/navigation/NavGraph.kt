@@ -27,6 +27,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.ridervoice.ui.components.RvBottomNavigationBar
 import com.ridervoice.ui.components.shouldShowBottomBar
 import com.ridervoice.ui.screens.*
+import com.ridervoice.ui.screens.expenses.ExpensesScreen
 import com.ridervoice.ui.screens.map.ConvoyRoomWithMapHost
 import com.ridervoice.ui.theme.Paper
 import com.ridervoice.ui.theme.RvMotion
@@ -267,6 +268,7 @@ fun NavGraph(
                 onSquadClick         = { navController.navigate(Routes.SQUAD) },
                 onSettingsClick      = { navController.navigate(Routes.SETTINGS) },
                 onRideHistoryClick   = { navController.navigate(Routes.RIDE_STATS) },
+                onExpensesClick      = { navController.navigate(Routes.expensesPath()) { launchSingleTop = true } },
                 onDeviceSetupClick   = { navController.navigate(Routes.deviceSetupPath("GLOBAL", isHost = false)) },
                 onAccountClick       = { navController.navigate(Routes.ACCOUNT) },
 
@@ -296,6 +298,14 @@ fun NavGraph(
             )
         }
 
+        composable(Routes.EXPENSES, arguments = listOf(navArgument("rideId") {
+            type = NavType.StringType
+            nullable = true
+            defaultValue = null
+        })) {
+            ExpensesScreen(onBack = { navController.popBackStack() },
+                onReplay = { navController.navigate(Routes.rideReplayPath(it)) })
+        }
         composable(Routes.HOST_SETUP) {
             HostSetupScreen(
                 onConvoyCreated = { convoyName ->
@@ -575,6 +585,15 @@ fun NavGraph(
                 errorMessage = replay?.errorMessage,
                 isLoading = replay == null,
                 onRetry = { statsVm.loadReplay(rideId) },
+                onSplit = { id ->
+                    if (navController.previousBackStackEntry?.destination?.route == Routes.EXPENSES) {
+                        navController.popBackStack()
+                    } else {
+                        navController.navigate(Routes.expensesPath(id)) { launchSingleTop = true }
+                    }
+                },
+                onTrack = statsVm::transferTrack,
+                trackStatus = replay?.trackStatus,
                 onBack = { navController.popBackStack() }
             )
         }

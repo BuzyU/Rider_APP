@@ -63,6 +63,7 @@ object RvMotion {
 
         Routes.REGISTER to RouteTransitionPolicy.DRILL_DOWN,
         Routes.HOST_SETUP to RouteTransitionPolicy.DRILL_DOWN,
+        Routes.EXPENSES to RouteTransitionPolicy.DRILL_DOWN,
         Routes.INVITE_FRIENDS to RouteTransitionPolicy.DRILL_DOWN,
         Routes.LOBBY to RouteTransitionPolicy.DRILL_DOWN,
         Routes.INVITES_INBOX to RouteTransitionPolicy.DRILL_DOWN,

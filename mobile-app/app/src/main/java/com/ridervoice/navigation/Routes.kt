@@ -4,6 +4,7 @@ object Routes {
     const val SPLASH         = "splash"
     const val LOGIN          = "login"
     const val HOME           = "home"
+    const val EXPENSES       = "expenses?rideId={rideId}"
     const val SQUAD          = "squad"
     const val SQUAD_REQUESTS = "squad_requests"
     const val RIDE_STATS     = "ride_stats"
@@ -60,6 +61,9 @@ object Routes {
         val safe = roomName.ifBlank { "Convoy" }
         return "sos/${android.net.Uri.encode(safe)}"
     }
+
+    fun expensesPath(rideId: String? = null): String =
+        if (rideId == null) "expenses" else "expenses?rideId=${android.net.Uri.encode(rideId)}"
 
     fun rideReplayPath(rideId: String): String {
         val safe = rideId.ifBlank { "latest" }

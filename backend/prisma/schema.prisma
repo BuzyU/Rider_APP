@@ -25,9 +25,21 @@ model User {
   receivedInvites        RideInvite[]  @relation("Invitee")
   deviceTokens           DeviceToken[]
   rides                  RideSession[]
+  expenseGroups          ExpenseGroup[]
   alerts                 EmergencyAlert[] @relation("AlertSender")
   ownedRooms             Room[]        @relation("RoomOwner")
   createRequests         RideCreateRequest[]
+}
+
+model ExpenseGroup {
+  ownerId   String
+  id        String   @db.Uuid
+  revision  String   @db.Uuid
+  payload   Json
+  updatedAt DateTime @default(now()) @updatedAt
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, id])
 }
 
 model DeviceToken {

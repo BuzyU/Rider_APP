@@ -46,6 +46,8 @@ import java.util.Locale
 import kotlin.math.*
 import com.ridervoice.ui.theme.RvDateFormat
 import com.ridervoice.ui.theme.rememberAppLocale
+import com.ridervoice.ui.screens.expenses.ExpensesCard
+import com.ridervoice.ui.viewmodels.TrackStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 
@@ -59,7 +61,10 @@ fun RideReplayScreen(
     session: RideSessionEntity? = null,
     errorMessage: String? = null,
     isLoading: Boolean = false,
-    onRetry: (() -> Unit)? = null
+    onRetry: (() -> Unit)? = null,
+    onSplit: ((String) -> Unit)? = null,
+    onTrack: (() -> Unit)? = null,
+    trackStatus: TrackStatus? = null
 ) {
     val context = LocalContext.current
     var timelineProgress by remember { mutableFloatStateOf(0f) }
@@ -419,6 +424,10 @@ fun RideReplayScreen(
                 }
             }
 
+            if (session?.endTime != null && onSplit != null) {
+                ExpensesCard { onSplit(session.id) }
+            }
+
             // Section Header: Cartography & Route Replay
             Text(
                 text = stringResource(R.string.replay_section_route),
@@ -427,6 +436,31 @@ fun RideReplayScreen(
                 letterSpacing = 0.9.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
+
+            if (session?.endTime != null && onTrack != null) {
+                if (trackStatus != TrackStatus.SAVED && trackStatus != TrackStatus.RESTORED) {
+                    if (hasTrack) {
+                        Text(stringResource(R.string.split_privacy), color = InkSecondary,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton(onClick = onTrack, enabled = trackStatus != TrackStatus.BUSY,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Icon(if (hasTrack) RvIcons.CloudDone else RvIcons.Download, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(if (hasTrack) R.string.split_backup else R.string.split_restore))
+                    }
+                }
+                trackStatus?.let {
+                    Text(stringResource(when (it) {
+                        TrackStatus.BUSY -> R.string.split_transferring
+                        TrackStatus.SAVED -> R.string.split_backed_up
+                        TrackStatus.RESTORED -> R.string.split_restored
+                        TrackStatus.MISSING -> R.string.split_missing
+                        TrackStatus.FAILED -> R.string.split_track_error
+                    }), color = if (it == TrackStatus.FAILED) Brick else InkSecondary,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
 
             Surface(
                 color = PaperRaised,

@@ -33,6 +33,7 @@ import com.ridervoice.ui.components.InlineError
 import com.ridervoice.ui.components.RvStateHost
 import com.ridervoice.ui.components.TabProfileAvatar
 import com.ridervoice.ui.components.UiLoadState
+import com.ridervoice.ui.screens.expenses.ExpensesCard
 import com.ridervoice.ui.theme.*
 import com.ridervoice.ui.viewmodels.HomeViewModel
 import com.ridervoice.utils.OEMBatteryWarning
@@ -56,6 +57,7 @@ fun HomeScreen(
     onInvitesInboxClick: () -> Unit = { onJoinRideClick() },
     onSosClick: () -> Unit = {},
     onAccountClick: () -> Unit = {},
+    onExpensesClick: () -> Unit = {},
     onLogoutSuccess: () -> Unit = {},
     isLoading: Boolean = false,
     errorMessage: String? = null,
@@ -627,6 +629,7 @@ fun HomeScreen(
                     }
                 }
             }
+            ExpensesCard(onExpensesClick)
         }
 
         // Pinned Emergency SOS Bar directly above the bottom navigation bar

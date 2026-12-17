@@ -64,10 +64,12 @@ describe('WP-28: Rides & Testers real PostgreSQL integration', { timeout: 120000
 
         const app = express()
         app.use(express.json())
-        app.use('/api/rides', (req, _res, next) => {
-            req.user = { uid: 'rider_wp28', email: 'rider_wp28@test.ridervoice.local', name: 'Rider WP28' }
+        app.use((req, _res, next) => {
+            req.user = { uid: req.get('Test-Owner') || 'rider_wp28', email: 'rider_wp28@test.ridervoice.local', name: 'Rider WP28' }
             next()
-        }, rideRoutes)
+        })
+        app.use('/api/rides', rideRoutes)
+        app.use('/api/expenses', require('../src/routes/expenseRoutes'))
         app.use('/api/testers', testerRoutes)
 
         await new Promise((resolve) => {
@@ -136,6 +138,62 @@ describe('WP-28: Rides & Testers real PostgreSQL integration', { timeout: 120000
         assert.strictEqual(history[0].id, firstBody.rideId)
         assert.strictEqual(history[0].clientRideId, 'client-ride-wp28-001')
         assert.strictEqual(history[0].distanceKm, 56.8)
+    })
+
+    it('stores versioned groups per owner, rejects invalid shares and preserves concurrent changes', async () => {
+        const owner = 'rider_wp28'
+        const sync = (changes, known = {}, remove = [], uid = owner, header = uid) =>
+            fetch(baseUrl + '/api/expenses/sync', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Test-Owner': uid, 'X-Rider-Id': header },
+                body: JSON.stringify({ changes, known, remove })
+            })
+        const id = require('crypto').randomUUID()
+        const bill = { type: 'bill', mode: 'EXTRAS', title: 'Food', payer: 0, amount: 2600,
+            time: Date.now(), shares: { 0: 1000, 1: 1600 }, extras: { 1: 600 } }
+        const group = { id, name: 'Day trip', riders: ['A', 'B'], rideId: 'ride-a', entries: [bill] }
+        assert.equal((await sync([group], {}, [], 'other', owner)).status, 403)
+        for (const broken of [{ amount: 1 }, { payer: 2 }, { extras: { 1: 0 } }, { amount: 0.1 }]) {
+            assert.equal((await sync([{ ...group, entries: [{ ...bill, ...broken }] }])).status, 400)
+        }
+        const initial = await (await sync([group])).json()
+        assert.ok(initial.versions[id])
+        assert.deepEqual(initial.incoming, [])
+        assert.deepEqual((await (await sync([])).json()).incoming, [group])
+        assert.deepEqual((await (await sync([], {}, [], 'other')).json()).incoming, [])
+        const newer = { ...group, name: 'Day two', entries: [...group.entries,
+            { type: 'payment', time: Date.now(), amount: 500, from: 1, to: 0 }] }
+        const changed = await (await sync([newer], initial.versions)).json()
+        assert.notEqual(changed.versions[id], initial.versions[id])
+        const stale = await (await sync([group], initial.versions)).json()
+        assert.deepEqual(stale.incoming, [newer])
+        assert.deepEqual((await (await sync([], initial.versions, [id])).json()).incoming, [newer])
+        assert.deepEqual((await (await sync([], changed.versions, [id])).json()).versions, {})
+        assert.deepEqual((await (await sync([group], initial.versions)).json()).versions, {})
+    })
+
+    it('backs up a private route, preserves it through metadata sync and restricts playback to its rider', async () => {
+        const data = { clientRideId: 'private-route', startTime: '2026-12-12T06:00:00Z', endTime: '2026-12-12T07:00:00Z' }
+        const headers = { 'Content-Type': 'application/json' }
+        const upload = () => fetch(baseUrl + '/api/rides/sync', { method: 'POST', headers, body: JSON.stringify(data) })
+        assert.equal((await upload()).status, 201)
+        const url = baseUrl + '/api/rides/route/private-route'
+        const points = [[1000, 19, 73, 2, 3], [2000, 19.01, 73.01, 1, 25]]
+        const put = (track, extra = {}) => fetch(url, {
+            method: 'PUT', headers: { ...headers, ...extra }, body: JSON.stringify({ points: track })
+        })
+        assert.equal((await put(points.slice().reverse())).status, 400)
+        assert.equal((await put(points, { 'Test-Owner': 'other' })).status, 404)
+        assert.equal((await put(points)).status, 204)
+        assert.equal((await upload()).status, 201)
+        assert.equal((await fetch(url, { headers: { 'Test-Owner': 'other' } })).status, 404)
+        assert.deepEqual(await (await fetch(url)).json(), { points })
+        const history = await fetch(baseUrl + '/api/rides/history?limit=1')
+        assert.equal((await history.json())[0].routeJson, null)
+        const cursor = history.headers.get('x-next-cursor')
+        assert.ok(cursor)
+        const older = await (await fetch(baseUrl + '/api/rides/history?cursor=' + cursor)).json()
+        assert.ok(older.length && !older.some(ride => ride.id === cursor))
     })
 
     it('POST /api/testers persists application to PostgreSQL and rejects overwrites on duplicate email', async () => {

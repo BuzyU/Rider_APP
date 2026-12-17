@@ -362,6 +362,15 @@ fun RideStatsScreen(
                     }
                 }
 
+                if (uiState.nextCursor != null) {
+                    item(key = "older_rides") {
+                        OutlinedButton(onClick = viewModel::loadOlder, enabled = !uiState.loadingOlder,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            if (uiState.loadingOlder) CircularProgressIndicator(Modifier.size(22.dp))
+                            else Text(stringResource(if (uiState.olderFailed) R.string.action_retry else R.string.split_older))
+                        }
+                    }
+                }
                 // Bottom Field Journal / Replay Card (Matches Image 1 bottom footer tile)
                 item {
                     Spacer(modifier = Modifier.height(2.dp))

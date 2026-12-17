@@ -156,6 +156,9 @@ describe('Gate 5: Database Migrations & Schema Drift', () => {
             await runSqlFile('ridervoice_fresh', sosClientAlertIdMigrationPath)
             await runSqlFile('ridervoice_fresh', lastLobbyPollAtMigrationPath)
             await runSqlFile('ridervoice_fresh', webDefaultsMigrationPath)
+            const expenses = path.join(__dirname, '../prisma/migrations/20261217_expense_groups/migration.sql')
+            await runSqlFile('ridervoice_prev', expenses)
+            await runSqlFile('ridervoice_fresh', expenses)
 
             // 3. Diff fresh DB against schema.prisma and assert no drift
             const dbUrl = `postgresql://postgres:password@localhost:${testPort}/ridervoice_fresh`

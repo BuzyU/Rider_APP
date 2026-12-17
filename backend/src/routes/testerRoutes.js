@@ -87,7 +87,7 @@ router.post('/', async (req, res, next) => {
             emailService.sendTesterWelcomeEmailSafe({
                 name: normalizedName,
                 email: normalizedEmail,
-                version: process.env.LATEST_APP_VERSION || 'v0.0.3.37',
+                version: process.env.LATEST_APP_VERSION || 'v0.0.3.38',
                 releasePageUrl: 'https://github.com/BuzyU/Rider_APP/releases/latest'
             })
         }

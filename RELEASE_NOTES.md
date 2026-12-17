@@ -1,3 +1,32 @@
+## RiderVoice v0.0.3.38 Release Notes
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.38` |
+| **Version Code** | `3038` |
+| **Release Tag** | `v0.0.3.38` |
+| **Download APK** | `Rider_APP-v0.0.3.38.apk` |
+
+### What's new
+
+- Hear who joins or disconnects from your voice room, online and offline. Each phone uses its own English, Hindi or Marathi setting.
+- Split fuel, meals and other ride expenses equally, enter exact amounts or add individual extras to a shared cost.
+- See who owes whom, record settlements and share a summary. Save groups offline and sync them to your account when connected.
+- Load older rides, open a ride from its expense group and replay saved routes. You can back up and restore GPS tracks through your account.
+
+### Improvements
+
+- Rising and falling tones distinguish joins from disconnects. Speech preserves vowel signs in Hindi and Marathi names.
+- Repeated connection notices stay quiet, while a rider who leaves and quickly rejoins is announced again.
+
+### Testing notes
+
+- Open Settings → Voice Announcements → Convoy Riders to control rider alerts. Install the Android voice pack for your language to hear it offline. If unavailable, the app uses an installed English voice or just the tones.
+- With two phones in a room, disconnect one and rejoin. Repeat in offline mode and listen for one alert per change on the other phone.
+- Try a ₹600 shared bill for three riders with a ₹50 extra for one rider. The shares should be ₹250, ₹200 and ₹200.
+
+---
+
 ## RiderVoice v0.0.3.37 Release Notes
 
 RiderVoice **v0.0.3.37** completes the full 31-package cross-stack security, safety, voice/mesh reliability, backend/web hardening, Supabase egress remediation, and CI verification overhaul (Waves 0–3).

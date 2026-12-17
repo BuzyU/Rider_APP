@@ -53,7 +53,6 @@ import com.ridervoice.state.ActiveRideRepository
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -105,7 +104,7 @@ class Stage3ReachabilityTest {
     private class FakeLink(val linkEndpoints: MutableSet<MeshEndpoint> = mutableSetOf()) : MeshLink {
         override val linkId: String = "fake"
         override val state: StateFlow<MeshLinkState> = MutableStateFlow(MeshLinkState.RUNNING)
-        override val incomingFrames: Flow<MeshFrame> = MutableSharedFlow()
+        override val incomingFrames = MutableSharedFlow<MeshFrame>()
         override suspend fun start() {}
         override suspend fun stop() {}
         override fun send(endpoint: MeshEndpoint, payload: ByteArray): Boolean = true
@@ -148,6 +147,52 @@ class Stage3ReachabilityTest {
 
         assertEquals("startDiscoveryOnly must pick up the name from identityProvider", "UpdatedRider", transport.currentIdentity.displayName)
         transport.stop()
+    }
+
+    @Test
+    fun activeOfflineRoomAnnouncesOneJoinAndDisconnectDespiteRepeatedHello() = runTest {
+        val link = FakeLink()
+        val session = OfflineSession.create(1000L)
+        val peer = TestIds.uuid("peer")
+        val transport = OfflineMeshVoiceTransport(
+            identityProvider = { MeshIdentity(TestIds.uuid("self"), "Me") },
+            audioOwnershipArbiter = AudioOwnershipArbiter(),
+            clock = { 1000L }, monotonicClock = { 1000L },
+            gateAllowed = { true }, dispatcher = StandardTestDispatcher(testScheduler),
+            linkFactory = { link }, broadcastProvider = { emptyList() }
+        )
+        val events = mutableListOf<Triple<Boolean, String, String?>>()
+        transport.onPeerPresenceAnnouncement = { connected, id, name, _ ->
+            events.add(Triple(connected, id, name))
+        }
+        suspend fun deliver(type: MeshPacketType, sequence: Int) {
+            val packet = MeshPacket(
+                type = type, sourceId = peer, previousHopId = peer, sessionId = session.sessionId,
+                sequence = sequence, captureTimestamp = 1000L, ttl = 3, hopCount = 0,
+                audioFormat = AudioFormatId.NONE, epoch = 1,
+                payload = if (type == MeshPacketType.HELLO) HelloCodec.encode(
+                    HelloPayload(deviceId = peer, name = "Piyush", graphVersion = 1, neighborIds = emptyList())
+                ) else byteArrayOf()
+            )
+            val wire = MeshPacketCodec.encode(packet, session.payloadKey())
+            link.incomingFrames.emit(MeshFrame(MeshEndpoint("192.168.1.50", 45454), wire))
+            runCurrent()
+        }
+        try {
+            transport.startDiscoveryOnly(session)
+            runCurrent()
+            deliver(MeshPacketType.HELLO, 1)
+            deliver(MeshPacketType.BYE, 2)
+            assertTrue("Standby discovery must stay silent", events.isEmpty())
+            transport.enableAudio()
+            runCurrent()
+            deliver(MeshPacketType.HELLO, 3)
+            deliver(MeshPacketType.HELLO, 4)
+            deliver(MeshPacketType.BYE, 5)
+            assertEquals(listOf(Triple(true, peer, "Piyush"), Triple(false, peer, "Piyush")), events)
+        } finally {
+            transport.stop()
+        }
     }
 
     @Test

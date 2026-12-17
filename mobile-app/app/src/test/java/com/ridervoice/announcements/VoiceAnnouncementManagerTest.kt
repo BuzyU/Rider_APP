@@ -1,7 +1,11 @@
 package com.ridervoice.announcements
 
+import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import com.ridervoice.mesh.notification.AndroidMeshAudioCuePlayer
 import com.ridervoice.security.SecurePreferences
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -50,8 +54,8 @@ class VoiceAnnouncementManagerTest {
 
         prefs.saveAppLanguage("hi")
         assertTrue(mgr.announce(AnnouncementEvent.RiderJoined("Umer")))
-        assertEquals("Umer राइड में शामिल हुए", fake.played[0].spokenText)
-        assertEquals("Umer joined the ride", fake.played[0].fallbackEnglishText)
+        assertEquals("Umer वॉइस रूम में शामिल हुए", fake.played[0].spokenText)
+        assertEquals("Umer joined the voice room", fake.played[0].fallbackEnglishText)
 
         prefs.saveAppLanguage("mr")
         assertTrue(mgr.announce(AnnouncementEvent.SwitchedToOffline))
@@ -61,6 +65,62 @@ class VoiceAnnouncementManagerTest {
         prefs.saveAppLanguage("en")
         assertTrue(mgr.announce(AnnouncementEvent.RouteLeg2Started))
         assertEquals("Navigating to destination", fake.played[2].spokenText)
+    }
+
+    @Test
+    fun roomPresenceUsesListenerLanguageAndPreservesNamesWithVowelSigns() {
+        val prefs = SecurePreferences(context = null)
+        val fake = FakeCuePlayer()
+        val mgr = VoiceAnnouncementManager(fake, prefs, clock = { 10_000L })
+        for ((lang, join, disconnect) in listOf(
+            Triple("en", "Piyush joined the voice room", "Piyush disconnected from the voice room"),
+            Triple("hi", "पीयूष वॉइस रूम में शामिल हुए", "पीयूष का वॉइस रूम से कनेक्शन टूट गया है"),
+            Triple("mr", "पीयूष व्हॉइस रूममध्ये सामील झाले", "पीयूष यांचा व्हॉइस रूमशी संपर्क तुटला आहे")
+        )) {
+            prefs.saveAppLanguage(lang)
+            val name = if (lang == "en") "Piyush" else "🏍️ पीयूष"
+            assertTrue(mgr.announceRiderPresence(true, "peer", name, false))
+            assertEquals(join, fake.played.last().spokenText)
+            assertEquals(AnnouncementChime.RIDER_EVENT, fake.played.last().chime)
+            assertTrue(mgr.announceRiderPresence(false, "peer", name, false))
+            assertEquals(disconnect, fake.played.last().spokenText)
+            assertEquals(AnnouncementChime.RIDER_DISCONNECT, fake.played.last().chime)
+            assertTrue(fake.played.last().fallbackEnglishText.endsWith(" disconnected from the voice room"))
+        }
+    }
+
+    @Test
+    fun presenceDeduplicatesByPeerAndAllowsImmediateRejoinWithoutSpeakingIds() {
+        val prefs = SecurePreferences(context = null).apply { saveAppLanguage("en") }
+        val fake = FakeCuePlayer()
+        val mgr = VoiceAnnouncementManager(fake, prefs, clock = { 10_000L })
+        assertTrue(mgr.announceRiderPresence(true, "peer1", "Piyush", false))
+        assertFalse(mgr.announceRiderPresence(true, "peer1", "Piyush", false))
+        assertTrue(mgr.announceRiderPresence(true, "peer2", "Piyush", false))
+        assertTrue(mgr.announceRiderPresence(false, "peer1", "Piyush", false))
+        assertFalse(mgr.announceRiderPresence(false, "peer1", "Piyush", false))
+        assertTrue(mgr.announceRiderPresence(true, "peer1", "Piyush", false))
+        assertTrue(mgr.announceRiderPresence(false, "private-id", null, false))
+        assertEquals("A rider disconnected from the voice room", fake.played.last().spokenText)
+        assertFalse(mgr.announceRiderPresence(false, "peer2", "Piyush", true))
+        prefs.setAnnouncementCategoryEnabled(SecurePreferences.KEY_ANNOUNCEMENTS_CAT_RIDERS, false)
+        assertFalse(mgr.announceRiderPresence(false, "peer2", "Piyush", false))
+        assertEquals(5, fake.played.size)
+    }
+
+    @Test
+    fun offlineSpeechPrefersInstalledLanguageThenLocalEnglishAndSkipsNetworkVoices() {
+        fun voice(lang: String, network: Boolean = false, missing: Boolean = false): Voice = mockk {
+            every { locale } returns Locale(lang)
+            every { isNetworkConnectionRequired } returns network
+            every { features } returns if (missing) setOf(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) else emptySet()
+        }
+        val unavailable = listOf(voice("mr", network = true), voice("mr", missing = true), voice("hi"))
+        val english = voice("en")
+        val marathi = voice("mr")
+        assertEquals(null, AndroidMeshAudioCuePlayer.offlineVoice(unavailable, "mr"))
+        assertEquals(english, AndroidMeshAudioCuePlayer.offlineVoice(unavailable + english, "mr"))
+        assertEquals(marathi, AndroidMeshAudioCuePlayer.offlineVoice(unavailable + english + marathi, "mr"))
     }
 
     @Test

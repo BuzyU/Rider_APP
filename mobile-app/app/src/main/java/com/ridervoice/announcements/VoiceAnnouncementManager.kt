@@ -12,6 +12,7 @@ enum class AnnouncementChime {
     SWITCH_OFFLINE,
     SWITCH_ONLINE,
     RIDER_EVENT,
+    RIDER_DISCONNECT,
     NAVIGATION,
     SYSTEM_INFO
 }
@@ -87,17 +88,11 @@ sealed class AnnouncementEvent(
     )
 
     // P2: Rider membership, Audio/Bluetooth, Route Legs
-    data class RiderJoined(val riderName: String?) : AnnouncementEvent(
+    data class RiderJoined(val riderName: String?, val riderId: String? = null) : AnnouncementEvent(
         "rider_joined", AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.RIDERS, AnnouncementChime.RIDER_EVENT, 8_000L
     )
-    data class RiderLeft(val riderName: String?) : AnnouncementEvent(
-        "rider_left", AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.RIDERS, AnnouncementChime.RIDER_EVENT, 8_000L
-    )
-    data class RiderConnected(val riderName: String?) : AnnouncementEvent(
-        "rider_connected", AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.RIDERS, AnnouncementChime.RIDER_EVENT, 8_000L
-    )
-    data class RiderDisconnected(val riderName: String?) : AnnouncementEvent(
-        "rider_disconnected", AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.RIDERS, AnnouncementChime.RIDER_EVENT, 8_000L
+    data class RiderDisconnected(val riderName: String?, val riderId: String? = null) : AnnouncementEvent(
+        "rider_disconnected", AnnouncementPriority.P2_IMPORTANT, AnnouncementCategory.RIDERS, AnnouncementChime.RIDER_DISCONNECT, 8_000L
     )
     data class BluetoothChanged(val connected: Boolean, val deviceName: String? = null) : AnnouncementEvent(
         if (connected) "bt_connected" else "bt_disconnected",
@@ -136,10 +131,8 @@ sealed class AnnouncementEvent(
 
     fun subjectKey(): String = when (this) {
         is SosReceived -> riderName.orEmpty().lowercase(Locale.ROOT)
-        is RiderJoined -> riderName.orEmpty().lowercase(Locale.ROOT)
-        is RiderLeft -> riderName.orEmpty().lowercase(Locale.ROOT)
-        is RiderConnected -> riderName.orEmpty().lowercase(Locale.ROOT)
-        is RiderDisconnected -> riderName.orEmpty().lowercase(Locale.ROOT)
+        is RiderJoined -> riderId ?: riderName.orEmpty().lowercase(Locale.ROOT)
+        is RiderDisconnected -> riderId ?: riderName.orEmpty().lowercase(Locale.ROOT)
         is InviteReceived -> hostName.orEmpty().lowercase(Locale.ROOT)
         else -> ""
     }
@@ -153,7 +146,8 @@ sealed class AnnouncementEvent(
 object RiderNamePronouncer {
     private val URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     private val TRAILING_TAG_REGEX = Regex("[#_\\-\\s]*\\d{2,}$")
-    private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}\\s]+")
+    // Keep vowel signs and viramas in Devanagari names, but drop emoji variation selectors.
+    private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{M}\\p{N}\\s]+|[\\uFE0E\\uFE0F]")
     private val CAMEL_SPLIT_REGEX = Regex("(?<=[\\p{Ll}])(?=[\\p{Lu}])")
     private val MULTI_SPACE_REGEX = Regex("\\s+")
 
@@ -263,33 +257,17 @@ object AnnouncementPhrases {
             is AnnouncementEvent.RiderJoined -> {
                 val name = RiderNamePronouncer.sanitize(event.riderName, lang)
                 when (lang) {
-                    "hi" -> "$name राइड में शामिल हुए"
-                    "mr" -> "$name राईडमध्ये सामील झाले"
-                    else -> "$name joined the ride"
-                }
-            }
-            is AnnouncementEvent.RiderLeft -> {
-                val name = RiderNamePronouncer.sanitize(event.riderName, lang)
-                when (lang) {
-                    "hi" -> "$name राइड से बाहर गए"
-                    "mr" -> "$name राईडमधून बाहेर पडले"
-                    else -> "$name left the ride"
-                }
-            }
-            is AnnouncementEvent.RiderConnected -> {
-                val name = RiderNamePronouncer.sanitize(event.riderName, lang)
-                when (lang) {
-                    "hi" -> "$name जुड़ गए हैं"
-                    "mr" -> "$name जोडले गेले आहेत"
-                    else -> "$name connected"
+                    "hi" -> "$name वॉइस रूम में शामिल हुए"
+                    "mr" -> "$name व्हॉइस रूममध्ये सामील झाले"
+                    else -> "$name joined the voice room"
                 }
             }
             is AnnouncementEvent.RiderDisconnected -> {
                 val name = RiderNamePronouncer.sanitize(event.riderName, lang)
                 when (lang) {
-                    "hi" -> "$name का संपर्क टूट गया है"
-                    "mr" -> "$name यांचा संपर्क तुटला आहे"
-                    else -> "$name disconnected"
+                    "hi" -> "$name का वॉइस रूम से कनेक्शन टूट गया है"
+                    "mr" -> "$name यांचा व्हॉइस रूमशी संपर्क तुटला आहे"
+                    else -> "$name disconnected from the voice room"
                 }
             }
             is AnnouncementEvent.BluetoothChanged -> when {
@@ -373,7 +351,17 @@ class VoiceAnnouncementManager(
     private val securePrefs: SecurePreferences,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
-    private val lastPlayedAtMs = ConcurrentHashMap<String, Long>()
+    private data class LastCue(val eventKey: String, val timeMs: Long)
+    private val lastPlayed = ConcurrentHashMap<String, LastCue>()
+
+    fun announceRiderPresence(connected: Boolean, riderId: String?, displayName: String?, isDeafened: Boolean): Boolean {
+        val event = if (connected) {
+            AnnouncementEvent.RiderJoined(displayName, riderId)
+        } else {
+            AnnouncementEvent.RiderDisconnected(displayName, riderId)
+        }
+        return announce(event, isDeafened)
+    }
 
     /**
      * Announces [event] locally if enabled by settings and outside its deduplication cooldown.
@@ -389,20 +377,25 @@ class VoiceAnnouncementManager(
         }
 
         val now = clock()
-        val dedupeKey = "${event.eventKey}:${event.subjectKey()}"
+        // Only suppress a repeated transition. A real leave and rejoin can happen within eight seconds.
+        val group = when (event) {
+            is AnnouncementEvent.RiderJoined, is AnnouncementEvent.RiderDisconnected -> "presence"
+            else -> event.eventKey
+        }
+        val dedupeKey = "$group:${event.subjectKey()}"
         var allowed = false
-        lastPlayedAtMs.compute(dedupeKey) { _, prevMs ->
-            if (prevMs != null && (now - prevMs) < event.cooldownMs) {
-                prevMs
+        lastPlayed.compute(dedupeKey) { _, prev ->
+            if (prev != null && prev.eventKey == event.eventKey && (now - prev.timeMs) < event.cooldownMs) {
+                prev
             } else {
                 allowed = true
-                now
+                LastCue(event.eventKey, now)
             }
         }
         if (!allowed) return false
-        if (lastPlayedAtMs.size > 128) {
+        if (lastPlayed.size > 128) {
             val cutoff = now - 600_000L
-            lastPlayedAtMs.entries.removeIf { it.value < cutoff }
+            lastPlayed.entries.removeIf { it.value.timeMs < cutoff }
         }
 
         val lang = AnnouncementPhrases.normalizeLang(securePrefs.getAppLanguage())
@@ -450,6 +443,6 @@ class VoiceAnnouncementManager(
     }
 
     fun clearCooldowns() {
-        lastPlayedAtMs.clear()
+        lastPlayed.clear()
     }
 }

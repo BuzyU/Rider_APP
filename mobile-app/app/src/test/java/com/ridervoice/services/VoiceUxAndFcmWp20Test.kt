@@ -142,7 +142,7 @@ class VoiceUxAndFcmWp20Test {
         lk._state.value = VoiceTransportState.CONNECTED
         assertTrue(coordinator.recoverToLiveKit())
 
-        mgr.announce(AnnouncementEvent.RiderLeft("Alex"), isDeafened = false)
+        mgr.announce(AnnouncementEvent.RiderDisconnected("Alex"), isDeafened = false)
         mgr.announce(AnnouncementEvent.RideEnded, isDeafened = false)
 
         val chimes = sink.played.map { it.second }

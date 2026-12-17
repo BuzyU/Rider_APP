@@ -230,6 +230,7 @@ fun SettingsScreen(
                             SettingsRowDivider()
                             SettingsRowToggle(
                                 label = stringResource(R.string.settings_ann_cat_riders),
+                                subtitle = stringResource(R.string.settings_ann_cat_riders_desc),
                                 icon = RvIcons.Group,
                                 checked = settingsState.announceRiders,
                                 onCheckedChange = {

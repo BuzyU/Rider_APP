@@ -347,7 +347,7 @@ class OfflineMeshVoiceTransport(
     val voiceTxChannelDrops = java.util.concurrent.atomic.AtomicLong(0L)
 
     /** Optional announcement hooks wired by DI (keeps mesh/ isolated from announcements/ UI). */
-    var onPeerPresenceAnnouncement: ((connected: Boolean, displayName: String?, isDeafened: Boolean) -> Unit)? = null
+    var onPeerPresenceAnnouncement: ((connected: Boolean, peerId: String, displayName: String?, isDeafened: Boolean) -> Unit)? = null
     var onHowlingAnnouncement: ((isDeafened: Boolean) -> Unit)? = null
     var onWarmUpAnnouncements: (() -> Unit)? = null
     private val peerAnnounceLock = Any()
@@ -721,8 +721,8 @@ class OfflineMeshVoiceTransport(
                     currentOnline[p.id] = p.name
                 }
             }
-            val joined = mutableListOf<String>()
-            val left = mutableListOf<String>()
+            val joined = mutableListOf<Pair<String, String>>()
+            val left = mutableListOf<Pair<String, String>>()
             synchronized(peerAnnounceLock) {
                 if (!peerPresenceSeeded) {
                     // Seed initial active peers without flooding join announcements on session entry
@@ -732,12 +732,12 @@ class OfflineMeshVoiceTransport(
                 } else {
                     for ((id, name) in currentOnline) {
                         if (!announcedConnectedPeers.containsKey(id)) {
-                            joined.add(name)
+                            joined.add(id to name)
                         }
                     }
                     for ((id, prevName) in announcedConnectedPeers) {
                         if (!currentOnline.containsKey(id)) {
-                            left.add(prevName)
+                            left.add(id to prevName)
                         }
                     }
                     announcedConnectedPeers.clear()
@@ -745,11 +745,11 @@ class OfflineMeshVoiceTransport(
                 }
             }
             val isDeaf = _deafened.value
-            for (name in joined) {
-                peerCb(true, name, isDeaf)
+            for ((id, name) in joined) {
+                peerCb(true, id, name, isDeaf)
             }
-            for (prevName in left) {
-                peerCb(false, prevName, isDeaf)
+            for ((id, prevName) in left) {
+                peerCb(false, id, prevName, isDeaf)
             }
         }
     }

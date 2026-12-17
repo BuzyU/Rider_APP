@@ -1055,6 +1055,7 @@
     <string name="settings_ann_vol_loud">Loud (100%)</string>
     <string name="settings_ann_cat_connection">Connection &amp; GPS</string>
     <string name="settings_ann_cat_riders">Convoy Riders</string>
+    <string name="settings_ann_cat_riders_desc">Hear who joins or disconnects from the voice room, even offline. Install your language’s voice on this phone for offline speech.</string>
     <string name="settings_ann_cat_navigation">Route &amp; Legs</string>
     <string name="settings_ann_cat_system">System, Bluetooth &amp; Battery</string>
     <string name="badge_count_overflow">99+</string>

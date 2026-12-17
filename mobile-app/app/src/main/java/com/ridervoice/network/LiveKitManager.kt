@@ -996,6 +996,13 @@ class LiveKitManager @Inject constructor(
         }
     }
 
+    private fun announceRemoteRider(connected: Boolean, identity: String?, name: String?) {
+        if (silentProbeMode || !roomIdentityVerified || _connectionState.value != ConnectionState.CONNECTED) return
+        voiceAnnouncementManager?.announceRiderPresence(
+            connected, identity?.let { "$currentSessionId:$it" }, name, _deafened.value
+        )
+    }
+
     @VisibleForTesting
     internal fun handleEvent(event: RoomEvent) {
         if (event.room != this.room) return
@@ -1011,12 +1018,7 @@ class LiveKitManager @Inject constructor(
                         ensureRemoteAudioTracksEnabled()
                     }
                 }
-                voiceAnnouncementManager?.announce(
-                    com.ridervoice.announcements.AnnouncementEvent.RiderJoined(
-                        event.participant.name ?: event.participant.identity?.value
-                    ),
-                    isDeafened = _deafened.value
-                )
+                announceRemoteRider(true, event.participant.identity?.value, event.participant.name)
             }
             is RoomEvent.ParticipantDisconnected -> {
                 updateParticipantList()
@@ -1028,12 +1030,7 @@ class LiveKitManager @Inject constructor(
                 if (disconnectedId != null) {
                     _remoteLocations.update { it - disconnectedId }
                 }
-                voiceAnnouncementManager?.announce(
-                    com.ridervoice.announcements.AnnouncementEvent.RiderLeft(
-                        event.participant.name ?: disconnectedId
-                    ),
-                    isDeafened = _deafened.value
-                )
+                announceRemoteRider(false, disconnectedId, event.participant.name)
             }
             is RoomEvent.TrackSubscribed -> {
                 (event.track as? RemoteAudioTrack)?.let { remoteTrack ->

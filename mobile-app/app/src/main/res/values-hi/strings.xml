@@ -1055,6 +1055,7 @@
     <string name="settings_ann_vol_loud">तेज़ (100%)</string>
     <string name="settings_ann_cat_connection">कनेक्शन और GPS</string>
     <string name="settings_ann_cat_riders">काफिले के राइडर्स</string>
+    <string name="settings_ann_cat_riders_desc">ऑफ़लाइन भी सुनें कि कौन वॉइस रूम से जुड़ा या किसका कनेक्शन टूटा। इसके लिए फ़ोन पर अपनी भाषा की आवाज़ डाउनलोड करें।</string>
     <string name="settings_ann_cat_navigation">मार्ग और चरण</string>
     <string name="settings_ann_cat_system">सिस्टम, ब्लूटूथ और बैटरी</string>
     <string name="badge_count_overflow">99+</string>

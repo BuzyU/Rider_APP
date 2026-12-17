@@ -1,5 +1,9 @@
 package com.ridervoice.network
 
+import com.ridervoice.announcements.AnnouncementChime
+import com.ridervoice.announcements.AnnouncementCueSink
+import com.ridervoice.announcements.VoiceAnnouncementManager
+import com.ridervoice.security.SecurePreferences
 import com.ridervoice.models.*
 import com.ridervoice.state.ActiveRideRepository
 import com.ridervoice.state.RoomFault
@@ -461,6 +465,38 @@ class RoomIdentityVerificationTest {
             "Insecure connect(url, token) overload must be removed to prevent unverified room bypass",
             insecureConnectMethod
         )
+    }
+
+    @Test
+    fun onlyActiveRoomAnnouncesRemotePresenceAndSilentProbesStayQuiet() = runTest {
+        val api = RecordingApiService()
+        val manager = createLiveKitManager(api, ActiveRideRepository(prefs = null, api = api))
+        val (room, _) = createMockRoom("rv_active")
+        coEvery { room.connect(any(), any(), any()) } returns null
+        manager.roomFactory = { _, _ -> room }
+        manager.connect("wss://test.lk", roomId = "room-123",
+            tokenProvider = { createToken("rv_active") }, expectedLkRoomName = "rv_active")
+        val sink = mockk<AnnouncementCueSink>(relaxed = true)
+        val prefs = SecurePreferences(context = null).apply { saveAppLanguage("en") }
+        manager.attachAnnouncementManager(VoiceAnnouncementManager(sink, prefs))
+        val peer = mockk<RemoteParticipant>(relaxed = true)
+        every { peer.name } returns "Piyush"
+        every { peer.identity } returns io.livekit.android.room.participant.Participant.Identity("private-id")
+        val joined = RoomEvent.ParticipantConnected(room, peer)
+        val disconnected = RoomEvent.ParticipantDisconnected(room, peer)
+        manager.handleEvent(RoomEvent.ParticipantConnected(createMockRoom("rv_old").first, peer))
+        manager.setSilentProbeMode(true)
+        manager.handleEvent(joined)
+        manager.handleEvent(disconnected)
+        verify(exactly = 0) { sink.playAnnouncement(any(), any(), any(), any(), any()) }
+        manager.setSilentProbeMode(false)
+        manager.handleEvent(joined)
+        manager.handleEvent(disconnected)
+        verifyOrder {
+            sink.playAnnouncement(2, AnnouncementChime.RIDER_EVENT, "Piyush joined the voice room", any(), false)
+            sink.playAnnouncement(2, AnnouncementChime.RIDER_DISCONNECT, "Piyush disconnected from the voice room", any(), false)
+        }
+        manager.disconnect()
     }
 
     @Test

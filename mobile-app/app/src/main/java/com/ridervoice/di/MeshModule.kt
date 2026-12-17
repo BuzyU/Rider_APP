@@ -247,14 +247,9 @@ object MeshModule {
             ) == PackageManager.PERMISSION_GRANTED
         }
     ).apply {
-        onPeerPresenceAnnouncement = { connected, displayName, deafened ->
+        onPeerPresenceAnnouncement = { connected, peerId, displayName, deafened ->
             runCatching {
-                val event = if (connected) {
-                    com.ridervoice.announcements.AnnouncementEvent.RiderConnected(displayName)
-                } else {
-                    com.ridervoice.announcements.AnnouncementEvent.RiderDisconnected(displayName)
-                }
-                voiceAnnouncementManager.get().announce(event, isDeafened = deafened)
+                voiceAnnouncementManager.get().announceRiderPresence(connected, peerId, displayName, deafened)
             }
         }
         onHowlingAnnouncement = { deafened ->

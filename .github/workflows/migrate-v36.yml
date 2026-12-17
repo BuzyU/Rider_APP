@@ -1,4 +1,4 @@
-name: Test one-time Android 13 migration from 3036 to 3038
+name: Test one-time Android 13+ migration from 3036 to 3038
 on:
   push:
     branches: [ota-migration-v36-to-v38]
@@ -10,6 +10,12 @@ permissions:
 
 jobs:
   verify-upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 36]
+    env:
+      API: ${{ matrix.api }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -18,7 +24,7 @@ jobs:
           name: RiderVoice-3036-to-3038-Android13plus
           github-token: ${{ github.token }}
           run-id: 50033022336
-      - name: Test update on a fresh Android 13 virtual phone without uninstalling
+      - name: Test update on a fresh Android virtual phone without uninstalling
         shell: bash
         run: |
           set -euo pipefail
@@ -30,15 +36,15 @@ jobs:
           echo 'd47d6fb8cea32ce9dd3fc74c3f4d5f528e32961beda98ca1888cc4e4115e466b  38.apk' | sha256sum -c -
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sudo chown "$(id -u)" /dev/kvm
-          sdkmanager --install "emulator" "system-images;android-33;google_apis;x86_64" > sdk.log || { tail sdk.log; exit 1; }
+          sdkmanager --install "emulator" "system-images;android-$API;google_apis_playstore;x86_64" > sdk.log || { tail sdk.log; exit 1; }
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd --force -n ota33 -p "$ANDROID_AVD_HOME/ota33.avd" -k "system-images;android-33;google_apis;x86_64" -d pixel_6
-          test -s "$ANDROID_AVD_HOME/ota33.avd/config.ini"
-          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-33\n' "$ANDROID_AVD_HOME/ota33.avd" > "$ANDROID_AVD_HOME/ota33.ini"
+          echo no | avdmanager create avd --force -n otatest -p "$ANDROID_AVD_HOME/otatest.avd" -k "system-images;android-$API;google_apis_playstore;x86_64" -d pixel_6
+          test -s "$ANDROID_AVD_HOME/otatest.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$ANDROID_AVD_HOME/otatest.avd" "$API" > "$ANDROID_AVD_HOME/otatest.ini"
           emulator -list-avds
           adb start-server
-          emulator -avd ota33 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -cores 2 > emulator.log 2>&1 &
+          emulator -avd otatest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -no-metrics -cores 2 > emulator.log 2>&1 &
           trap 'adb emu kill || true' EXIT
           timeout 180 adb wait-for-device || { tail -50 emulator.log; exit 1; }
           for i in {1..100}; do
@@ -46,7 +52,10 @@ jobs:
             sleep 2
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 || { tail -60 emulator.log; exit 1; }
+          adb shell getprop ro.dalvik.vm.native.bridge
           adb shell getprop ro.product.cpu.abilist
+          adb shell getprop ro.system.product.cpu.abilist
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == "$API"
           adb shell getprop ro.build.version.sdk
           pkg=com.ridervoice
           snapshot() {
@@ -65,4 +74,4 @@ jobs:
           adb install -r 38.apk
           snapshot 3038 standard
           diff -u before standard
-          echo 'Android 13 upgrade from 3036 to 3038 and normal production reinstall succeeded.' >> "$GITHUB_STEP_SUMMARY"
+          echo "Android API $API upgrade from 3036 to 3038 and normal production reinstall succeeded." >> "$GITHUB_STEP_SUMMARY"

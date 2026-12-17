@@ -6,6 +6,8 @@ import com.ridervoice.data.local.entities.RawWaypointEntity
 import com.ridervoice.data.local.entities.RideSessionEntity
 import com.ridervoice.models.RideHistoryResponse
 import com.ridervoice.network.ApiService
+import com.ridervoice.network.privateRecords
+import com.ridervoice.network.PrivateRecords
 import com.ridervoice.services.LocationService
 import com.ridervoice.services.RideRecorder
 import io.mockk.coEvery
@@ -14,6 +16,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -154,6 +157,37 @@ class RideSyncAndPostRideWp25Test {
         assertEquals("ride-newest", freshVm.replayData.value?.sessionId)
         assertEquals("Dawn Loop", freshVm.replayData.value?.session?.roomName)
         assertNull(freshVm.replayData.value?.errorMessage)
+    }
+
+    @Test
+    fun openingSyncedHistoryFetchesMissingRouteWithoutUploadingGps() = runTest(testDispatcher) {
+        val dao = InMemoryRideDao()
+        dao.insertSession(RideSessionEntity("stored", "Pune", 1000L, 9000L, isSynced = true))
+        val api = mockk<ApiService>()
+        coEvery { api.getRideHistory() } returns Response.success(emptyList())
+        val retrofit = mockk<retrofit2.Retrofit>()
+        val records = mockk<PrivateRecords>()
+        val track = com.google.gson.JsonParser.parseString(
+            """{"points":[[1000,18.55,73.82,1,90],[5000,18.56,73.83,4,90]]}"""
+        ).asJsonObject
+        coEvery { records.track("stored") } returns Response.success(track)
+        io.mockk.mockkStatic("com.ridervoice.network.PrivateRecordsKt")
+        try {
+            every { retrofit.privateRecords() } returns records
+            val vm = RideStatsViewModel(dao, api, retrofit)
+            vm.loadReplay("stored")
+            advanceUntilIdle()
+            vm.replayData.first { it?.trackStatus != TrackStatus.BUSY }
+            assertEquals(TrackStatus.RESTORED, vm.replayData.value?.trackStatus)
+            assertEquals(2, dao.getWaypointsForSession("stored").size)
+            vm.loadReplay("stored")
+            advanceUntilIdle()
+            assertEquals(2, vm.replayData.value?.waypoints?.size)
+            io.mockk.coVerify(exactly = 1) { records.track("stored") }
+            io.mockk.coVerify(exactly = 0) { records.backUpTrack(any(), any()) }
+        } finally {
+            io.mockk.unmockkStatic("com.ridervoice.network.PrivateRecordsKt")
+        }
     }
 
     @Test

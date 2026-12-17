@@ -1,3 +1,31 @@
+## RiderVoice v0.0.3.41 Release Notes
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.41` |
+| **Version Code** | `3041` |
+| **Release Tag** | `v0.0.3.41` |
+| **Download APK** | `Rider_APP-v0.0.3.41.apk` |
+
+### Shared ride expenses
+
+- Select squad handles when creating a split, or link existing riders from the group roster. Linked riders can see the full group history and their own balance. The creator manages expenses, payments and sharing.
+- Changes refresh in the app and can trigger a notification with the sender’s handle. Allow notifications and update both phones. Shared splits require the updated server and an internet connection. Typed names alone do not grant access.
+- Your GPS history stays separate from shared expenses.
+
+### Voice and logbook fixes
+
+- Fixed a playback issue that could silence rider announcements. Keep rider alerts enabled and install offline speech data for your preferred language.
+- Rejoin a live ride after leaving voluntarily, even if you joined by invitation. Host removals still apply.
+- GPS recording now keeps short ride endpoints and separates recordings during quick rejoins. Replay can fetch your saved private track if the phone has no points.
+
+### Updating
+
+- On v0.0.3.37 or newer, install this update over your existing app.
+- On the original v0.0.3.36 on Android 13 or newer, first extract the [one-time upgrade ZIP](https://github.com/BuzyU/Rider_APP/releases/download/v0.0.3.39/RiderVoice-Upgrade-v36-to-v38.zip) and install v0.0.3.38. Keep your existing app installed.
+
+---
+
 ## RiderVoice v0.0.3.40 Release Notes
 
 | Attribute | Value |

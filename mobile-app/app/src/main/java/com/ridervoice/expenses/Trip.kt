@@ -99,13 +99,20 @@ internal data class Trip(
     val riders: List<String>,
     val entries: List<Entry> = emptyList(),
     val id: String = UUID.randomUUID().toString(),
-    val rideId: String? = null
+    val rideId: String? = null,
+    val memberIds: List<String> = emptyList(),
+    val viewer: Int = 0,
+    val sender: String? = null
 ) {
     init {
+        require(viewer in riders.indices)
+        require(memberIds.isEmpty() || (memberIds.size == riders.size && memberIds.first().isEmpty()))
         require(name.isNotBlank() && riders.size >= 2 && riders.none { it.isBlank() })
         require(riders.distinctBy { it.trim().lowercase() }.size == riders.size)
     }
 
+    val sharedWithMe get() = viewer > 0
+    val live get() = memberIds.any(String::isNotBlank)
     val total = entries.sumOf { if (it is Expense) it.amount else 0L }
     val balances = LongArray(riders.size).apply {
         for (entry in entries) {

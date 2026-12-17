@@ -25,7 +25,7 @@ import kotlin.math.abs
 
 @Composable
 internal fun MyBalance(trip: Trip) {
-    val net = trip.balances.first()
+    val net = trip.balances[trip.viewer]
     val status = when {
         trip.transfers.isEmpty() -> stringResource(R.string.split_settled)
         net == 0L -> stringResource(R.string.split_clear)
@@ -49,7 +49,12 @@ internal fun TripDetails(
                 Hint(stringResource(R.string.split_total))
                 Text(rupees(trip.total), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 if (trip.entries.isEmpty()) Hint(stringResource(R.string.split_empty)) else MyBalance(trip)
-                Action(R.string.split_expense, !saving) { edit(-1) }
+                if (trip.sharedWithMe) Hint(stringResource(R.string.split_from, trip.sender.orEmpty()))
+                else {
+                    if (trip.live) Hint(stringResource(R.string.split_live))
+                    Action(R.string.split_expense, !saving) { edit(-1) }
+                }
+                Hint(trip.riders.joinToString(" · "))
                 trip.rideId?.let { id ->
                     TextButton(onClick = { onReplay(id) }, enabled = !saving) {
                         Icon(RvIcons.Route, null, Modifier.size(20.dp))
@@ -75,7 +80,7 @@ internal fun TripDetails(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(rupees(transfer.amount), Modifier.weight(1f), color = Pop,
                                     fontWeight = FontWeight.Bold)
-                                TextButton(onClick = { payment = transfer }, enabled = !saving) {
+                                if (!trip.sharedWithMe) TextButton(onClick = { payment = transfer }, enabled = !saving) {
                                     Text(stringResource(R.string.split_record))
                                 }
                             }
@@ -116,19 +121,19 @@ internal fun TripDetails(
                         Box(Modifier.weight(1f)) {
                             Hint(RvDateFormat.formatShortDateTime(entry.time, locale))
                         }
-                        if (entry is Expense) {
+                        if (!trip.sharedWithMe && entry is Expense) {
                             IconButton(onClick = { edit(index) }, enabled = !saving) {
                                 Icon(RvIcons.Edit, stringResource(R.string.split_edit))
                             }
                         }
-                        IconButton(onClick = { deleteIndex = index }, enabled = !saving) {
+                        if (!trip.sharedWithMe) IconButton(onClick = { deleteIndex = index }, enabled = !saving) {
                             Icon(RvIcons.DeleteOutline, stringResource(R.string.split_delete), tint = Brick)
                         }
                     }
                 }
             }
         }
-        item {
+        if (!trip.sharedWithMe) item {
             TextButton(onClick = { deleteIndex = -1 }, enabled = !saving) {
                 Text(stringResource(R.string.split_delete), color = Brick)
             }

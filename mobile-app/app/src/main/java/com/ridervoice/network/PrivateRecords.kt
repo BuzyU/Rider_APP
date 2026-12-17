@@ -17,6 +17,9 @@ internal fun Retrofit.privateRecords(): PrivateRecords {
 }
 
 internal interface PrivateRecords {
+    @GET("/api/expenses/shared")
+    suspend fun sharedExpenses(@Header("X-Rider-Id") uid: String): Response<JsonObject>
+
     @POST("/api/expenses/sync")
     suspend fun syncExpenses(@Header("X-Rider-Id") uid: String, @Body request: JsonObject): Response<JsonObject>
 

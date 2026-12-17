@@ -48,6 +48,45 @@ class ExpensesScreenTest {
         compose.onNode(hasSetTextAction() and hasText(label)).performScrollTo().performTextReplacement(text)
     }
 
+    @Test fun sharedGroupShowsMyBalanceAndRefreshesWithoutEditControls() {
+        val group = Trip("Coast", listOf("@ana", "@sam"),
+            listOf(Expense("Fuel", 0, 20000, mapOf(0 to 10000L, 1 to 10000L), SplitMode.EQUAL)),
+            viewer = 1, sender = "@ana")
+        var shared by mutableStateOf(listOf(group))
+        compose.setContent {
+            RiderVoiceTheme {
+                ExpensesContent(emptyList(), "@sam", emptyList(), false, {}, shared = shared) { _, _ -> fail() }
+            }
+        }
+        click("Coast")
+        compose.onNodeWithText("You owe " + rupees(10000)).assertExists()
+        compose.onNodeWithText("Add expense").assertDoesNotExist()
+        compose.onNodeWithText("Record payment").assertDoesNotExist()
+        compose.runOnIdle { shared = listOf(group.repay(group.transfers.single(), 3000)) }
+        compose.onNodeWithText("You owe " + rupees(7000)).assertExists()
+        compose.runOnIdle { shared = emptyList() }
+        compose.onNodeWithText("New group").assertExists()
+    }
+
+    @Test fun selectsAnAccountByHandleWithoutInferringLinksForTypedNames() {
+        var saved: Trip? = null
+        compose.setContent {
+            RiderVoiceTheme {
+                ExpensesContent(emptyList(), "@ana", listOf("@sam"), false, {},
+                    friends = mapOf("@sam" to "uid-sam")) { trips, _ -> saved = trips.single() }
+            }
+        }
+        click("New group")
+        enter(ApplicationProvider.getApplicationContext<Application>().getString(com.ridervoice.R.string.split_group), "Pune")
+        click("@sam")
+        enter("Rider name", "Dan")
+        click("Create group")
+        compose.runOnIdle {
+            assertEquals(listOf("", "uid-sam", ""), saved?.memberIds)
+            assertEquals(listOf("@ana", "@sam", "Dan"), saved?.riders)
+        }
+    }
+
     @Test fun previousRidePrefillsGroupAndRetainsLink() {
         val ride = RideSessionEntity(id = "ride-1", roomName = "Coastal Run", startTime = 1L, endTime = 2L)
         var trips by mutableStateOf(emptyList<Trip>())

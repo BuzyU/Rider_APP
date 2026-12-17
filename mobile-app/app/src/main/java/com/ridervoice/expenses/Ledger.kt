@@ -8,20 +8,36 @@ import java.util.UUID
 internal data class Ledger(
     val trips: List<Trip> = emptyList(),
     val known: Map<String, String> = emptyMap(),
-    val dirty: Set<String> = emptySet()
+    val dirty: Set<String> = emptySet(),
+    val livePending: Set<String> = emptySet()
 ) {
     fun edit(next: List<Trip>): Ledger {
         val before = trips.associateBy { it.id }
         val changes = next.filter { it.id in dirty || it != before[it.id] }.map { it.id }.toSet()
-        return copy(trips = next, dirty = changes)
+        require(next.none { it.sharedWithMe })
+        val live = (trips + next).filter { it.live }.map { it.id }.toSet()
+        val pending = (livePending + live).intersect(changes + (known.keys - next.map { it.id }.toSet()))
+        return copy(trips = next, dirty = changes, livePending = pending)
     }
 
     fun encode(): String = JSONObject()
         .put("trips", JSONArray(encodeTrips(trips)))
         .put("known", JSONObject(known))
+        .put("livePending", JSONArray(livePending))
         .put("dirty", JSONArray(dirty)).toString()
 
-    fun request(): String = JSONObject()
+    // Automatic sync is limited to explicitly shared groups. Other local changes stay private.
+    fun liveBatch(): Ledger = Ledger(trips.filter { it.id in livePending },
+        known.filterKeys { it in livePending }, dirty.intersect(livePending), livePending)
+
+    fun acceptBatch(batch: Ledger): Ledger {
+        val retained = trips.filterNot { it.id in livePending }
+        return Ledger(batch.trips + retained, (known - livePending) + batch.known,
+            (dirty - livePending) + batch.dirty)
+    }
+
+    fun request(liveOnly: Boolean = false): String = JSONObject()
+        .apply { if (liveOnly) put("liveIds", JSONArray(livePending)) }
         .put("known", JSONObject(known))
         .put("changes", JSONArray(encodeTrips(trips.filter { it.id in dirty })))
         .put("remove", JSONArray(known.keys - trips.map { it.id }.toSet())).toString()
@@ -38,7 +54,7 @@ internal data class Ledger(
             // Another device changed or deleted a group while this device was offline.
             // A lost acknowledgement with identical contents is safe to accept as-is.
             if (trip.id in dirty && (remote != null || trip.id !in versions) && remote != trip) {
-                val duplicate = trip.copy(id = UUID.randomUUID().toString(),
+                val duplicate = trip.copy(id = UUID.randomUUID().toString(), memberIds = emptyList(),
                     name = (copyLabel + " · " + trip.name).take(60))
                 pending.add(duplicate.id)
                 merged.add(duplicate)
@@ -57,7 +73,8 @@ internal fun decodeLedger(json: String): Ledger {
     val obj = JSONObject(json)
     val dirty = obj.getJSONArray("dirty")
     return Ledger(decodeTrips(obj.getJSONArray("trips").toString()), obj.getJSONObject("known").stringMap(),
-        List(dirty.length()) { dirty.getString(it) }.toSet())
+        List(dirty.length()) { dirty.getString(it) }.toSet(),
+        obj.optJSONArray("livePending")?.let { ids -> List(ids.length()) { ids.getString(it) }.toSet() }.orEmpty())
 }
 
 private fun JSONObject.stringMap() = keys().asSequence().associateWith { getString(it) }

@@ -212,7 +212,24 @@ async function joinAsMember(roomRef, user) {
     return issueRoomToken(user, room)
 }
 
+// Only a voluntary leave from this exact live room can be reversed without a new invite.
+// The conditional write cannot turn a concurrent host removal back into membership.
+async function rejoinRide(roomId, user) {
+    const room = await resolveRoom(roomId)
+    if (room.id !== roomId || room.status !== 'ACTIVE' || room.endedAt) {
+        throw resolverError(410, 'This ride is no longer active', 'ROOM_ENDED')
+    }
+    const changed = await prisma.rideInvite.updateMany({
+        where: { roomId, inviteeId: user.uid, status: 'LEFT', room: { status: 'ACTIVE', endedAt: null } },
+        data: { status: 'ACCEPTED', updatedAt: new Date() }
+    })
+    if (!changed.count) return joinAsMember(roomId, user)
+    invalidateRoom(roomId)
+    return issueRoomToken(user, room)
+}
+
 module.exports = {
+    rejoinRide,
     extractCleanToken,
     joinWithLinkToken,
     joinWithCode,

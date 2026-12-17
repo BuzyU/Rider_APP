@@ -189,6 +189,10 @@ class AndroidMeshAudioCuePlayer(
     private var workerJob: Job? = null
 
     companion object {
+        // Static tracks enter INITIALIZED only after the first PCM write.
+        internal fun canWriteTrack(state: Int, static: Boolean) =
+            state == AudioTrack.STATE_INITIALIZED || (static && state == AudioTrack.STATE_NO_STATIC_DATA)
+
         private fun Voice.isInstalledOffline(): Boolean =
             !isNetworkConnectionRequired && features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
 
@@ -457,6 +461,9 @@ class AndroidMeshAudioCuePlayer(
         // Wait for the engine before choosing between localized speech and the English fallback.
         awaitSpeechEngine()
         val riderCue = req.chime == AnnouncementChime.RIDER_EVENT || req.chime == AnnouncementChime.RIDER_DISCONNECT
+        if (riderCue && offlineTtsReady && !riderVoiceAvailable) {
+            tts?.let { applyTtsLocale(it, resolvePreferredLocale(preferredLanguageProvider())) }
+        }
         val textToSpeak = if (riderCue && !riderVoiceAvailable) "" else resolveTextForVoice(req)
         val speech = if (textToSpeak.isNotBlank()) {
             getOrSynthesizeSpeech(textToSpeak)
@@ -489,8 +496,8 @@ class AndroidMeshAudioCuePlayer(
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             }
         }
-        playPcmSamples(combined, sampleRate)
-        if (speechSamples.isEmpty() && textToSpeak.isNotBlank() && !released.get()) {
+        val played = playPcmSamples(combined, sampleRate)
+        if ((!played || speechSamples.isEmpty()) && textToSpeak.isNotBlank() && !released.get()) {
             speakDirectFallback(textToSpeak, vol)
         }
     }
@@ -724,10 +731,10 @@ class AndroidMeshAudioCuePlayer(
         return false
     }
 
-    private suspend fun playPcmSamples(samples: ShortArray, sampleRate: Int) {
-        if (samples.isEmpty() || released.get()) return
+    private suspend fun playPcmSamples(samples: ShortArray, sampleRate: Int): Boolean {
+        if (samples.isEmpty() || released.get()) return false
         val useCommAttrs = shouldUseVoiceCommunicationAttributes()
-        val attrs = (if (useCommAttrs) commAudioAttributes else navAudioAttributes) ?: return
+        val attrs = (if (useCommAttrs) commAudioAttributes else navAudioAttributes) ?: return false
         val minBuf = runCatching {
             AudioTrack.getMinBufferSize(
                 sampleRate,
@@ -735,7 +742,7 @@ class AndroidMeshAudioCuePlayer(
                 AudioFormat.ENCODING_PCM_16BIT
             )
         }.getOrDefault(-1)
-        if (minBuf <= 0) return
+        if (minBuf <= 0) return false
 
         val pcmBytes = ByteArray(samples.size * 2)
         for (i in samples.indices) {
@@ -759,11 +766,11 @@ class AndroidMeshAudioCuePlayer(
                 .setBufferSizeInBytes(bufSize)
                 .setTransferMode(if (useStatic) AudioTrack.MODE_STATIC else AudioTrack.MODE_STREAM)
                 .build()
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
 
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
+        if (!canWriteTrack(track.state, useStatic)) {
             runCatching { track.release() }
-            return
+            return false
         }
 
         acquireDuckFocus(attrs)
@@ -773,7 +780,7 @@ class AndroidMeshAudioCuePlayer(
                 runCatching { track.release() }
                 onPlaybackActiveChanged?.invoke(false)
                 abandonDuckFocus()
-                return
+                return false
             }
             activeTrack = track
         }
@@ -786,7 +793,7 @@ class AndroidMeshAudioCuePlayer(
                     if (n <= 0) break
                     written += n
                 }
-                if (written <= 0 || released.get()) return
+                if (written != pcmBytes.size || released.get()) return false
                 track.play()
             } else {
                 track.play()
@@ -795,7 +802,7 @@ class AndroidMeshAudioCuePlayer(
                     if (n <= 0) break
                     written += n
                 }
-                if (written <= 0 || released.get()) return
+                if (written <= 0 || released.get()) return false
             }
             val totalDurationMs = (samples.size * 1000L) / sampleRate.coerceAtLeast(1)
             val deadlineMs = ((System.nanoTime() - writeStartNs) / 1_000_000L) + totalDurationMs + 800L
@@ -810,9 +817,11 @@ class AndroidMeshAudioCuePlayer(
                 delay(30L)
                 elapsedMs += 30L
             }
+            return true
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
+            return false
         } finally {
             val shouldRelease = synchronized(trackLock) {
                 if (activeTrack === track) {

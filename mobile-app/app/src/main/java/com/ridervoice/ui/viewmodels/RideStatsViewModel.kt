@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import java.util.Locale
 import com.ridervoice.ui.theme.RvDateFormat
@@ -62,8 +64,12 @@ class RideStatsViewModel @Inject constructor(
     private val _latestSessionId = MutableStateFlow<String?>(null)
     val latestSessionId: StateFlow<String?> = _latestSessionId.asStateFlow()
 
+    private var replayJob: kotlinx.coroutines.Job? = null
+    private val restoreLock = kotlinx.coroutines.sync.Mutex()
     fun loadReplay(requestedRideId: String) {
-        viewModelScope.launch {
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
+            _replayData.value = null
             val targetId = if (requestedRideId == "latest" || requestedRideId.isBlank()) {
                 _latestSessionId.value ?: runCatching {
                     rideDao.getAllSessions().first().firstOrNull()?.id
@@ -84,6 +90,7 @@ class RideStatsViewModel @Inject constructor(
             val wptsResult = runCatching { rideDao.getWaypointsForSession(targetId) }
             val evtsResult = runCatching { rideDao.getEventsForSession(targetId) }
 
+            coroutineContext.ensureActive()
             val firstError = sessionResult.exceptionOrNull()
                 ?: wptsResult.exceptionOrNull()
                 ?: evtsResult.exceptionOrNull()
@@ -95,10 +102,14 @@ class RideStatsViewModel @Inject constructor(
                 events = evtsResult.getOrDefault(emptyList()),
                 errorMessage = firstError?.let { it.localizedMessage ?: it.message ?: "Failed to load ride replay" }
             )
+            // An existing private backup can be downloaded without uploading any local coordinates.
+            val session = sessionResult.getOrNull()
+            if (firstError == null && session?.isSynced == true && session.endTime != null &&
+                wptsResult.getOrNull()?.size == 0) transferTrack()
         }
     }
 
-    // Explicit action on a completed ride only. Opening history never uploads GPS points.
+    // Only the explicit backup action uploads a completed ride. Opening history never uploads GPS points.
     fun transferTrack() {
         val current = _replayData.value ?: return
         if (current.session?.endTime == null || current.trackStatus == TrackStatus.BUSY) return
@@ -118,9 +129,15 @@ class RideStatsViewModel @Inject constructor(
                         val points = withContext(Dispatchers.Default) {
                             RecordedTrack.decode(id, requireNotNull(response.body()))
                         }
-                        check(rideDao.getSessionById(id)?.endTime != null)
-                        rideDao.insertWaypoints(points)
-                        current.copy(waypoints = points, trackStatus = TrackStatus.RESTORED)
+                        val restored = restoreLock.withLock {
+                            check(rideDao.getSessionById(id)?.endTime != null)
+                            val local = rideDao.getWaypointsForSession(id)
+                            if (local.size >= 2) local else {
+                                rideDao.insertWaypoints(points)
+                                points
+                            }
+                        }
+                        current.copy(waypoints = restored, trackStatus = TrackStatus.RESTORED)
                     }
                 }
             } catch (cancelled: CancellationException) {

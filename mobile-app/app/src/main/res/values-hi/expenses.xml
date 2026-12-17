@@ -1,10 +1,18 @@
 <resources>
     <string name="split_title">खर्च बाँटें</string>
     <string name="split_subtitle">ईंधन, खाना और सफ़र के बाकी खर्च</string>
-    <string name="split_local">बदलाव खाते से सिंक करने तक इस डिवाइस पर रहते हैं।</string>
+    <string name="split_notification">%1$s ने खर्च का हिसाब बदला। बैलेंस देखने के लिए टैप करें।</string>
+    <string name="split_from">%1$s ने साझा किया · केवल देखें</string>
+    <string name="split_live">जुड़े हुए राइडरों के साथ साझा</string>
+    <string name="split_share_hint">ग्रुप और सभी खर्च साझा करने के लिए स्क्वाड का हैंडल चुनें। टाइप किए नाम अपने आप नहीं जुड़ते।</string>
+    <string name="split_unlink">साझा करना बंद करें</string>
+    <string name="split_link">राइडर जोड़ें</string>
+    <string name="split_choose">%1$s का हैंडल चुनें</string>
+    <string name="split_unavailable">साझा ग्रुप नहीं मिले। फिर कोशिश करने के लिए टैप करें।</string>
+    <string name="split_local">निजी ग्रुप सिंक करने तक फ़ोन पर रहते हैं। साझा ग्रुप अपने आप अपडेट होते हैं।</string>
     <string name="split_groups">राइड ग्रुप</string>
     <string name="split_sync">मेरे ग्रुप सिंक करें</string>
-    <string name="split_synced">बदलाव आपके खाते में सेव हुए। बाकी सवारों को हिसाब भेजने के लिए सारांश साझा करें।</string>
+    <string name="split_synced">ग्रुप आपके खाते से सिंक हुए।</string>
     <string name="split_sync_error">सिंक नहीं हुआ। ग्रुप इस डिवाइस पर हैं। कनेक्ट होने पर फिर कोशिश करें।</string>
     <string name="split_copy">स्थानीय कॉपी</string>
     <string name="split_conflict">ग्रुप में दूसरी जगह बदलाव हुआ। दोनों कॉपी यहाँ हैं। दोबारा सिंक करने से पहले स्थानीय कॉपी जाँचें।</string>

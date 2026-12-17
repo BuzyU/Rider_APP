@@ -321,7 +321,7 @@ async function leaveRoom({ roomId, userId }) {
     }
 
     const updated = await prisma.rideInvite.update({
-        where: { id: existing.id },
+        where: { id: existing.id, status: 'ACCEPTED' },
         data: { status: nextStatus, updatedAt: new Date() }
     })
 

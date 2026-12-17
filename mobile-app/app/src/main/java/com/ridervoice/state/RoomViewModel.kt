@@ -682,6 +682,8 @@ class RoomViewModel private constructor(
                 if (!ride.isHost && active.isNotBlank() && !liveKitManager.convoyEnded.value) {
                     try {
                         val res = apiService.getLobbyStatus(active)
+                        if (activeRideRepository.state.value?.roomId != ride.roomId ||
+                            liveKitManager.connectionState.value == ConnectionState.CONNECTED) return@onEach
                         if (res.code() == 404 || res.code() == 410) {
                             liveKitManager.signalConvoyEnded()
                             activeRideRepository.clear(com.ridervoice.state.ActiveRideRepository.ClearReason.ENDED_BY_HOST)
@@ -1184,9 +1186,10 @@ class RoomViewModel private constructor(
         clearReason: com.ridervoice.state.ActiveRideRepository.ClearReason = com.ridervoice.state.ActiveRideRepository.ClearReason.LEFT
     ) {
         val targetRoom = roomName ?: activeRideRepository.state.value?.roomId ?: activeRideRepository.state.value?.displayName
-        // Run leaveLobby on an app-scoped NonCancellable coroutine so navigating away from RoomScreen
+        // Run leaveLobby in the application scope so navigating away from RoomScreen
         // (which immediately cancels viewModelScope) never aborts the backend leave call.
-        appLeaveScope.launch(kotlinx.coroutines.NonCancellable) {
+        activeRideRepository.clear(clearReason)
+        val departure = appLeaveScope.launch {
             try {
                 networkDiagnosticsCollector.stopSession()
             } catch (e: Exception) {
@@ -1199,8 +1202,8 @@ class RoomViewModel private constructor(
                     android.util.Log.w("RoomViewModel", "Failed to call leaveLobby: ${e.message}")
                 }
             }
-            activeRideRepository.clear(clearReason)
         }
+        activeRideRepository.trackDeparture(departure)
         cleanup()
         liveKitManager.disconnect()
     }

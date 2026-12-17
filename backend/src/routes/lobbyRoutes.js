@@ -41,7 +41,7 @@ const { resolveRoom, markRoomEnded, generateUniqueJoinCode, isReservedName, isMe
 const { issueRoomToken, lkRoomName } = require('../services/tokenService')
 const { selfJoin, removeRider, leaveRoom, notifyJoined } = require('../services/membershipService')
 const { joinLimiter, recordFailedJoinCode } = require('../middleware/rateLimiter')
-const { joinWithLinkToken, joinWithCode, joinAsMember, extractCleanToken } = require('../services/joinService')
+const { joinWithLinkToken, joinWithCode, joinAsMember, rejoinRide, extractCleanToken } = require('../services/joinService')
 const MESH_CAPABLE_STATUSES = new Set([
     'READY', 'CONFIGURING', 'CHECKING', 'PROVISIONING', 'NOT_STARTED', 'NEEDS_PERMISSION'
 ])
@@ -1052,6 +1052,9 @@ router.post('/join', joinLimiter, async (req, res, next) => {
                 break
             case 'CODE':
                 result = await joinWithCode(value, req.user)
+                break
+            case 'REJOIN':
+                result = await rejoinRide(value, req.user)
                 break
             case 'MEMBER':
                 result = await joinAsMember(value, req.user)

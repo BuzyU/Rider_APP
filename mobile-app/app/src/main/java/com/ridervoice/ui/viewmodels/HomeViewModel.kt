@@ -190,7 +190,7 @@ class HomeViewModel private constructor(
             return
         }
         if (cur != null && cur.phase == com.ridervoice.state.ActiveRideRepository.Phase.LIVE) {
-            onNavigateToRide(cur.displayName.ifBlank { cur.roomId }, cur.isHost)
+            onNavigateToRide(cur.roomId.ifBlank { cur.displayName }, cur.isHost)
             return
         }
         if (isRejoining) return
@@ -206,7 +206,7 @@ class HomeViewModel private constructor(
                 if (joined.phase == com.ridervoice.state.ActiveRideRepository.Phase.LOBBY) {
                     onNavigateToLobby(joined.roomId.ifBlank { joined.displayName })
                 } else {
-                    onNavigateToRide(joined.displayName.ifBlank { joined.roomId }, joined.isHost)
+                    onNavigateToRide(joined.roomId.ifBlank { joined.displayName }, joined.isHost)
                 }
             } finally {
                 isRejoining = false

@@ -172,6 +172,52 @@ describe('WP-28: Rides & Testers real PostgreSQL integration', { timeout: 120000
         assert.deepEqual((await (await sync([group], initial.versions)).json()).versions, {})
     })
 
+    it('shares only selected friend slots, emits a private refresh, and revokes deleted groups', async () => {
+        const actor = 'rider_wp28'
+        const id = require('crypto').randomUUID()
+        const uid = 'split-friend'
+        await prisma.user.create({ data: { id: uid, handle: 'piyush' } })
+        await prisma.friendship.create({ data: { requesterId: uid, addresseeId: actor, status: 'ACCEPTED' } })
+        const shared = async user => (await (await fetch(baseUrl + '/api/expenses/shared', {
+            headers: { 'Test-Owner': user, 'X-Rider-Id': user }
+        })).json()).shared
+        const sync = (changes, known = {}, remove = []) => fetch(baseUrl + '/api/expenses/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Rider-Id': actor },
+            body: JSON.stringify({ changes, known, remove, liveIds: [id] })
+        })
+        const group = { id, name: 'Pune', rideId: 'private', riders: ['Owner', '@piyush'],
+            entries: [], memberIds: ['', uid] }
+        assert.equal((await sync([{ ...group, memberIds: ['', 'stranger'] }])).status, 403)
+        const events = []
+        const filter = require('../src/services/notificationService')
+        const original = filter.sendToUser
+        filter.sendToUser = async (user, payload) => events.push([user, payload.data])
+        try {
+            const result = await (await sync([group])).json()
+            assert.ok(result.versions[id])
+            const [view] = await shared(uid)
+            assert.equal(view.viewer, 1)
+            assert.equal(view.sender, '@rider_wp28')
+            assert.equal(view.rideId, undefined)
+            assert.equal(view.memberIds, undefined)
+            assert.deepEqual(await shared('stranger'), [])
+            assert.equal(events.length, 1)
+            assert.equal(events[0][0], uid)
+            assert.equal(events[0][1].type, 'SPLIT_UPDATED')
+            assert.equal(events[0][1].entries, undefined)
+            const edited = { ...group, entries: [{ type: 'payment', time: 100, amount: 120, from: 0, to: 1 }] }
+            const updated = await (await sync([edited], result.versions)).json()
+            assert.deepEqual((await shared(uid))[0].entries, edited.entries)
+            await sync([group], result.versions)
+            assert.equal(events.length, 2)
+            await sync([], updated.versions, [id])
+            assert.deepEqual(await shared(uid), [])
+            assert.equal(events.length, 3)
+        } finally {
+            filter.sendToUser = original
+        }
+    })
+
     it('backs up a private route, preserves it through metadata sync and restricts playback to its rider', async () => {
         const data = { clientRideId: 'private-route', startTime: '2026-12-12T06:00:00Z', endTime: '2026-12-12T07:00:00Z' }
         const headers = { 'Content-Type': 'application/json' }

@@ -1,10 +1,18 @@
 <resources>
     <string name="split_title">खर्च वाटा</string>
     <string name="split_subtitle">इंधन, जेवण आणि प्रवासाचा इतर खर्च</string>
-    <string name="split_local">खात्याशी सिंक करेपर्यंत बदल या डिव्हाइसवर राहतात.</string>
+    <string name="split_notification">%1$s यांनी हिशोब बदलला. शिल्लक पाहण्यासाठी टॅप करा.</string>
+    <string name="split_from">%1$s यांनी शेअर केले · फक्त पाहता येईल</string>
+    <string name="split_live">जोडलेल्या रायडर्ससोबत शेअर केले</string>
+    <string name="split_share_hint">ग्रुप आणि सर्व खर्च शेअर करण्यासाठी स्क्वॉडमधील हँडल निवडा. टाइप केलेली नावे आपोआप जोडली जात नाहीत.</string>
+    <string name="split_unlink">शेअर करणे थांबवा</string>
+    <string name="split_link">रायडर जोडा</string>
+    <string name="split_choose">%1$s यांचे हँडल निवडा</string>
+    <string name="split_unavailable">शेअर केलेले ग्रुप उपलब्ध नाहीत. पुन्हा प्रयत्न करण्यासाठी टॅप करा.</string>
+    <string name="split_local">सिंक करेपर्यंत खाजगी ग्रुप फोनवर राहतात. शेअर केलेले ग्रुप आपोआप अपडेट होतात.</string>
     <string name="split_groups">राइड गट</string>
     <string name="split_sync">माझे गट सिंक करा</string>
-    <string name="split_synced">बदल खात्यात जतन झाले. इतर प्रवाशांना हिशोब पाठवण्यासाठी सारांश शेअर करा.</string>
+    <string name="split_synced">ग्रुप खात्याशी सिंक झाले.</string>
     <string name="split_sync_error">सिंक झाले नाही. गट या डिव्हाइसवर आहेत. कनेक्ट झाल्यावर पुन्हा प्रयत्न करा.</string>
     <string name="split_copy">स्थानिक प्रत</string>
     <string name="split_conflict">इतरत्र गट बदलला आहे. दोन्ही प्रती येथे आहेत. पुन्हा सिंक करण्यापूर्वी स्थानिक प्रत तपासा.</string>

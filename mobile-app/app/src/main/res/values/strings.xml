@@ -158,6 +158,7 @@
     <string name="update_install_ready_desc">RiderVoice v%1$s has been downloaded and verified.</string>
     <string name="update_action_install_now">Install update</string>
     <string name="update_failed_title">Update failed</string>
+    <string name="update_signer_mismatch">The signing certificate does not match. This update was blocked. Keep RiderVoice installed to protect your data and check the official release notes for upgrade instructions.</string>
 
     <!-- Route Planner -->
     <string name="route_dest_placeholder">Destination / Mountain Pass</string>

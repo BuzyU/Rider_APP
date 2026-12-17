@@ -1,3 +1,31 @@
+## RiderVoice v0.0.3.39 Release Notes
+
+| Attribute | Value |
+| :--- | :--- |
+| **Version Name** | `0.0.3.39` |
+| **Version Code** | `3039` |
+| **Release Tag** | `v0.0.3.39` |
+| **Download APK** | `Rider_APP-v0.0.3.39.apk` |
+
+### How to update
+
+- New installation or already on v0.0.3.37 or v0.0.3.38? Install the regular v0.0.3.39 APK.
+- Still on the original v0.0.3.36 on Android 13 or newer? Keep RiderVoice installed. Download and extract [the one-time upgrade ZIP](https://github.com/BuzyU/Rider_APP/releases/download/v0.0.3.39/RiderVoice-Upgrade-v36-to-v38.zip), open the APK inside and tap Update. Once Settings shows v0.0.3.38, install the regular v0.0.3.39 APK.
+- On older Android versions with a certificate mismatch, keep your installation and local data. The one-time upgrade requires Android 13 or newer.
+
+### Fixes
+
+- The updater selects the APK and checksum that match the release version, even when other downloads appear first.
+- A signing certificate mismatch now shows guidance in English, Hindi or Marathi. Retrying the same incompatible download is disabled.
+- Release builds check the production signing certificate before signing so a changed key cannot silently break updates.
+
+### Features to try
+
+- Listen for named join and disconnect alerts in online and offline rooms.
+- Split expenses equally, enter exact amounts or add personal extras. Open previous rides and replay saved routes.
+
+---
+
 ## RiderVoice v0.0.3.38 Release Notes
 
 | Attribute | Value |

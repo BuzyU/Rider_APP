@@ -157,6 +157,7 @@
     <string name="update_install_ready_desc">RiderVoice v%1$s डाउनलोड आणि सत्यापित केले गेले आहे.</string>
     <string name="update_action_install_now">अपडेट स्थापित करा</string>
     <string name="update_failed_title">अपडेट अयशस्वी</string>
+    <string name="update_signer_mismatch">स्वाक्षरीचे प्रमाणपत्र जुळत नसल्याने अपडेट थांबवले आहे. तुमचा डेटा सुरक्षित ठेवण्यासाठी RiderVoice अनइन्स्टॉल करू नका. अपडेटच्या सूचना अधिकृत रिलीज नोट्समध्ये पाहा.</string>
 
     <!-- Route Planner -->
     <string name="route_dest_placeholder">गंतव्य / घाट</string>

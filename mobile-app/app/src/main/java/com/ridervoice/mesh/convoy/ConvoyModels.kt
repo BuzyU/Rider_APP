@@ -287,7 +287,9 @@ data class ConvoyProtocolConfig(
     val hopPenaltyMs: Long = 500L,
     val epochWarmupMs: Long = 6_000L,
     val seqResyncMs: Long = 10 * 60_000L,
-    val proposalTtlMs: Long = 6_000L,
+    // Five hops out and back at 500 ms each, plus the 1.5 s ACK hold and a missed tick.
+    // Only the negotiation window grows. Every member still needs a fresh 6 s lease.
+    val proposalTtlMs: Long = 9_000L,
     val commitHoldMs: Long = 1_500L,
     val proposalStaggerMs: Long = 150L,
     val refallbackCooldownMs: Long = 60_000L,

@@ -930,10 +930,10 @@ class RoomViewModel private constructor(
 
     fun setDeafened(deafened: Boolean) {
         val port = offlinePort
-        // LiveKit is deliberately deafened while probing from mesh. Only the active engine
-        // reflects the rider's controls.
+        // Silent LiveKit probes must never override the mesh controls. On recovery the
+        // online flag can clear before we restore the rider's pre-deafen mute choice.
         val currentlyDeafened = if (isOfflineEngineActive.value && port != null) port.deafened.value
-            else liveKitManager.deafened.value
+            else liveKitManager.deafened.value || (!deafened && port?.deafened?.value == true)
         if (isOfflineEngineActive.value && port != null) {
             if (deafened && !currentlyDeafened) {
                 preDeafenUserMuted = _offlineUserMuted.value

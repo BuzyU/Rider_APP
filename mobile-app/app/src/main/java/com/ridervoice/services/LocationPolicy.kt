@@ -1,6 +1,10 @@
 package com.ridervoice.services
 
 import com.google.android.gms.location.Priority
+import com.ridervoice.models.RiderLocation
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 enum class ThermalLevel { NORMAL, WARM, HOT, CRITICAL }
 
@@ -34,6 +38,21 @@ object LocationPolicy {
         // Allow uncertainty on both readings and reacquisition after a signal gap.
         return elapsedMs > 0 && (elapsedMs >= 30_000 ||
             distance <= previousAccuracy + accuracy + elapsedMs * 0.1f)
+    }
+
+    fun acceptsRemote(fix: RiderLocation, previous: RiderLocation?, now: Long, maxAgeMs: Long): Boolean {
+        if (fix.timestamp <= 0 || fix.timestamp !in (now - maxAgeMs)..(now + 5_000L) ||
+            fix.lat !in -90.0..90.0 || fix.lng !in -180.0..180.0 ||
+            fix.speed?.isFinite() == false || fix.heading?.isFinite() == false) return false
+        if (previous == null || previous.timestamp !in (now - maxAgeMs)..(now + 5_000L)) return true
+        val elapsed = fix.timestamp - previous.timestamp
+        if (elapsed <= 0) return false
+        // Chord length handles the date line. Allow GPS uncertainty and second-resolution mesh clocks.
+        val dy = sin(Math.toRadians(fix.lat - previous.lat) / 2)
+        val dx = sin(Math.toRadians(fix.lng - previous.lng) / 2)
+        val chord = 12_742_000 * sqrt(dy * dy + cos(Math.toRadians(fix.lat)) *
+            cos(Math.toRadians(previous.lat)) * dx * dx)
+        return chord <= 60.0 + elapsed * 0.09
     }
 
     fun priority(speedKmh: Float, thermal: ThermalLevel, conservePower: Boolean = false): Int {

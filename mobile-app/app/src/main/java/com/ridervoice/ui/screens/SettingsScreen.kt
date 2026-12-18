@@ -54,6 +54,16 @@ fun SettingsScreen(
 ) {
     val settingsState by settingsViewModel.settingsState.collectAsStateWithLifecycle()
 
+    val missingVoice by settingsViewModel.missingVoice.collectAsStateWithLifecycle()
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, settingsViewModel) {
+        val listener = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) settingsViewModel.refreshVoice()
+        }
+        lifecycle.addObserver(listener)
+        onDispose { lifecycle.removeObserver(listener) }
+    }
+
     var showOptionsDialog by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     var showSignOutConfirmDialog by remember { mutableStateOf(false) }
 
@@ -209,6 +219,34 @@ fun SettingsScreen(
                             onCheckedChange = { settingsViewModel.toggleAnnouncementsEnabled() }
                         )
                         if (settingsState.announcementsEnabled) {
+                            val ctx = LocalContext.current
+                            val sample = stringResource(R.string.voice_sample)
+                            SettingsRowDivider()
+                            SettingsRowValue(
+                                label = stringResource(R.string.voice_preview),
+                                value = stringResource(when (settingsState.appLanguage) {
+                                    "hi" -> R.string.language_hi
+                                    "mr" -> R.string.language_mr
+                                    "en" -> R.string.language_en
+                                    else -> R.string.language_system
+                                }),
+                                icon = RvIcons.RecordVoiceOver,
+                                onClick = { settingsViewModel.previewVoice(sample) }
+                            )
+                            missingVoice?.let { code ->
+                                Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+                                    Text(stringResource(R.string.voice_pack_hint,
+                                        stringResource(if (code == "mr") R.string.language_mr else R.string.language_hi)),
+                                        color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+                                    TextButton(onClick = {
+                                        val actions = listOf(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA,
+                                            "com.android.settings.TTS_SETTINGS", android.provider.Settings.ACTION_SETTINGS)
+                                        actions.firstOrNull { action ->
+                                            runCatching { ctx.startActivity(Intent(action)) }.isSuccess
+                                        }
+                                    }) { Text(stringResource(R.string.voice_install)) }
+                                }
+                            }
                             SettingsRowDivider()
                             SettingsRowValue(
                                 label = stringResource(R.string.settings_announcements_volume),

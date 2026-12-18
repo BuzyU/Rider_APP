@@ -743,7 +743,11 @@ class VoxDetector(
     ): Decision {
         val effOpenThr = effectiveOpenThreshold(now)
         if (!isOpen) {
-            if (now < howlingCooldownUntilMs) {
+            // A local spoken announcement has the same spectral characteristics as speech.
+            // Keep a closed speakerphone gate closed through its echo tail. PTT bypasses VOX.
+            val localEcho = isSpeakerRoute && (localCueActive ||
+                (localCueStoppedAtMs > 0 && now - localCueStoppedAtMs in 0 until cfg.playbackGuardEchoTailMs))
+            if (localEcho || now < howlingCooldownUntilMs) {
                 attackAccumMs = 0L
                 return Decision.NONE
             }

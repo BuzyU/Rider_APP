@@ -29,6 +29,11 @@ interface AnnouncementCueSink {
     fun warmUp(phrases: List<String>) {}
 }
 
+/** Retain the event so delayed speech uses the current language and most recent status. */
+interface LocalizedAnnouncementSink {
+    fun enqueueEvent(event: AnnouncementEvent)
+}
+
 /** Priority tiers: lower numeric value plays first; P0_SOS preempts active playback immediately. */
 enum class AnnouncementPriority(val level: Int) {
     P0_SOS(0),
@@ -410,6 +415,10 @@ class VoiceAnnouncementManager(
             lastPlayed.entries.removeIf { it.value.timeMs < cutoff }
         }
 
+        if (cuePlayer is LocalizedAnnouncementSink) {
+            cuePlayer.enqueueEvent(event)
+            return true
+        }
         val lang = AnnouncementPhrases.normalizeLang(securePrefs.getAppLanguage())
         val (localizedText, englishFallback) = AnnouncementPhrases.render(event, lang)
 

@@ -28,6 +28,7 @@ import io.livekit.android.events.DisconnectReason
 import io.livekit.android.AudioOptions
 import com.google.gson.Gson
 import com.ridervoice.models.RiderLocation
+import com.ridervoice.services.LocationPolicy
 import com.ridervoice.diagnostics.models.StatsSnapshot
 import com.ridervoice.diagnostics.models.OutboundAudioStats
 import com.ridervoice.diagnostics.models.InboundRiderStats
@@ -540,7 +541,7 @@ class LiveKitManager @Inject constructor(
                         javaAudioDeviceModuleCustomizer = { builder ->
                             builder.setSamplesReadyCallback { audioSamples ->
                                 val data = audioSamples.data
-                                if (!silentProbeMode && data != null && data.isNotEmpty()) {
+                                if (sessionId == currentSessionId && !silentProbeMode && data != null && data.isNotEmpty()) {
                                     voxEngine.onTxFrame(data, audioSamples.sampleRate)
                                 }
                             }
@@ -734,7 +735,6 @@ class LiveKitManager @Inject constructor(
 
     private suspend fun applyMic() {
         if (silentProbeMode) return
-        val want = voiceGateOpen && !userMuted && !_deafened.value
         if (room?.localParticipant == null) return
         if (localAudioTrack == null) {
             if (_connectionState.value == ConnectionState.CONNECTED) {
@@ -743,7 +743,11 @@ class LiveKitManager @Inject constructor(
             return
         }
         micMutex.withLock {
-            localAudioTrack?.enabled = want
+            // A handoff, mute or VOX close may have happened while the previous track was busy.
+            if (silentProbeMode) return@withLock
+            val track = localAudioTrack ?: return@withLock
+            val want = voiceGateOpen && !userMuted && !_deafened.value
+            track.enabled = want
             _isMicEnabled.value = want
         }
     }
@@ -1631,6 +1635,15 @@ class LiveKitManager @Inject constructor(
             message.contains("404", ignoreCase = true)
     }
 
+    private fun recordLocation(peerId: String, loc: RiderLocation) {
+        val now = System.currentTimeMillis()
+        _remoteLocations.update { positions ->
+            if (LocationPolicy.acceptsRemote(loc, positions[peerId], now, 60_000L)) {
+                positions + (peerId to loc.copy(riderId = peerId))
+            } else positions
+        }
+    }
+
     internal fun handleDataReceivedPayload(
         data: ByteArray,
         senderIdentity: String?,
@@ -1705,7 +1718,7 @@ class LiveKitManager @Inject constructor(
                     val peerId = senderIdentity?.takeIf { it.isNotBlank() }
                         ?: loc.riderId?.takeIf { it.isNotBlank() }
                     if (peerId != null) {
-                        _remoteLocations.update { it + (peerId to loc.copy(riderId = peerId)) }
+                        recordLocation(peerId, loc)
                     }
                 }
                 "CONVOY_ROUTE" -> {
@@ -1727,7 +1740,7 @@ class LiveKitManager @Inject constructor(
                         val peerId = senderIdentity?.takeIf { it.isNotBlank() }
                             ?: loc.riderId?.takeIf { it.isNotBlank() }
                         if (peerId != null) {
-                            _remoteLocations.update { it + (peerId to loc.copy(riderId = peerId)) }
+                            recordLocation(peerId, loc)
                         }
                     } else {
                         Log.d(TAG, "Unhandled data message type: $type")

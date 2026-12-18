@@ -457,8 +457,19 @@ class MeshAutoSwitchManager(
                         val snap = updated.convoyMembershipSnapshot
                         if (convoyCoordinator == null && snap != null) {
                             initConvoySessionState(updated)
-                        } else if (snap != null && snap.members != activeConvoyMembership?.members) {
-                            activeConvoyMembership = snap
+                        } else if (snap != null && snap != activeConvoyMembership) {
+                            // Old indices are no longer meaningful. Drop queued observations and
+                            // advertise identity immediately on the next control tick.
+                            synchronized(queueLock) {
+                                inboundDecisionQueue.clear()
+                                inboundObservationQueue.clear()
+                                activeConvoyMembership = snap
+                            }
+                            cachedMeshToOnlineId.clear()
+                            lastIdentityAnnounceSentMs = 0L
+                            burstRetryJob?.cancel()
+                            lastConvoyOutput = null
+                            inboundWakeSignal.trySend(Unit)
                             _moreThanSixParticipantsDisabled.value = snap.isMeshCapExceeded
                             (convoyPersistence as? EncryptedConvoyStateStore)?.saveMembership(snap)
                         }
@@ -684,6 +695,9 @@ class MeshAutoSwitchManager(
                         _stuckExclusionMemberIds.value = stuckMembers
                         _protocolMPromptActive.value = showProtocolM
 
+                        // Forward the decision while discovery is still active. Waiting for Bluetooth
+                        // or a silent LiveKit reconnect first can consume the entire remote ACK lease.
+                        flushControlBurstIfAlive(membership, out, effectiveSignals, localId, needsBurst)
                         val executor = convoyExecutor
                         val soloRecoveryReady = inOfflineMode &&
                             _localTransportState.value == LocalTransportState.OFFLINE_ACTIVE &&
@@ -840,9 +854,6 @@ class MeshAutoSwitchManager(
                             }
                         }
 
-                        if (lastConvoyOutput != null) {
-                            flushControlBurstIfAlive(membership, out, effectiveSignals, localId, needsBurst)
-                        }
                     } else {
                         stateMachine.evaluate(effectiveSignals, offlineAvailable = offlineAvailable)
                         _localTransportState.value = mapLegacyStateToLocalTransport(stateMachine.state.value, isMeshCapExceeded)
@@ -1080,9 +1091,11 @@ class MeshAutoSwitchManager(
                 if (discriminator == MeshControlExtension.DISCRIMINATOR_POSITION ||
                     discriminator == MeshControlExtension.DISCRIMINATOR_POSITION_V2
                 ) {
-                    val senderUid = resolveOnlineMemberId(pkt.sourceId, currentSnap) ?: pkt.sourceId
-                    MeshControlExtension.decodePosition(pkt.payload, senderUid)?.let { fix ->
-                        positionBridge?.recordRemotePosition(fix)
+                    val senderUid = resolveOnlineMemberId(pkt.sourceId, currentSnap)
+                    if (senderUid != null && senderUid != localId) {
+                        MeshControlExtension.decodePosition(pkt.payload, senderUid)?.let { fix ->
+                            positionBridge?.recordRemotePosition(fix)
+                        }
                     }
                 } else if (discriminator == MeshControlExtension.DISCRIMINATOR_MEMBER_IDENTITY) {
                     MeshControlExtension.decodeMemberIdentity(pkt.payload)?.let { idMsg ->

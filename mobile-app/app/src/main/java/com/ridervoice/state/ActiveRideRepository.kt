@@ -73,6 +73,26 @@ class ActiveRideRepository @Inject constructor(
         }
     }
 
+    // Use the server roster for late arrivals and rejoins. The roster indices on the wire
+    // must be identical on every phone, even if they entered the lobby at different times.
+    internal suspend fun refreshLiveRoster(roomId: String, stillOnline: () -> Boolean): Boolean {
+        val initial = state.value ?: return false
+        if (initial.phase != Phase.LIVE || initial.roomId != roomId || !stillOnline()) return false
+        val response = api.getLobbyStatus(roomId)
+        val status = response.body() ?: return false
+        if (!response.isSuccessful || status.roomId != roomId || !status.isRideStarted ||
+            status.host?.id.isNullOrBlank() || !status.offlineMeshEnabled) return false
+        val snapshot = buildMembershipSnapshot(roomId, status, true) ?: return false
+        val current = state.value ?: return false
+        if (current.phase != Phase.LIVE || current.roomId != roomId || !stillOnline() ||
+            current.meshConfig?.optOut == true || current.meshConfig?.offlineMeshEnabled == false) return false
+        if (current.convoyMembershipSnapshot == snapshot) return true
+        val updated = current.copy(convoyMembershipSnapshot = snapshot)
+        if (!_state.compareAndSet(current, updated)) return false
+        persist(updated)
+        return true
+    }
+
     private val terminalClearedRoomIds = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val _state = MutableStateFlow<ActiveRide?>(restoreFromPrefs())
     val state: StateFlow<ActiveRide?> = _state.asStateFlow()

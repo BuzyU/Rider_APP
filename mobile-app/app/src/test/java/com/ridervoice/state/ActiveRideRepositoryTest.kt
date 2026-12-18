@@ -70,6 +70,26 @@ class ActiveRideRepositoryTest {
     }
 
     @Test
+    fun liveRosterTracksLateArrivalsAndFreezesDuringFallback() = runTest {
+        val api = FakeApi()
+        val repo = ActiveRideRepository(null, api)
+        repo.enterLobby("ride", "Ride", true)
+        repo.goLive()
+        fun status(n: Int) = LobbyStatus("ride", "Ride", isRideStarted = true, host = LobbyHost("host"),
+            invites = (1 until n).map { LobbyInviteEntry("i$it", "ACCEPTED", LobbyRiderInfo("u$it", null, null, null)) })
+        for (n in 3..6) {
+            api.lobbyStatusResult = Response.success(status(n))
+            assertTrue(repo.refreshLiveRoster("ride") { true })
+            assertEquals(n, repo.state.value?.convoyMembershipSnapshot?.meshParticipants?.size)
+        }
+        api.lobbyStatusResult = Response.success(status(2))
+        var checks = 0
+        assertFalse(repo.refreshLiveRoster("ride") { ++checks == 1 })
+        assertEquals(6, repo.state.value?.convoyMembershipSnapshot?.meshParticipants?.size)
+        assertFalse(repo.refreshLiveRoster("other") { true })
+    }
+
+    @Test
     fun enterLobby_setsPhaseToLobby() {
         val repo = ActiveRideRepository(prefs = null, api = FakeApi())
         assertNull(repo.state.value)

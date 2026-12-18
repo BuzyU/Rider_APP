@@ -1,0 +1,6 @@
+<resources>
+    <string name="voice_preview">आवाज तपासा</string>
+    <string name="voice_sample">आवाजातील सूचना सुरू आहेत</string>
+    <string name="voice_pack_hint">इंटरनेटशिवाय ऐकण्यासाठी या फोनवर %1$s भाषेचा आवाज इन्स्टॉल करा. तोपर्यंत इंग्रजी किंवा घंटी ऐकू येऊ शकते.</string>
+    <string name="voice_install">व्हॉइस डेटा इन्स्टॉल करा</string>
+</resources>

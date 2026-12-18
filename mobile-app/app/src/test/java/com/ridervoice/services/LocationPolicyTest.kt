@@ -5,6 +5,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LocationPolicyTest {
+    @Test
+    fun remotePositionsHandleDateLineAndRejectStaleOrMalformedSamples() {
+        val start = com.ridervoice.models.RiderLocation("peer", 0.0, 179.9999, null, null, 100_000L)
+        val next = start.copy(lng = -179.9999, timestamp = 101_000L)
+        fun valid(fix: com.ridervoice.models.RiderLocation) = LocationPolicy.acceptsRemote(fix, start, 101_000L, 60_000L)
+        assertEquals(true, valid(next))
+        assertEquals(false, valid(start))
+        assertEquals(false, valid(next.copy(lat = Double.NaN)))
+        assertEquals(false, valid(next.copy(lng = 0.0)))
+        assertEquals(false, valid(next.copy(timestamp = 999_000L)))
+    }
+
 
     @Test
     fun stationarySpeedProduces30SecondInterval() {

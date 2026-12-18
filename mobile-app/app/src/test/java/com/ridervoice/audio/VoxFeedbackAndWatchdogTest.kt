@@ -141,6 +141,17 @@ class VoxFeedbackAndWatchdogTest {
     }
 
     @Test
+    fun localSpeakerAnnouncementCannotOpenVoxAndSpeechWorksAfterTheTail() {
+        val detector = VoxDetector(VoxConfig(attackMs = 60, playbackGuardEchoTailMs = 150L))
+        detector.setSpeakerRoute(true)
+        detector.setLocalCueActive(true, 1000L)
+        repeat(10) { assertEquals(VoxDetector.Decision.NONE, detector.evaluate(6000f, 1000L + it * 20L, false, 20)) }
+        detector.setLocalCueActive(false, 1200L)
+        assertEquals(VoxDetector.Decision.NONE, detector.evaluate(6000f, 1300L, false, 60))
+        assertEquals(VoxDetector.Decision.OPEN, detector.evaluate(6000f, 1400L, false, 60))
+    }
+
+    @Test
     fun howlingGuard_shipsOffByDefault_andLocalCueDoesNotClearRemoteSpeakerGuard() {
         assertFalse(
             "VOX_HOWLING_AUTO_MUTE_ENABLED must default false until field-validated on helmets/horns (F-13)",

@@ -26,6 +26,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.ridervoice.announcements.AnnouncementEvent
+import com.ridervoice.announcements.AnnouncementPhrases
+import com.ridervoice.announcements.LocalizedAnnouncementSink
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
@@ -39,6 +44,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 interface MeshAudioCuePlayer : AnnouncementCueSink {
+    fun refreshLanguage() {}
     val missingTtsLanguageCode: StateFlow<String?>
         get() = NO_MISSING_TTS_LANGUAGE
 
@@ -84,7 +90,8 @@ class AndroidMeshAudioCuePlayer(
     private val volumeProvider: () -> Float = { 0.85f },
     private val onPlaybackActiveChanged: ((Boolean) -> Unit)? = null,
     private val isConnectionCueAllowedProvider: () -> Boolean = { true }
-) : MeshAudioCuePlayer {
+) : MeshAudioCuePlayer, LocalizedAnnouncementSink {
+    private val speechLock = Mutex()
     private data class PcmCue(
         val sampleRate: Int,
         val samples: ShortArray
@@ -96,8 +103,20 @@ class AndroidMeshAudioCuePlayer(
         val priority: Int,
         val spokenText: String,
         val fallbackEnglishText: String,
-        val enqueuedAtMs: Long
-    )
+        val enqueuedAtMs: Long,
+        val announcement: AnnouncementEvent? = null
+    ) {
+        val statusKey: String? get() = when (announcement) {
+            AnnouncementEvent.SwitchedToOnline, AnnouncementEvent.SwitchedToOffline,
+            AnnouncementEvent.ConnectionLost, AnnouncementEvent.ConnectionRestored -> "connection"
+            AnnouncementEvent.GpsLost, AnnouncementEvent.GpsRestored -> "gps"
+            is AnnouncementEvent.RiderJoined, is AnnouncementEvent.RiderDisconnected ->
+                announcement.subjectKey().takeIf { it.isNotBlank() }?.let { "peer:$it" }
+            is AnnouncementEvent.MicStateChanged -> "mic"
+            is AnnouncementEvent.BluetoothChanged -> "headset"
+            else -> null
+        }
+    }
 
     /**
      * Pure-Kotlin bounded priority queue for audio cues.
@@ -110,7 +129,12 @@ class AndroidMeshAudioCuePlayer(
 
         val size: Int get() = deque.size
 
+        fun supersedes(req: CueRequest): Boolean = req.statusKey?.let { key ->
+            deque.any { it.statusKey == key }
+        } == true
+
         fun enqueue(req: CueRequest) {
+            req.statusKey?.let { key -> deque.removeAll { it.statusKey == key } }
             if (req.event == MeshStatusEvent.OFFLINE_ACTIVE) {
                 deque.removeAll { it.event == MeshStatusEvent.STARTING_OFFLINE }
             } else if (req.event == MeshStatusEvent.ONLINE_RECOVERED) {
@@ -197,7 +221,8 @@ class AndroidMeshAudioCuePlayer(
             !isNetworkConnectionRequired && features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
 
         internal fun offlineVoice(voices: Collection<Voice>, language: String): Voice? =
-            voices.firstOrNull { it.locale.language == language && it.isInstalledOffline() }
+            voices.firstOrNull { it.locale.language == language && it.locale.country == "IN" && it.isInstalledOffline() }
+                ?: voices.firstOrNull { it.locale.language == language && it.isInstalledOffline() }
                 ?: voices.firstOrNull { it.locale.language == "en" && it.isInstalledOffline() }
 
         fun resolvePreferredLocale(appLanguagePref: String?): Locale {
@@ -252,7 +277,7 @@ class AndroidMeshAudioCuePlayer(
         runCatching {
             var created: TextToSpeech? = null
             created = TextToSpeech(appContext) { status ->
-                if (status != TextToSpeech.SUCCESS || released.get()) {
+                if (status != TextToSpeech.SUCCESS || released.get() || ttsInitDeferred !== deferred) {
                     deferred.complete(false)
                     return@TextToSpeech
                 }
@@ -332,9 +357,16 @@ class AndroidMeshAudioCuePlayer(
         return langRes
     }
 
-    private fun ensurePreferredLanguageApplied() {
+    override fun refreshLanguage() {
+        scope.launch {
+            awaitSpeechEngine()
+            speechLock.withLock { ensurePreferredLanguageApplied(force = true) }
+        }
+    }
+
+    private fun ensurePreferredLanguageApplied(force: Boolean = false) {
         val targetLocale = resolvePreferredLocale(preferredLanguageProvider())
-        if (targetLocale.language == configuredPrefLanguage) return
+        if (!force && targetLocale.language == configuredPrefLanguage && _missingTtsLanguageCode.value == null) return
         configuredPrefLanguage = targetLocale.language
         cueCache.clear()
         val engine = tts ?: return
@@ -349,11 +381,15 @@ class AndroidMeshAudioCuePlayer(
             if (!offlineTtsReady && !ttsInitDeferred.isCompleted) {
                 withTimeoutOrNull(4_000L) { ttsInitDeferred.await() }
             }
-            ensurePreferredLanguageApplied()
+            val language = resolvePreferredLocale(preferredLanguageProvider()).language
             for (phrase in phrases.distinct()) {
                 if (released.get()) break
-                if (phrase.isNotBlank() && !cueCache.containsKey("${activeTtsLanguage}:$phrase")) {
-                    getOrSynthesizeSpeech(phrase)
+                speechLock.withLock {
+                    if (language != resolvePreferredLocale(preferredLanguageProvider()).language) return@launch
+                    ensurePreferredLanguageApplied()
+                    if (phrase.isNotBlank() && activeTtsLanguage == language && riderVoiceAvailable) {
+                        getOrSynthesizeSpeech(phrase)
+                    }
                 }
             }
         }
@@ -411,6 +447,14 @@ class AndroidMeshAudioCuePlayer(
         enqueueRequest(req)
     }
 
+    override fun enqueueEvent(event: AnnouncementEvent) {
+        if (released.get()) return
+        val (text, english) = AnnouncementPhrases.render(event, preferredLanguageProvider())
+        if (event.priority.level == 0) interruptActivePlayback()
+        enqueueRequest(CueRequest(null, event.chime, event.priority.level, text, english,
+            System.currentTimeMillis(), event))
+    }
+
     private fun enqueueRequest(req: CueRequest) {
         synchronized(queueLock) {
             cueQueue.enqueue(req)
@@ -432,6 +476,10 @@ class AndroidMeshAudioCuePlayer(
     private fun resolveTextForVoice(req: CueRequest): String {
         val preferredLang = resolvePreferredLocale(preferredLanguageProvider()).language
         val ttsLang = activeTtsLanguage
+        req.announcement?.let {
+            val (localized, english) = AnnouncementPhrases.render(it, preferredLang)
+            return if (ttsLang == preferredLang) localized else english
+        }
         return if (ttsLang.isNotBlank() && preferredLang.isNotBlank() && ttsLang != preferredLang && ttsLang == Locale.ENGLISH.language) {
             req.fallbackEnglishText.ifBlank { req.spokenText }
         } else {
@@ -439,8 +487,12 @@ class AndroidMeshAudioCuePlayer(
         }
     }
 
+    private fun obsolete(req: CueRequest): Boolean =
+        req.statusKey != null && (System.currentTimeMillis() - req.enqueuedAtMs > 12_000L ||
+            synchronized(queueLock) { cueQueue.supersedes(req) })
+
     private suspend fun processCue(req: CueRequest) {
-        ensurePreferredLanguageApplied()
+        if (obsolete(req)) return
         // Allow AudioManager / BT HFP SCO time to settle across LiveKit <-> Mesh handoff.
         val useComm = shouldUseVoiceCommunicationAttributes()
         val settleMs = when {
@@ -460,16 +512,15 @@ class AndroidMeshAudioCuePlayer(
 
         // Wait for the engine before choosing between localized speech and the English fallback.
         awaitSpeechEngine()
-        val riderCue = req.chime == AnnouncementChime.RIDER_EVENT || req.chime == AnnouncementChime.RIDER_DISCONNECT
-        if (riderCue && offlineTtsReady && !riderVoiceAvailable) {
-            tts?.let { applyTtsLocale(it, resolvePreferredLocale(preferredLanguageProvider())) }
+        val (textToSpeak, speech) = speechLock.withLock {
+            if (obsolete(req)) return
+            ensurePreferredLanguageApplied()
+            // Never submit names to network-only voices. An installed English voice can
+            // still read the translated fallback while an Indian pack is being installed.
+            val text = if (riderVoiceAvailable) resolveTextForVoice(req) else ""
+            text to if (text.isBlank()) null else getOrSynthesizeSpeech(text)
         }
-        val textToSpeak = if (riderCue && !riderVoiceAvailable) "" else resolveTextForVoice(req)
-        val speech = if (textToSpeak.isNotBlank()) {
-            getOrSynthesizeSpeech(textToSpeak)
-        } else {
-            null
-        }
+        if (obsolete(req)) return
         val sampleRate = speech?.sampleRate ?: 16_000
         val chime = if (req.event != null) {
             synthesizeChimePcm(req.event, sampleRate)
@@ -498,7 +549,12 @@ class AndroidMeshAudioCuePlayer(
         }
         val played = playPcmSamples(combined, sampleRate)
         if ((!played || speechSamples.isEmpty()) && textToSpeak.isNotBlank() && !released.get()) {
-            speakDirectFallback(textToSpeak, vol)
+            speechLock.withLock {
+                if (!obsolete(req)) {
+                    ensurePreferredLanguageApplied()
+                    if (riderVoiceAvailable) speakDirectFallback(resolveTextForVoice(req), vol)
+                }
+            }
         }
     }
 
@@ -520,7 +576,7 @@ class AndroidMeshAudioCuePlayer(
         if (!offlineTtsReady || engine == null) return null
 
         val outFile = runCatching {
-            File(appContext.cacheDir, "rv_cue_${abs(text.hashCode())}.wav")
+            File(appContext.cacheDir, "rv_cue_${System.nanoTime()}.wav")
         }.getOrNull() ?: return null
 
         val uttId = "rv_synth_${System.nanoTime()}"

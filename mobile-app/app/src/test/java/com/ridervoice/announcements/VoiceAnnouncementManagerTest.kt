@@ -284,6 +284,26 @@ class VoiceAnnouncementManagerTest {
     }
 
     @Test
+    fun queuedStatusKeepsTheLatestTransitionForEachRiderAndConnection() {
+        val queue = AndroidMeshAudioCuePlayer.CuePriorityQueue()
+        fun cue(event: AnnouncementEvent) = AndroidMeshAudioCuePlayer.CueRequest(
+            null, event.chime, event.priority.level, "", "", 0, event)
+        val old = cue(AnnouncementEvent.RiderDisconnected("Sam", "one"))
+        val other = cue(AnnouncementEvent.RiderJoined("Sam", "two"))
+        val current = cue(AnnouncementEvent.RiderJoined("Sam", "one"))
+        queue.enqueue(old)
+        queue.enqueue(other)
+        queue.enqueue(current)
+        queue.enqueue(cue(AnnouncementEvent.ConnectionLost))
+        queue.enqueue(cue(AnnouncementEvent.SwitchedToOffline))
+        assertTrue(queue.supersedes(old))
+        assertEquals(3, queue.size)
+        assertEquals(AnnouncementChime.SWITCH_OFFLINE, queue.pollFirst()?.chime)
+        assertEquals(other, queue.pollFirst())
+        assertEquals(current, queue.pollFirst())
+    }
+
+    @Test
     fun cuePriorityQueue_p0SosPreemptsToHead_andEnforcesMaxQueueBound() {
         val queue = AndroidMeshAudioCuePlayer.CuePriorityQueue(maxSize = 4)
         queue.enqueue(AndroidMeshAudioCuePlayer.CueRequest(null, AnnouncementChime.SYSTEM_INFO, 3, "info-1", "info-1", 1L))

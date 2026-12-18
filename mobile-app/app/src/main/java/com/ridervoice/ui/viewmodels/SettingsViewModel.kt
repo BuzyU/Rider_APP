@@ -35,8 +35,20 @@ data class AppSettingsState(
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val securePrefs: SecurePreferences,
-    private val uploadManager: com.ridervoice.diagnostics.upload.DiagnosticUploadManager
+    private val uploadManager: com.ridervoice.diagnostics.upload.DiagnosticUploadManager,
+    private val speech: com.ridervoice.mesh.notification.MeshAudioCuePlayer? = null
 ) : ViewModel() {
+
+    val missingVoice = speech?.missingTtsLanguageCode ?: MutableStateFlow<String?>(null)
+
+    fun refreshVoice() { speech?.refreshLanguage() }
+
+    fun previewVoice(text: String) {
+        if (securePrefs.isAnnouncementsEnabled()) {
+            speech?.playAnnouncement(2, com.ridervoice.announcements.AnnouncementChime.SYSTEM_INFO,
+                text, "Voice announcements are on", false)
+        }
+    }
 
     private val _settingsState = MutableStateFlow(loadInitialState())
     val settingsState: StateFlow<AppSettingsState> = _settingsState.asStateFlow()
@@ -79,6 +91,7 @@ class SettingsViewModel @Inject constructor(
             else -> "system"
         }
         securePrefs.saveAppLanguage(sanitized)
+        refreshVoice()
         _settingsState.value = _settingsState.value.copy(appLanguage = sanitized)
     }
 

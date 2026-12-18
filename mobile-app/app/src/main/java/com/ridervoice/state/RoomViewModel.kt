@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -606,7 +608,7 @@ class RoomViewModel private constructor(
                             lng = loc.longitude,
                             speed = loc.speed,
                             heading = loc.bearing,
-                            timestamp = System.currentTimeMillis()
+                            timestamp = loc.time.takeIf { it > 0 } ?: System.currentTimeMillis()
                         )
                     )
                 }
@@ -664,6 +666,32 @@ class RoomViewModel private constructor(
                 }
             }
             .launchIn(viewModelScope)
+
+        // A late join changes the index of every member sorted after that rider. Refresh only
+        // when identities change, never on speaker activity or while the mesh owns the call.
+        if (offlinePort != null) viewModelScope.launch {
+            combine(liveKitManager.connectionState, liveKitManager.participants,
+                activeRideRepository.state, isOfflineEngineActive) { conn, people, ride, offline ->
+                if (conn != ConnectionState.CONNECTED || offline || ride?.phase != ActiveRideRepository.Phase.LIVE ||
+                    ride.meshConfig?.optOut == true || ride.meshConfig?.offlineMeshEnabled == false) null
+                else ride.roomId to people.filterNot { it.isGhost }.map { it.identity }.toSet()
+            }.distinctUntilChanged().collectLatest { online ->
+                val roomId = online?.first ?: return@collectLatest
+                for (waitMs in listOf(500L, 2000L, 5000L)) {
+                    kotlinx.coroutines.delay(waitMs)
+                    try {
+                        val refreshed = activeRideRepository.refreshLiveRoster(roomId) {
+                            !isOfflineEngineActive.value && liveKitManager.connectionState.value == ConnectionState.CONNECTED
+                        }
+                        if (refreshed) break
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep the last verified snapshot if status is temporarily unavailable.
+                    }
+                }
+            }
+        }
 
         networkResilienceManager.networkHealth
             .onEach { health ->
@@ -849,8 +877,6 @@ class RoomViewModel private constructor(
                 if (!port.voxEnabled.value) {
                     port.setMicToggled(true)
                 }
-                liveKitManager.setDeafened(false)
-                liveKitManager.setUserMuted(false)
             } else {
                 liveKitManager.setDeafened(false)
                 liveKitManager.setUserMuted(false)
@@ -904,7 +930,10 @@ class RoomViewModel private constructor(
 
     fun setDeafened(deafened: Boolean) {
         val port = offlinePort
-        val currentlyDeafened = this.deafened.value || (port?.deafened?.value == true) || liveKitManager.deafened.value
+        // Silent LiveKit probes must never override the mesh controls. On recovery the
+        // online flag can clear before we restore the rider's pre-deafen mute choice.
+        val currentlyDeafened = if (isOfflineEngineActive.value && port != null) port.deafened.value
+            else liveKitManager.deafened.value || (!deafened && port?.deafened?.value == true)
         if (isOfflineEngineActive.value && port != null) {
             if (deafened && !currentlyDeafened) {
                 preDeafenUserMuted = _offlineUserMuted.value
@@ -924,9 +953,6 @@ class RoomViewModel private constructor(
                 viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     port.setDeafened(false)
                     port.setUserMuted(preDeafenUserMuted)
-                }
-                if (liveKitManager.deafened.value) {
-                    liveKitManager.setDeafened(false)
                 }
                 if (!port.voxEnabled.value && restoreOfflineHotMic) {
                     port.setMicToggled(true)
